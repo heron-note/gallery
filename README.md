@@ -1,0 +1,114 @@
+# 展示室 公開版 (gallery-app)
+
+歩き回れる3D展示室。静的フロント + Vercel Functions + Neon(Postgres) 構成で、
+GitHub に置いて Vercel に接続すればそのまま公開できる。
+
+- 1〜5F: 円形セントラルホール（吹き抜け）+ 円環回廊 + 円周上に15部屋 x 5 = 75部屋
+- 6〜10F: イベントホール（ステージ + 広場）、エレベーターUIで階移動
+- ブース計44基: 1Fホール4基 + イベントホール各8基 x 5
+- 部屋/ブースごとに展示8枠（タイトル・URL・画像URL・画像アップロード2MBまで・削除）、
+  BGM（URL/アップロード、入室再生・退室停止。ホールでは全入居部屋のBGMを順番再生し
+  曲名/所有者表示と「この部屋へ」ジャンプ付き）、看板（入居部屋のみ入口前）、壁紙色、
+  部屋直リンク `?room=01`（入居部屋のみ発行、コピーボタン付き）
+- アバター: 人型ちびキャラ。顔・耳・髪型6種・髪色・性別で顔部品変化・
+  上半身/下半身着せ替え（長ズボン/半ズボン/ミニスカ/ロングスカート）、
+  うさみみカチューシャ白/ピンク・猫耳・王冠。デフォルト三人称、歩行アニメーション、
+  設定画面でプレビューを見ながら変更
+- 近距離チャット（半径8m、案内役NPC2人が近くで吹き出し）、自動巡回、
+  開閉式部屋コントロール、スマホ縦横対応、アイコン最小UI、
+  BGMミュート + 音量スライダー（中間値がそのまま効く）
+
+部屋01「へろんの部屋」は初期データ（seed）入り。BGM「うきうきクリスマス」は
+`/bgm/ukiuki_christmas.mp3` を指すので、実ファイルは `public/bgm/ukiuki_christmas.mp3`
+に配置すること（未配置の間は再生だけ失敗し、他機能には影響しない）。
+
+## ブランチ運用
+
+- `main` = 公開版（Vercel本番）。`develop` = 開発版（Vercelプレビュー）。
+- 開発は `develop` ブランチで行う。`main` へ直接投入（push）しない。
+- 公開版への反映は `develop` → `main` のマージのみとする。
+
+## 構成
+
+```
+gallery-app/
+  public/
+    index.html      入口 (three.js は CDN importmap)
+    app.js          3D・UI・状態管理の全部
+    style.css
+    bgm/            BGM実ファイル置き場 (ukiuki_christmas.mp3)
+  api/
+    state.js        Vercel Function: GET/PUT /api/state
+  server.mjs        ローカル確認用サーバー (本番では使わない)
+  package.json      @neondatabase/serverless
+  vercel.json
+```
+
+状態JSONは丸ごと1レコードで保存する。`DATABASE_URL` があれば Neon の
+`kv (key text primary key, value jsonb)` テーブルへ保存し（テーブルは自動作成）、
+無ければ seed 状態を返し、保存は `{ ok:false, reason:'no-database' }` を返す。
+その場合クライアントは localStorage にフォールバックする（その端末だけに残る）。
+
+## Neon 無料枠の作成手順
+
+1. https://neon.tech にアクセスし、GitHub アカウント等でサインアップする。
+2. ダッシュボードで「Create project」。プロジェクト名は任意（例: `gallery-app`）、
+   リージョンは近い場所（例: Asia Pacific / Singapore か Tokyo があれば Tokyo）を選ぶ。
+   無料枠（Free plan）のままでよい。
+3. プロジェクト作成後、ダッシュボードの「Connection string」（接続文字列）をコピーする。
+   形式は `postgresql://ユーザー:パスワード@ホスト/DB名?sslmode=require`。
+   プーリング（Pooled connection）の文字列で問題ない。
+4. テーブル作成は不要。初回アクセス時に `kv` テーブルが自動作成され、seed が入る。
+
+注意: 接続文字列はパスワードを含む。GitHub にコミットしないこと（`.gitignore` 済み）。
+
+## Vercel へのデプロイと DATABASE_URL 設定
+
+1. このフォルダを GitHub リポジトリに push する。
+2. https://vercel.com で「Add New... → Project」からそのリポジトリを Import する。
+   Framework Preset は「Other」のまま、Root Directory がこのフォルダを指していればよい
+   （`public/` が静的配信、`api/state.js` が Function になる）。
+3. デプロイ前（または後）に環境変数を設定する:
+   Project → Settings → Environment Variables で
+   - Name: `DATABASE_URL`
+   - Value: Neon でコピーした接続文字列
+   - Environment: Production（必要なら Preview も）
+   を追加して保存する。あわせて編集パスワードも追加する:
+   - Name: `GALLERY_EDIT_PASSWORD`
+   - Value: 部屋編集を許可する人だけに渡すパスワード (自分で決める)
+   - Environment: Production（必要なら Preview も）
+   これが無いと共有保存 (PUT) はサーバー側で拒否される (閲覧は誰でも可)。
+4. 環境変数を後から追加・変更した場合は、Deployments から最新デプロイを
+   「Redeploy」しないと反映されない。
+5. 公開URLを開き、上部バッジが「Neon保存」になっていれば接続成功。
+   「この端末に保存」のままなら `DATABASE_URL` が届いていない。
+
+`DATABASE_URL` を設定しなくてもサイト自体は動く。その場合は seed 表示 +
+localStorage 保存になり、編集内容は訪問者ごとに別々になる。
+
+## ローカル確認
+
+```bash
+npm install
+npm start          # http://localhost:3000
+npm run check      # node --check で構文確認
+```
+
+ローカルでも `DATABASE_URL` 環境変数を渡せば Neon に接続できる:
+
+```bash
+DATABASE_URL='postgresql://...' npm start
+```
+
+## 既知の制限・注意
+
+- 部屋/ブースの編集保存は編集パスワード必須 (`GALLERY_EDIT_PASSWORD`、2026-12-16 実装)。
+  未設定時は共有保存を拒否する。音量・アバター等の個人設定は端末内保存のみで
+  共有状態を上書きしない。ただしパスワードは全部屋共通の1つで、部屋ごとの
+  オーナー別パスコードではない (知っている人は全部屋を編集できる)。
+- リアルタイムのマルチプレイヤー（他訪問者のアバター表示・訪問者同士のチャット）は未実装。
+  チャットは案内役NPC2人との近距離会話のみ。
+- 画像/BGMアップロードは dataURL として状態JSONに埋め込む方式。画像2MB・BGM6MBまで。
+  大量にアップロードすると状態JSONが膨らみ、保存上限（約9MB）に当たる。
+  本格運用では Vercel Blob 等のオブジェクトストレージへ逃がすのが望ましい。
+- 3Dは現在フロアのみ描画する（吹き抜けの下階は簡易表示）。
