@@ -128,6 +128,13 @@ function sanitizeAvatar(raw) {
 function sanitizeName(raw) {
   return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
 }
+// 名前未送信のクライアントでも全員「ゲスト」で重ならないよう、
+// セッションIDから安定した固有ゲスト名を作る
+function guestNameForSession(sessionId) {
+  let hash = 0;
+  for (const ch of String(sessionId)) hash = ((hash * 31) + ch.charCodeAt(0)) >>> 0;
+  return 'ゲスト' + String(1000 + (hash % 9000));
+}
 function parseInput(body) {
   if (!body || typeof body !== 'object') return null;
   const sessionId = String(body.sessionId || '');
@@ -135,7 +142,7 @@ function parseInput(body) {
   const floor = Math.trunc(Number(body.floor));
   const x = Number(body.x), z = Number(body.z), yaw = Number(body.yaw);
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw)) return null;
-  const name = sanitizeName(body.name) || 'ゲスト';
+  const name = sanitizeName(body.name) || guestNameForSession(sessionId);
   const avatar = sanitizeAvatar(body.avatar);
   if (!avatar.name) avatar.name = name;
   const chatText = typeof body.chatText === 'string'

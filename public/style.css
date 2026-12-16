@@ -44,7 +44,8 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 #roomPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom))}
 #chatPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom));z-index:17}
 .panel-head{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;
-  padding:10px 12px;border:0;background:transparent;font:inherit;font-weight:800;cursor:pointer;text-align:left}
+  padding:10px 12px;border:0;background:transparent;font:inherit;font-weight:800;cursor:pointer;text-align:left;
+  color:var(--ink);-webkit-appearance:none;appearance:none}
 .panel-head .chev{transition:transform .2s}
 .panel.collapsed .chev{transform:rotate(-90deg)}
 .panel.collapsed .panel-body{display:none}
@@ -123,7 +124,7 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 #avatarPreview{width:220px;height:260px;border-radius:14px;background:linear-gradient(#cfe4f5,#f7ead2);border:1px solid var(--line)}
 .avatar-controls{display:grid;gap:9px;align-content:start}
 .avatar-controls label{display:grid;gap:4px;font-size:12.5px;font-weight:700}
-.avatar-controls select,.avatar-controls input[type=color]{padding:7px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit}
+.avatar-controls select,.avatar-controls input[type=color],.avatar-controls input[type=text]{padding:7px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit;color:var(--ink)}
 .exhibit-hero{width:100%;max-height:68dvh;object-fit:contain;border-radius:12px;background:#fff;cursor:zoom-in}
 .exhibit-hero.zoomed{max-height:none;cursor:zoom-out}
 .exhibit-video{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
@@ -144,7 +145,12 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   .brand-text{display:none}
   #volume{width:52px}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
-  #roomPanel,#chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
+  /* 部屋パネルは上部 (トップバー直下・ミニマップの左) に置く。
+     下部に置くとジョイスティックとアバターに重なって使えない */
+  #roomPanel{top:calc(64px + env(safe-area-inset-top));bottom:auto;left:8px;
+    width:min(268px,calc(100vw - 112px))}
+  #chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
+  #toast{top:calc(116px + env(safe-area-inset-top))}
   .panel-body{max-height:34vh}
   .avatar-layout{grid-template-columns:1fr}
   #avatarPreview{margin:0 auto}
@@ -154,7 +160,9 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 }
 /* landscape phones: keep panels short, joystick reachable */
 @media (max-height:480px) and (orientation:landscape){
-  #minimap{width:76px;height:76px}
+  #minimap{width:76px;height:76px;top:calc(60px + env(safe-area-inset-top))}
+  #roomPanel{top:calc(60px + env(safe-area-inset-top));bottom:auto;left:8px;
+    width:min(300px,calc(100vw - 104px))}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
   .joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}

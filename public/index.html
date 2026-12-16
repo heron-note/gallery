@@ -6,7 +6,7 @@
 <title>展示室 | YuruWorks@Tokyo</title>
 <meta name="description" content="歩き回れる3D展示室。1〜5Fは円形ホールと75部屋、6〜10Fはイベントホール。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23e07856'/%3E%3Ctext x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E展%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=20261216-2054">
 <script type="importmap">
 {"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
 </script>
@@ -38,8 +38,8 @@
   <button id="npJump" class="np-btn np-jump hidden">この部屋へ</button>
 </div>
 
-<section id="roomPanel" class="panel">
-  <button id="roomPanelHead" class="panel-head" aria-expanded="true">
+<section id="roomPanel" class="panel collapsed">
+  <button id="roomPanelHead" class="panel-head" aria-expanded="false">
     <span id="roomPanelTitle">セントラルホール</span><span class="chev">▾</span>
   </button>
   <div id="roomPanelBody" class="panel-body"></div>
@@ -71,6 +71,6 @@
 </div>
 
 <audio id="bgmAudio" preload="auto"></audio>
-<script type="module" src="/app.js"></script>
+<script type="module" src="/app.js?v=20261216-2054"></script>
 </body>
 </html>

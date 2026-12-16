@@ -13,6 +13,24 @@ const CHAT_RADIUS = 8;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const BGM_MAX_BYTES = 6 * 1024 * 1024;
 const LS_KEY = 'gallery-state-v1';
+const GUEST_NAME_KEY = 'gallery-guest-name-v1';
+// 未ログイン・名前未設定の訪問者は全員同じ名前にせず、端末ごとに
+// 固有のゲスト名 (ゲスト1234) を割り当てる。名前はアバター設定で
+// 各自が変更でき、変更した名前は nameCustom=true として区別する。
+let cachedGuestName = '';
+function rememberGuestName(name) {
+  cachedGuestName = name;
+  try { localStorage.setItem(GUEST_NAME_KEY, name); } catch (e) { /* 保存不可でも表示は続ける */ }
+  return name;
+}
+function guestName() {
+  if (cachedGuestName) return cachedGuestName;
+  try {
+    const saved = localStorage.getItem(GUEST_NAME_KEY) || '';
+    if (/^ゲスト\d{4}$/.test(saved)) { cachedGuestName = saved; return saved; }
+  } catch (e) { /* localStorage 不可時はこのページ内だけ保持する */ }
+  return rememberGuestName('ゲスト' + String(1000 + Math.floor(Math.random() * 9000)));
+}
 
 const $ = (id) => document.getElementById(id);
 // ボタンアイコンは文字ではなくSVGの形で出す
@@ -68,7 +86,7 @@ for (let f = 6; f <= 10; f++) {
 
 function seedState() {
   const s = { version: 1, rooms: {}, booths: {}, volume: 0.6, muted: false,
-    avatar: { name: 'へろん', gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
+    avatar: { name: '', nameCustom: false, gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
       topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
       bottomColor: '#4a5a7a', accessory: 'none' } };
   const r1 = defaultRoom(1);
@@ -119,7 +137,8 @@ function normalizeState(raw) {
     r1.bgm = Object.assign({}, seed.rooms['01'].bgm);
   }
   s.avatar = Object.assign({}, seed.avatar, (raw && raw.avatar) || {});
-  s.avatar.name = String(s.avatar.name == null ? seed.avatar.name : s.avatar.name).slice(0, 16);
+  s.avatar.name = String(s.avatar.name == null ? '' : s.avatar.name).slice(0, 16);
+  s.avatar.nameCustom = s.avatar.nameCustom === true;
   s.volume = clamp(typeof s.volume === 'number' ? s.volume : 0.6, 0, 1);
   s.muted = !!s.muted;
   return s;
@@ -162,6 +181,29 @@ async function loadState() {
   } catch (e) {
     state = normalizeState(local);
     storageMode = local ? 'local' : 'seed';
+  }
+  // アバターと名前は個人設定。共有状態 (Neon) に入っている名前を
+  // 新規訪問者へ引き継がないよう、端末保存が無ければ初期値に戻す。
+  if (local && local.avatar) {
+    state.avatar = Object.assign({}, seedState().avatar, local.avatar);
+  } else {
+    state.avatar = seedState().avatar;
+  }
+  state.avatar.name = String(state.avatar.name || '').trim().slice(0, 16);
+  state.avatar.nameCustom = state.avatar.nameCustom === true;
+  // 旧版の初期値「へろん」が端末に残っているだけの場合は未設定として
+  // ゲスト名へ移行する (本人がアバター設定で入れ直せば以後保持される)。
+  if (!state.avatar.nameCustom && state.avatar.name === 'へろん') state.avatar.name = '';
+  if (state.avatar.name && !state.avatar.nameCustom &&
+      !/^ゲスト\d{4}$/.test(state.avatar.name)) {
+    // 旧版で各自が設定した名前はそのまま保持する
+    state.avatar.nameCustom = true;
+  }
+  if (!state.avatar.name) {
+    state.avatar.name = guestName();
+    state.avatar.nameCustom = false;
+  } else if (!state.avatar.nameCustom && /^ゲスト\d{4}$/.test(state.avatar.name)) {
+    rememberGuestName(state.avatar.name);
   }
   setStorageBadge();
 }
@@ -1542,6 +1584,19 @@ $('roomPanelHead').addEventListener('click', () => {
   p.classList.toggle('collapsed');
   $('roomPanelHead').setAttribute('aria-expanded', String(!p.classList.contains('collapsed')));
 });
+// スマホでは部屋パネルは上部配置 (CSS) で、デフォルトは閉じた状態。
+// 画面が狭い状態へ切り替わったときも閉じ、広い画面では開いておく。
+const roomPanelPhoneQuery = window.matchMedia(
+  '(max-width:640px), (max-height:480px) and (orientation:landscape)');
+function applyRoomPanelDefault() {
+  const collapsed = roomPanelPhoneQuery.matches;
+  $('roomPanel').classList.toggle('collapsed', collapsed);
+  $('roomPanelHead').setAttribute('aria-expanded', String(!collapsed));
+}
+applyRoomPanelDefault();
+if (roomPanelPhoneQuery.addEventListener) {
+  roomPanelPhoneQuery.addEventListener('change', applyRoomPanelDefault);
+}
 
 /* ---------------- モーダル基盤 ---------------- */
 function openModal(title, html) {
@@ -1805,8 +1860,9 @@ function openAvatarSettings() {
   openModal('アバター設定',
     '<div class="avatar-layout"><canvas id="avatarPreview" width="220" height="260"></canvas>' +
     '<form class="avatar-controls" id="avatarForm">' +
-    '<label>名前 (頭上に表示・空欄で非表示)<input type="text" name="name" maxlength="16" value="' +
-    escapeHtml(cfg.name || '') + '"></label>' +
+    '<label>名前 (頭上に表示・初期はゲスト名、空欄でゲスト名に戻ります)' +
+    '<input type="text" name="name" maxlength="16" placeholder="' + escapeHtml(guestName()) +
+    '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
     sel('gender', '性別 (顔部品が変わります)') + sel('hairStyle', '髪型') +
     '<div class="grid2">' + col('hairColor', '髪色') + col('skin', '肌色') + '</div>' +
     sel('topStyle', '上半身') + col('topColor', '上半身の色') +
@@ -1816,7 +1872,9 @@ function openAvatarSettings() {
     '</form></div>');
   startAvatarPreview($('avatarPreview'), cfg);
   const form = $('avatarForm');
-  form.addEventListener('input', () => {
+  form.addEventListener('input', (e) => {
+    // 名前欄を触った場合だけ「各自が設定した名前」として保持する
+    if (e.target && e.target.name === 'name') cfg.nameCustom = true;
     const fd = new FormData(form);
     for (const k of Object.keys(cfg)) {
       const v = fd.get(k);
@@ -1828,6 +1886,8 @@ function openAvatarSettings() {
   });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
+    cfg.name = String(cfg.name || '').trim().slice(0, 16);
+    if (!cfg.name) { cfg.name = guestName(); cfg.nameCustom = false; }
     state.avatar = Object.assign({}, cfg);
     refreshPlayerAvatar();
     saveState(true);
@@ -1862,7 +1922,7 @@ let multiOnline = 0;
 const multiChatQueue = [];
 
 function multiPayload(extra) {
-  const name = String(state.avatar.name || '').trim() || 'ゲスト';
+  const name = String(state.avatar.name || '').trim() || guestName();
   return Object.assign({
     sessionId: multiSessionId,
     name,
@@ -2058,7 +2118,7 @@ function sendChat() {
   }
   lastChatSentAt = performance.now();
   input.value = '';
-  chatLog(String(state.avatar.name || '').trim() || 'あなた', text, 'me');
+  chatLog(String(state.avatar.name || '').trim() || guestName(), text, 'me');
   playerBubble.pos = player.pos;
   showBubble(playerBubble, text, 4200);
   // 周りのユーザーへ配送する (同じフロア・半径8m以内だけに届く)

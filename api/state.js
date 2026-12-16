@@ -35,6 +35,7 @@ export function seedState() {
     },
     booths: {},
     avatar: {
+      name: '', nameCustom: false,
       gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
       topStyle: 'hoodie', topColor: '#7fb3d5',
       bottomType: 'longPants', bottomColor: '#4a5a7a', accessory: 'none'
@@ -42,6 +43,16 @@ export function seedState() {
     volume: 0.6,
     muted: false
   };
+}
+
+// 名前は個人設定で共有状態ではない。旧版が共有保存した名前 (初期値の
+// 「へろん」等) を新規訪問者が引き継がないよう、読み書きの両方で除去する。
+function stripPersonalName(state) {
+  if (state && typeof state === 'object' && !Array.isArray(state) &&
+      state.avatar && typeof state.avatar === 'object') {
+    state.avatar = Object.assign({}, state.avatar, { name: '', nameCustom: false });
+  }
+  return state;
 }
 
 function send(res, status, obj) {
@@ -115,7 +126,7 @@ export default async function handler(req, res) {
         send(res, 200, { ok: true, source: 'neon-seed', database: true, state: seed });
         return;
       }
-      send(res, 200, { ok: true, source: 'neon', database: true, state: rows[0].value });
+      send(res, 200, { ok: true, source: 'neon', database: true, state: stripPersonalName(rows[0].value) });
       return;
     }
 
@@ -146,7 +157,7 @@ export default async function handler(req, res) {
         send(res, 400, { ok: false, reason: 'invalid-state' });
         return;
       }
-      const json = JSON.stringify(state);
+      const json = JSON.stringify(stripPersonalName(state));
       if (json.length > MAX_BODY_BYTES) {
         send(res, 413, { ok: false, reason: 'payload-too-large' });
         return;
