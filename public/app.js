@@ -386,7 +386,78 @@ function buildAvatar(cfg) {
   const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
   shoulders.scale.set(0.275, 0.115, 0.235); shoulders.position.y = 0.97; g.add(shoulders);
   if (cfg.topStyle === 'hoodie') {
-    g.add(box(0.3, 0.16, 0.08, cfg.topColor, 0, 0.68, 0.3)); // ポケット
+    // カンガルーポケット: 四角い箱を貼らず、胴の円筒プロファイルに
+    // 沿う一続きの面で作る。下は裾近くで縫い付け、上へ向けて
+    // 少し膨らみ、両脇は斜めの差し込み口になる台形。
+    const pocketProfileR = (y) => 0.315
+      - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const pocketPoint = (u, v) => {
+      // u: -1..1 (左右), v: 0..1 (下..上)
+      const y = 0.60 + v * 0.19;
+      const halfAngle = 0.74 + (0.50 - 0.74) * v; // 下が広く上が狭い
+      const th = u * halfAngle;
+      // 縫い付け部 (下・両脇) は胴へ寄せ、中央だけ少し膨らむ
+      const edge = Math.pow(Math.abs(u), 3);
+      const lift = (0.010 + 0.038 * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.62))
+        * (1 - 0.55 * edge);
+      const r = pocketProfileR(y) + lift;
+      return new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r);
+    };
+    const pocketShade = new THREE.Color(cfg.topColor).multiplyScalar(0.86);
+    {
+      const NU = 28, NV = 14, pos = [], idx = [];
+      for (let i = 0; i <= NU; i++) {
+        const u = -1 + (i / NU) * 2;
+        for (let j = 0; j <= NV; j++) {
+          const p = pocketPoint(u, j / NV);
+          pos.push(p.x, p.y, p.z);
+        }
+      }
+      for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) {
+        const p = i * (NV + 1) + j, q = p + NV + 1;
+        idx.push(p, q, p + 1, q, q + 1, p + 1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(cfg.topColor, { side: THREE.DoubleSide })));
+      // 上端の折り返し: 開口部の内側へ少し戻し、板に見せない
+      const lipPos = [], lipIdx = [];
+      for (let i = 0; i <= NU; i++) {
+        const u = -1 + (i / NU) * 2;
+        const top = pocketPoint(u, 1);
+        const th = u * 0.50;
+        const rIn = pocketProfileR(0.755) + 0.012;
+        lipPos.push(top.x, top.y, top.z,
+          Math.sin(th) * rIn, 0.755, Math.cos(th) * rIn);
+      }
+      for (let i = 0; i < NU; i++) {
+        const p = i * 2;
+        lipIdx.push(p, p + 2, p + 1, p + 2, p + 3, p + 1);
+      }
+      const lipGeo = new THREE.BufferGeometry();
+      lipGeo.setAttribute('position', new THREE.Float32BufferAttribute(lipPos, 3));
+      lipGeo.setIndex(lipIdx); lipGeo.computeVertexNormals();
+      g.add(new THREE.Mesh(lipGeo, mat(pocketShade, { side: THREE.DoubleSide })));
+    }
+    // 差し込み口 (上端と両脇の斜め) の縁取り。開口部の輪郭を出す。
+    const pocketRim = (points, radius) => {
+      const curve = new THREE.CatmullRomCurve3(points);
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 32, radius, 10),
+        mat(pocketShade)));
+    };
+    const topRim = [];
+    for (let i = 0; i <= 16; i++) topRim.push(pocketPoint(-1 + (i / 16) * 2, 1));
+    pocketRim(topRim, 0.013);
+    for (const sx of [-1, 1]) {
+      const sideRim = [];
+      for (let j = 0; j <= 12; j++) sideRim.push(pocketPoint(sx, 0.18 + (j / 12) * 0.82));
+      pocketRim(sideRim, 0.013);
+    }
+    // 下端の縫い目
+    const bottomSeam = [];
+    for (let i = 0; i <= 16; i++) bottomSeam.push(pocketPoint(-1 + (i / 16) * 2, 0.02));
+    pocketRim(bottomSeam, 0.008);
     // フードは首の後ろに寝かせる。輪を顔の周りに回すと顔にめり込む。
     // 首の横から背中へ回る管 + 背中に垂れる袋で作り、頭には触れさせない。
     const hoodCurve = new THREE.CatmullRomCurve3([
@@ -591,6 +662,14 @@ function buildAvatar(cfg) {
         const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
         tip += 0.06 * notch * bangFade;
       }
+      // もみあげ付近の髪は、耳の上1/3くらいをなぞる位置まで
+      // 少し下へ延ばす (耳は y=-0.02・半径0.09、上1/3は y≈0.01)。
+      // 既にそれより下まで落ちている髪型 (ボブ・ロングの横髪) は変えない。
+      if (hs !== 'mohawk' && tip > 0.01) {
+        const burnWindow = smoother01((a - 1.14) / 0.20)
+          * (1 - smoother01((a - 1.52) / 0.24));
+        tip -= (tip - 0.01) * burnWindow;
+      }
       if (a >= 1.68) {
         // 横〜後ろの毛先には緩い波を付ける。
         const lock = 0.5 + 0.5 * Math.cos(th * 9);
@@ -632,8 +711,9 @@ function buildAvatar(cfg) {
       burn.scale.set(0.45, 1, 0.32);
       burn.rotation.x = Math.PI; // 先を下へ
       burn.rotation.z = sx * 0.04;
-      // 位置は低め・耳寄り (耳は x=±0.42, y=-0.02, z=0.02)
-      burn.position.set(sx * 0.40, 0.08 - len / 2, 0.075);
+      // 位置は低め・耳寄りだが、耳 (x=±0.42, y=-0.02, z=0.02) に
+      // 埋もれないよう少し前へ出す
+      burn.position.set(sx * 0.405, 0.08 - len / 2, 0.14);
       head.add(burn);
     }
   }
