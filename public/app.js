@@ -68,7 +68,7 @@ for (let f = 6; f <= 10; f++) {
 
 function seedState() {
   const s = { version: 1, rooms: {}, booths: {}, volume: 0.6, muted: false,
-    avatar: { gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
+    avatar: { name: 'へろん', gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
       topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
       bottomColor: '#4a5a7a', accessory: 'none' } };
   const r1 = defaultRoom(1);
@@ -119,6 +119,7 @@ function normalizeState(raw) {
     r1.bgm = Object.assign({}, seed.rooms['01'].bgm);
   }
   s.avatar = Object.assign({}, seed.avatar, (raw && raw.avatar) || {});
+  s.avatar.name = String(s.avatar.name == null ? seed.avatar.name : s.avatar.name).slice(0, 16);
   s.volume = clamp(typeof s.volume === 'number' ? s.volume : 0.6, 0, 1);
   s.muted = !!s.muted;
   return s;
@@ -144,6 +145,12 @@ async function loadState() {
     const data = await res.json();
     if (data.database) {
       state = normalizeState(data.state);
+      // 名前・アバター・音量は個人設定なので、この端末の保存を優先する
+      if (local) {
+        if (local.avatar) state.avatar = Object.assign({}, state.avatar, local.avatar);
+        if (typeof local.volume === 'number') state.volume = clamp(local.volume, 0, 1);
+        if (typeof local.muted === 'boolean') state.muted = local.muted;
+      }
       storageMode = 'neon';
     } else if (local) {
       state = normalizeState(local);
@@ -333,6 +340,36 @@ function makeExhibitFrame(ex, w, h, ref) {
 }
 
 /* ---------------- アバター (ちびキャラ) ---------------- */
+// 頭上の名前プレート。常にカメラを向くスプライトで、空欄なら出さない。
+function makeNameplate(cfg) {
+  const text = String((cfg && cfg.name) || '').trim().slice(0, 16);
+  if (!text) return null;
+  const font = 'bold 44px sans-serif';
+  const meas = document.createElement('canvas').getContext('2d');
+  meas.font = font;
+  const w = Math.ceil(meas.measureText(text).width) + 48, h = 74;
+  const tex = canvasTexture(w, h, (ctx) => {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(3, 3, w - 6, h - 6, (h - 6) / 2);
+    else ctx.rect(3, 3, w - 6, h - 6);
+    ctx.fillStyle = 'rgba(255,253,246,.9)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(43,36,56,.28)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#2b2438';
+    ctx.fillText(text, w / 2, h / 2 + 2);
+  });
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, transparent: true, depthWrite: false
+  }));
+  const plateH = 0.30;
+  sp.scale.set(plateH * w / h, plateH, 1);
+  // 頭頂 (約1.84) の少し上。耳・王冠があるときはその上に逃がす。
+  const acc = cfg.accessory || 'none';
+  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.52
+    : acc === 'catEars' || acc === 'crown' ? 2.34 : 2.16;
+  sp.renderOrder = 5;
+  return sp;
+}
 function buildAvatar(cfg) {
   const g = new THREE.Group();
   const skin = cfg.skin || '#ffe0bd';
@@ -824,6 +861,8 @@ function buildAvatar(cfg) {
     gem.position.set(0.03, 0.40, 0.28); head.add(gem);
   }
   g.add(head);
+  const plate = makeNameplate(cfg);
+  if (plate) g.add(plate);
   g.userData.parts = { legL, legR, armL, armR, head };
   return g;
 }
@@ -1045,7 +1084,7 @@ const NPC_DEFS = [
     greet: 'やあ。エレベーターで6〜10Fのイベントホールにも行けるよ。' }
 ];
 const npcs = NPC_DEFS.map((def, i) => {
-  const avatar = buildAvatar(def.cfg);
+  const avatar = buildAvatar(Object.assign({}, def.cfg, { name: def.name }));
   scene.add(avatar);
   return { def, avatar, pos: new THREE.Vector3(i === 0 ? 4 : -5, 0, 11),
     target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, bubbleUntil: 0 };
@@ -1719,6 +1758,8 @@ function openAvatarSettings() {
   openModal('アバター設定',
     '<div class="avatar-layout"><canvas id="avatarPreview" width="220" height="260"></canvas>' +
     '<form class="avatar-controls" id="avatarForm">' +
+    '<label>名前 (頭上に表示・空欄で非表示)<input type="text" name="name" maxlength="16" value="' +
+    escapeHtml(cfg.name || '') + '"></label>' +
     sel('gender', '性別 (顔部品が変わります)') + sel('hairStyle', '髪型') +
     '<div class="grid2">' + col('hairColor', '髪色') + col('skin', '肌色') + '</div>' +
     sel('topStyle', '上半身') + col('topColor', '上半身の色') +
@@ -1730,7 +1771,10 @@ function openAvatarSettings() {
   const form = $('avatarForm');
   form.addEventListener('input', () => {
     const fd = new FormData(form);
-    for (const k of Object.keys(cfg)) cfg[k] = String(fd.get(k) || cfg[k]);
+    for (const k of Object.keys(cfg)) {
+      const v = fd.get(k);
+      cfg[k] = v === null ? cfg[k] : String(v);
+    }
     setPreviewAvatar(cfg);
     state.avatar = Object.assign({}, cfg);
     refreshPlayerAvatar();
@@ -1801,7 +1845,7 @@ function sendChat() {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  chatLog('あなた', text, 'me');
+  chatLog(String(state.avatar.name || '').trim() || 'あなた', text, 'me');
   playerBubble.pos = player.pos;
   showBubble(playerBubble, text, 4200);
   const near = npcs.filter((n) => n.pos.distanceTo(player.pos) <= CHAT_RADIUS);
