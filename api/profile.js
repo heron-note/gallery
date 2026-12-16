@@ -130,7 +130,7 @@ async function verifyIdToken(provider, credential) {
 const ENUMS = {
   gender: ['female', 'male'],
   hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress'],
+  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
   bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
   accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
 };

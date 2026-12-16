@@ -54,7 +54,7 @@ const isColor = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
 const PERSONAL_ENUMS = {
   gender: ['female', 'male'],
   hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress'],
+  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
   bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
   accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
 };
@@ -659,7 +659,7 @@ function buildAvatar(cfg) {
   g.add(legL, legR);
 
   // 上半身: 肩のライン (y=1.02) から腰 (y=0.58) まで。胴を腰より下へ伸ばすと腰が上半身の色になる
-  const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : 0.58;
+  const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : cfg.topStyle === 'kimono' ? 0.50 : 0.58;
   const torsoH = 1.02 - torsoBottom;
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), mat(cfg.topColor));
   torso.position.y = torsoBottom + torsoH / 2;
@@ -776,6 +776,94 @@ function buildAvatar(cfg) {
     hoodPouch.position.set(0, 0.86, -0.27);
     g.add(hoodPouch);
   }
+  if (['suit', 'leather', 'kimono'].includes(cfg.topStyle)) {
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const frontZ = (x, y, lift) => Math.sqrt(Math.max(0.001, profileR(y) ** 2 - x * x)) + (lift || 0.012);
+    const shade = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
+    // 前身頃の曲面に沿う帯 (襟・ラペル・打ち合わせ)。板を貼らない。
+    const frontRibbon = (pts, width, color, lift) => {
+      const pos = [], idx = [];
+      pts.forEach(([x, y], i) => {
+        const [px, py] = pts[Math.max(0, i - 1)], [nx, ny] = pts[Math.min(pts.length - 1, i + 1)];
+        let dx = nx - px, dy = ny - py;
+        const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+        for (const sgn of [-1, 1]) {
+          const ex = x - dy * width / 2 * sgn, ey = y + dx * width / 2 * sgn;
+          pos.push(ex, ey, frontZ(ex, ey, lift));
+        }
+      });
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(color, { side: THREE.DoubleSide })));
+    };
+    const frontTube = (pts, radius, color, lift) => {
+      const curve = new THREE.CatmullRomCurve3(
+        pts.map(([x, y]) => new THREE.Vector3(x, y, frontZ(x, y, lift))));
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, radius, 8), mat(color)));
+    };
+    if (cfg.topStyle === 'suit') {
+      // 白シャツのV字 + ネクタイ + ラペル + ボタン + ポケットチーフ
+      const pos = [], idx = [], NV = 12;
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV, y = 0.66 + v * 0.36, half = 0.015 + v * 0.085;
+        for (const sx of [-1, 1]) pos.push(sx * half, y, frontZ(sx * half, y, 0.010));
+      }
+      for (let j = 0; j < NV; j++) { const a = j * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat('#ffffff', { side: THREE.DoubleSide })));
+      frontRibbon([[0, 1.01], [0, 0.92], [0, 0.80], [0, 0.70]], 0.045, '#7a2a3a', 0.02);
+      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), mat('#7a2a3a'));
+      knot.scale.set(1, 1.25, 0.6); knot.position.set(0, 1.0, frontZ(0, 1.0, 0.02)); g.add(knot);
+      for (const sx of [-1, 1]) {
+        frontRibbon([[sx * 0.06, 1.03], [sx * 0.15, 0.94], [sx * 0.13, 0.82], [sx * 0.03, 0.68]],
+          0.07, shade(0.78), 0.014);
+      }
+      for (const y of [0.64, 0.585]) {
+        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), mat('#2a2a33'));
+        btn.scale.z = 0.5; btn.position.set(0, y, frontZ(0, y, 0.012)); g.add(btn);
+      }
+      const chief = box(0.07, 0.035, 0.012, '#ffffff', -0.16, 0.88, frontZ(-0.16, 0.88, 0.012));
+      chief.rotation.z = 0.15; g.add(chief);
+    } else if (cfg.topStyle === 'leather') {
+      // 非対称ジッパー + 立ち襟 + ジッパーポケット + ベルト + 肩章
+      frontTube([[-0.10, 1.02], [-0.04, 0.88], [0.03, 0.74], [0.08, 0.60]], 0.014, '#c8ccd4', 0.016);
+      frontRibbon([[-0.16, 1.03], [-0.10, 0.92], [-0.05, 0.82]], 0.09, shade(0.8), 0.012);
+      const collarCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.17, 1.02, 0.13), new THREE.Vector3(-0.24, 1.06, -0.05),
+        new THREE.Vector3(0, 1.08, -0.20), new THREE.Vector3(0.24, 1.06, -0.05),
+        new THREE.Vector3(0.17, 1.02, 0.13)]);
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(collarCurve, 24, 0.05, 10), mat(shade(0.85))));
+      for (const sx of [-1, 1]) {
+        frontTube([[sx * 0.10, 0.70], [sx * 0.19, 0.76]], 0.011, '#c8ccd4', 0.016);
+        const epaulette = box(0.13, 0.025, 0.09, shade(0.8), sx * 0.22, 1.045, 0);
+        epaulette.rotation.z = sx * -0.18; g.add(epaulette);
+      }
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.322, 0.328, 0.07, 22, 1, true),
+        mat(shade(0.72), { side: THREE.DoubleSide }));
+      belt.position.y = 0.615; g.add(belt);
+      const buckle = box(0.09, 0.055, 0.02, '#c8ccd4', 0.08, 0.615, frontZ(0.08, 0.615, 0.02));
+      g.add(buckle);
+    } else { // kimono
+      // 白の半襟 + 打ち合わせ (右前) + 帯 (下半身の色) + 帯締め
+      frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.075, '#ffffff', 0.012);
+      frontRibbon([[0.10, 1.03], [0.03, 0.94], [-0.08, 0.84], [-0.19, 0.74]], 0.085, shade(0.82), 0.018);
+      frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.045, shade(0.9), 0.022);
+      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.33, 0.17, 22, 1, true),
+        mat(cfg.bottomColor, { side: THREE.DoubleSide }));
+      obi.position.y = 0.63; g.add(obi);
+      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.014, 8, 28),
+        mat('#c94f6d'));
+      obijime.rotation.x = Math.PI / 2; obijime.position.y = 0.65; g.add(obijime);
+      const otaiko = box(0.24, 0.2, 0.07, cfg.bottomColor, 0, 0.68, -0.32);
+      g.add(otaiko);
+    }
+  }
   if (cfg.topStyle === 'sailor') {
     // セーラー襟: 板を貼らず、首まわりから肩・背中へ、体のラインに
     // 沿う一続きの面で作る。角度ごとに上端・下端の高さを変え、
@@ -848,9 +936,24 @@ function buildAvatar(cfg) {
       sleeve.position.y = -0.10; arm.add(sleeve);
       const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.18, 8, 14), mat(skin));
       forearm.position.y = -0.28; arm.add(forearm);
+    } else if (cfg.topStyle === 'kimono') {
+      // 着物の袖: 袖口が広く垂れる形
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.17, 0.42, 16, 1, true),
+        mat(cfg.topColor, { side: THREE.DoubleSide }));
+      sleeve.position.y = -0.24; arm.add(sleeve);
+      const sleeveInner = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.2, 8, 12), mat(skin));
+      sleeveInner.position.y = -0.3; arm.add(sleeveInner);
     } else {
       const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 8, 16), mat(cfg.topColor));
       sleeve.position.y = -0.17; arm.add(sleeve);
+      if (cfg.topStyle === 'suit') { // 白シャツのカフス
+        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.05, 14), mat('#ffffff'));
+        cuff.position.y = -0.345; arm.add(cuff);
+      } else if (cfg.topStyle === 'leather') { // 袖口バンド
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.045, 14),
+          mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
+        band.position.y = -0.34; arm.add(band);
+      }
     }
     const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), mat(skin));
     hand.position.y = -0.40; arm.add(hand);
@@ -2274,7 +2377,8 @@ const AVATAR_OPTIONS = {
   gender: [['female', '女性 (大きな目・まつ毛・ほっぺ)'], ['male', '男性 (眉・小さめの目)']],
   hairStyle: [['short', 'ショート'], ['bob', 'ボブ'], ['long', 'ロング'], ['twin', 'ツインテール'],
     ['ponytail', 'ポニーテール'], ['mohawk', 'モヒカン']],
-  topStyle: [['tshirt', 'Tシャツ'], ['hoodie', 'パーカー'], ['sailor', 'セーラー'], ['dress', 'ワンピース上身']],
+  topStyle: [['tshirt', 'Tシャツ'], ['hoodie', 'パーカー'], ['sailor', 'セーラー'], ['dress', 'ワンピース上身'],
+    ['suit', 'スーツ'], ['leather', '革ジャン'], ['kimono', '着物']],
   bottomType: [['longPants', '長ズボン'], ['shorts', '半ズボン'], ['miniSkirt', 'ミニスカート'], ['longSkirt', 'ロングスカート']],
   accessory: [['none', 'なし'], ['bunnyWhite', 'うさみみカチューシャ (白)'], ['bunnyPink', 'うさみみカチューシャ (ピンク)'],
     ['catEars', '猫耳'], ['crown', '王冠']]

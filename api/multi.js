@@ -104,7 +104,7 @@ async function ensureTables(sql) {
 const AVATAR_ENUMS = {
   gender: ['female', 'male'],
   hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress'],
+  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
   bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
   accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
 };
