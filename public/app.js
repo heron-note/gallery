@@ -367,9 +367,9 @@ function buildAvatar(cfg) {
   g.add(belt);
 
   // 上半身
-  const torsoH = cfg.topStyle === 'dress' ? 0.62 : 0.52;
+  const torsoH = cfg.topStyle === 'dress' ? 0.66 : 0.58; // 肩のラインまで伸ばす
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.36, torsoH, 22), mat(cfg.topColor));
-  torso.position.y = 0.46 + torsoH / 2;
+  torso.position.y = 0.44 + torsoH / 2;
   g.add(torso);
   // 服の裾で腰まわりを覆う (腰が服からはみ出さない)
   const hem = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
