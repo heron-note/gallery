@@ -358,22 +358,24 @@ function buildAvatar(cfg) {
   g.add(legL, legR);
 
   // 腰まわり (上半身と下半身をつなぐ。欠けさせない)
-  const hips = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16),
-    mat(bt === 'miniSkirt' || bt === 'longSkirt' || bt === 'shorts' ? cfg.bottomColor : cfg.bottomColor));
+  const hips = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16), mat(cfg.bottomColor));
   hips.scale.set(0.92, 0.66, 0.82); hips.position.y = 0.58;
   g.add(hips);
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.035, 10, 24), mat(cfg.topColor));
+  // ズボンのときは腰まわり (ベルト・裾) もズボンの色にする
+  const waistColor = bt === 'longPants' || bt === 'shorts' ? cfg.bottomColor : cfg.topColor;
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.035, 10, 24), mat(waistColor));
   belt.rotation.x = Math.PI / 2; belt.position.y = 0.70; belt.scale.set(1, 0.88, 1);
   g.add(belt);
 
-  // 上半身
-  const torsoH = cfg.topStyle === 'dress' ? 0.66 : 0.58; // 肩のラインまで伸ばす
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.34, torsoH, 22), mat(cfg.topColor));
-  torso.position.y = 0.44 + torsoH / 2;
+  // 上半身: 肩のライン (y=1.02) から腰 (y=0.58) まで。胴を腰より下へ伸ばすと腰が上半身の色になる
+  const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : 0.58;
+  const torsoH = 1.02 - torsoBottom;
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), mat(cfg.topColor));
+  torso.position.y = torsoBottom + torsoH / 2;
   g.add(torso);
-  // 服の裾で腰まわりを覆う (腰が服からはみ出さない)
-  const hem = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
-  hem.scale.set(0.36, 0.16, 0.31); hem.position.y = 0.50; g.add(hem);
+  // 腰まわりを覆う裾 (腰が服からはみ出さない。ズボンのときはズボンの色)
+  const hem = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(waistColor));
+  hem.scale.set(0.335, 0.14, 0.29); hem.position.y = 0.56; g.add(hem);
   // 首と襟: 頭が浮かないよう全スタイルで付ける
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
   neck.position.y = 1.06; g.add(neck);
