@@ -14,6 +14,12 @@ const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const BGM_MAX_BYTES = 6 * 1024 * 1024;
 const LS_KEY = 'gallery-state-v1';
 const GUEST_NAME_KEY = 'gallery-guest-name-v1';
+// 個人設定 (名前・髪/服の色・表示情報・音量) の保存先:
+// - 未ログイン: この端末の localStorage (PERSONAL_KEY)
+// - ログイン中: DB (/api/profile) が優先。端末にはアカウント用キャッシュだけ置く
+const PERSONAL_KEY = 'gallery-personal-v1';
+const ACCOUNT_CACHE_KEY = 'gallery-account-profile-v1';
+const AUTH_KEY = 'gallery-user';
 // 未ログイン・名前未設定の訪問者は全員同じ名前にせず、端末ごとに
 // 固有のゲスト名 (ゲスト1234) を割り当てる。名前はアバター設定で
 // 各自が変更でき、変更した名前は nameCustom=true として区別する。
@@ -30,6 +36,108 @@ function guestName() {
     if (/^ゲスト\d{4}$/.test(saved)) { cachedGuestName = saved; return saved; }
   } catch (e) { /* localStorage 不可時はこのページ内だけ保持する */ }
   return rememberGuestName('ゲスト' + String(1000 + Math.floor(Math.random() * 9000)));
+}
+
+/* ---------------- 個人設定 (名前・色・表示情報・音量) ----------------
+   保存されていなければ髪・服の色はランダムに決める。
+   未ログインはローカル保存、ログイン中は DB 優先。 */
+const HAIR_COLORS = ['#6b4226', '#3a2a1e', '#1e1e24', '#8a5a33', '#c98a4b', '#d9c27a',
+  '#b8b8c4', '#c94f6d', '#e88bb0', '#7a4a9e', '#4a6ac9', '#3a9e8a', '#5a9e4a', '#d96a3a'];
+const CLOTH_COLORS = ['#7fb3d5', '#e07856', '#5a9e6a', '#e8b84b', '#c94f6d', '#7a6ac9',
+  '#4a9eb8', '#e88bb0', '#8a9e5a', '#d97a3a', '#5a6a8a', '#b85a7a', '#3a8a7a', '#e8dcc8'];
+const pickRandom = (list, avoid) => {
+  let c = list[Math.floor(Math.random() * list.length)];
+  while (avoid && c === avoid) c = list[Math.floor(Math.random() * list.length)];
+  return c;
+};
+const isColor = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
+const PERSONAL_ENUMS = {
+  gender: ['female', 'male'],
+  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
+  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress'],
+  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
+  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
+};
+// 保存済み個人設定を正規化する。色が保存されていなければランダムに補う
+// (補った場合は filled=true を返し、呼び出し側で保存し直す)。
+function normalizePersonal(raw) {
+  const seed = seedState();
+  const a = (raw && raw.avatar && typeof raw.avatar === 'object') ? raw.avatar : {};
+  const avatar = Object.assign({}, seed.avatar);
+  let filled = false;
+  avatar.name = String(a.name == null ? '' : a.name).trim().slice(0, 16);
+  avatar.nameCustom = a.nameCustom === true;
+  for (const [field, allowed] of Object.entries(PERSONAL_ENUMS)) {
+    avatar[field] = allowed.includes(a[field]) ? a[field] : seed.avatar[field];
+  }
+  avatar.skin = isColor(a.skin) ? a.skin.toLowerCase() : seed.avatar.skin;
+  // 髪・服の色: 保存が無ければランダム (全員同じ初期色にしない)
+  if (isColor(a.hairColor)) avatar.hairColor = a.hairColor.toLowerCase();
+  else { avatar.hairColor = pickRandom(HAIR_COLORS); filled = true; }
+  if (isColor(a.topColor)) avatar.topColor = a.topColor.toLowerCase();
+  else { avatar.topColor = pickRandom(CLOTH_COLORS); filled = true; }
+  if (isColor(a.bottomColor)) avatar.bottomColor = a.bottomColor.toLowerCase();
+  else { avatar.bottomColor = pickRandom(CLOTH_COLORS, avatar.topColor); filled = true; }
+  // 旧版の初期値「へろん」が残っているだけなら未設定としてゲスト名へ移行
+  if (!avatar.nameCustom && avatar.name === 'へろん') avatar.name = '';
+  if (avatar.name && !avatar.nameCustom && !/^ゲスト\d{4}$/.test(avatar.name)) {
+    avatar.nameCustom = true; // 旧版で各自が設定した名前は保持する
+  }
+  if (!avatar.name) { avatar.name = guestName(); avatar.nameCustom = false; }
+  else if (!avatar.nameCustom && /^ゲスト\d{4}$/.test(avatar.name)) rememberGuestName(avatar.name);
+  return {
+    profile: {
+      avatar,
+      volume: clamp(typeof (raw && raw.volume) === 'number' ? raw.volume : 0.6, 0, 1),
+      muted: !!(raw && raw.muted),
+    },
+    filled,
+  };
+}
+function personalFromState() {
+  return { avatar: Object.assign({}, state.avatar), volume: state.volume, muted: state.muted };
+}
+function applyPersonal(profile) {
+  state.avatar = Object.assign({}, profile.avatar);
+  state.volume = profile.volume;
+  state.muted = profile.muted;
+}
+function readJsonKey(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
+}
+function writeJsonKey(key, value) {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) { /* 保存不可でも表示は続ける */ }
+}
+// 未ログイン用のローカル個人設定。旧版は状態JSON (LS_KEY) の中に
+// アバター・音量が入っていたので、それも保存済みとして引き継ぐ。
+function readLocalPersonal(legacyState) {
+  const saved = readJsonKey(PERSONAL_KEY);
+  if (saved && saved.avatar) return { raw: saved, exists: true };
+  if (legacyState && legacyState.avatar) {
+    return {
+      raw: { avatar: legacyState.avatar, volume: legacyState.volume, muted: legacyState.muted },
+      exists: true,
+    };
+  }
+  return { raw: null, exists: false };
+}
+function saveLocalPersonal(profile) { writeJsonKey(PERSONAL_KEY, profile); }
+function accountCacheKeyOf(user) {
+  return user && user.provider && user.sub ? user.provider + ':' + user.sub : '';
+}
+function readAccountCache(user) {
+  const cache = readJsonKey(ACCOUNT_CACHE_KEY);
+  if (cache && cache.userKey && cache.userKey === accountCacheKeyOf(user) && cache.profile) {
+    return cache.profile;
+  }
+  return null;
+}
+function saveAccountCache(user, profile) {
+  const userKey = accountCacheKeyOf(user);
+  if (userKey) writeJsonKey(ACCOUNT_CACHE_KEY, { userKey, profile });
 }
 
 const $ = (id) => document.getElementById(id);
@@ -147,21 +255,60 @@ function normalizeState(raw) {
 let state = normalizeState(null);
 let storageMode = 'seed'; // 'neon' | 'local' | 'seed'
 
+// ログイン中の個人設定を DB から読む。戻り値:
+// {status:'ok', profile|null} / {status:'unauthorized'} / {status:'unavailable'}
+async function fetchDbProfile() {
+  if (!authUser || !authUser.sessionToken) return { status: 'unavailable', profile: null };
+  try {
+    const res = await fetch('/api/profile', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + authUser.sessionToken },
+    });
+    if (res.status === 401) return { status: 'unauthorized', profile: null };
+    const data = await res.json().catch(() => ({}));
+    if (!data.ok) return { status: 'unavailable', profile: null };
+    return { status: 'ok', profile: data.profile || null };
+  } catch (e) {
+    return { status: 'unavailable', profile: null };
+  }
+}
+async function putDbProfile(profile) {
+  if (!authUser || !authUser.sessionToken) return false;
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + authUser.sessionToken,
+      },
+      body: JSON.stringify({ profile }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return !!data.ok;
+  } catch (e) {
+    return false;
+  }
+}
+// 個人設定の保存: ログイン中は DB 優先 (端末はアカウント用キャッシュのみ。
+// 未ログイン用のローカル設定は上書きしない)。未ログインはローカル保存。
+async function savePersonalSettings() {
+  const profile = personalFromState();
+  if (authUser) {
+    saveAccountCache(authUser, profile);
+    if (authUser.sessionToken) await putDbProfile(profile);
+    return;
+  }
+  saveLocalPersonal(profile);
+}
+
 async function loadState() {
-  let local = null;
-  try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) { local = null; }
+  const local = readJsonKey(LS_KEY);
   try {
     const res = await fetch('/api/state', { cache: 'no-store' });
     if (!res.ok) throw new Error('api ' + res.status);
     const data = await res.json();
     if (data.database) {
       state = normalizeState(data.state);
-      // 名前・アバター・音量は個人設定なので、この端末の保存を優先する
-      if (local) {
-        if (local.avatar) state.avatar = Object.assign({}, state.avatar, local.avatar);
-        if (typeof local.volume === 'number') state.volume = clamp(local.volume, 0, 1);
-        if (typeof local.muted === 'boolean') state.muted = local.muted;
-      }
       storageMode = 'neon';
     } else if (local) {
       state = normalizeState(local);
@@ -174,38 +321,56 @@ async function loadState() {
     state = normalizeState(local);
     storageMode = local ? 'local' : 'seed';
   }
-  // アバターと名前は個人設定。共有状態 (Neon) に入っている名前を
-  // 新規訪問者へ引き継がないよう、端末保存が無ければ初期値に戻す。
-  if (local && local.avatar) {
-    state.avatar = Object.assign({}, seedState().avatar, local.avatar);
-  } else {
-    state.avatar = seedState().avatar;
-  }
-  state.avatar.name = String(state.avatar.name || '').trim().slice(0, 16);
-  state.avatar.nameCustom = state.avatar.nameCustom === true;
-  // 旧版の初期値「へろん」が端末に残っているだけの場合は未設定として
-  // ゲスト名へ移行する (本人がアバター設定で入れ直せば以後保持される)。
-  if (!state.avatar.nameCustom && state.avatar.name === 'へろん') state.avatar.name = '';
-  if (state.avatar.name && !state.avatar.nameCustom &&
-      !/^ゲスト\d{4}$/.test(state.avatar.name)) {
-    // 旧版で各自が設定した名前はそのまま保持する
-    state.avatar.nameCustom = true;
-  }
-  if (!state.avatar.name) {
-    state.avatar.name = guestName();
-    state.avatar.nameCustom = false;
-  } else if (!state.avatar.nameCustom && /^ゲスト\d{4}$/.test(state.avatar.name)) {
-    rememberGuestName(state.avatar.name);
+  // 個人設定 (名前・色・表示情報・音量) は共有状態からは取らない。
+  // 未ログイン: ローカル保存を読む。保存が無ければ髪・服の色を
+  // ランダムに決めてローカルへ保存し、次回も同じ姿で開く。
+  const localPersonal = readLocalPersonal(local);
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  applyPersonal(guest.profile);
+
+  if (authUser && authUser.sessionToken) {
+    // ログイン中は DB 優先。DB に無ければ今の姿を初回として DB へ移す。
+    const db = await fetchDbProfile();
+    if (db.status === 'ok' && db.profile) {
+      const fromDb = normalizePersonal(db.profile);
+      applyPersonal(fromDb.profile);
+      saveAccountCache(authUser, fromDb.profile);
+      if (fromDb.filled) await putDbProfile(fromDb.profile);
+    } else if (db.status === 'ok') {
+      saveAccountCache(authUser, guest.profile);
+      await putDbProfile(guest.profile);
+    } else if (db.status === 'unauthorized') {
+      // セッション期限切れ。再ログインで DB 保存に戻れる。
+      authSessionExpired = true;
+      const cache = readAccountCache(authUser);
+      if (cache) applyPersonal(normalizePersonal(cache).profile);
+    } else {
+      // DB に届かない間はアカウント用キャッシュ、それも無ければローカル
+      const cache = readAccountCache(authUser);
+      if (cache) applyPersonal(normalizePersonal(cache).profile);
+    }
+  } else if (authUser) {
+    // 旧版ログイン (セッション無し) は DB 保存できない。再ログインを促す。
+    authSessionExpired = true;
+    const cache = readAccountCache(authUser);
+    if (cache) applyPersonal(normalizePersonal(cache).profile);
   }
 }
 
 let saveTimer = null;
 // shared=true は部屋/ブース編集 (Neon 共有状態)。編集パスワードが要る。
-// 音量・アバター等の個人設定は shared=false でこの端末だけに保存し、
-// 訪問者が触っても共有状態を上書きしない・パスワードも聞かない。
+// 音量・アバター等の個人設定は共有状態に入れず、未ログインはローカル、
+// ログイン中は DB へ保存する (訪問者が触っても共有状態を上書きしない)。
 function saveState(immediate, shared) {
   const run = async () => {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { /* 容量超過時は無視 */ }
+    await savePersonalSettings();
+    // 部屋/ブースのローカル退避 (DB 無い環境用)。個人設定は含めない。
+    try {
+      const cache = Object.assign({}, state);
+      delete cache.avatar; delete cache.volume; delete cache.muted;
+      localStorage.setItem(LS_KEY, JSON.stringify(cache));
+    } catch (e) { /* 容量超過時は無視 */ }
     if (!shared) { return; }
     const put = (pw) => fetch('/api/state', {
       method: 'PUT',
@@ -956,6 +1121,16 @@ function buildBooth(def) {
   return g;
 }
 
+// 展示8枠の位置 (部屋ローカル座標): 奥2 + 左右各2 + 入口内側2
+const ROOM_EXHIBIT_SPOTS = [
+  { x: -1.8, z: 3.86, ry: Math.PI }, { x: 1.8, z: 3.86, ry: Math.PI },
+  { x: -3.36, z: -1.6, ry: Math.PI / 2 }, { x: -3.36, z: 1.6, ry: Math.PI / 2 },
+  { x: 3.36, z: -1.6, ry: -Math.PI / 2 }, { x: 3.36, z: 1.6, ry: -Math.PI / 2 },
+  { x: -2.15, z: -3.86, ry: 0 }, { x: 2.15, z: -3.86, ry: 0 }
+];
+const hasExhibits = (data) => !!data && data.exhibits.some(
+  (ex) => ex && (ex.title || ex.imageUrl || ex.dataUrl));
+
 function buildRoom(num) {
   const id = pad2(num);
   const data = state.rooms[id];
@@ -991,14 +1166,7 @@ function buildRoom(num) {
       new THREE.MeshBasicMaterial({ map: signTexture(data.sign || data.name, data.owner ? 'by ' + data.owner : '') }));
     sign.position.set(2.05, 1.72, -4.13); sign.rotation.y = Math.PI; g.add(sign);
   }
-  // 展示8枠: 奥2 + 左右各2 + 入口内側2
-  const spots = [
-    { x: -1.8, z: 3.86, ry: Math.PI }, { x: 1.8, z: 3.86, ry: Math.PI },
-    { x: -3.36, z: -1.6, ry: Math.PI / 2 }, { x: -3.36, z: 1.6, ry: Math.PI / 2 },
-    { x: 3.36, z: -1.6, ry: -Math.PI / 2 }, { x: 3.36, z: 1.6, ry: -Math.PI / 2 },
-    { x: -2.15, z: -3.86, ry: 0 }, { x: 2.15, z: -3.86, ry: 0 }
-  ];
-  spots.forEach((s, i) => {
+  ROOM_EXHIBIT_SPOTS.forEach((s, i) => {
     const ex = data.exhibits[i];
     if (!ex.title && !ex.imageUrl && !ex.dataUrl) return;
     const frame = makeExhibitFrame(ex, 1.7, 1.28, { kind: 'room', id, index: i });
@@ -1165,13 +1333,20 @@ function updateNpcs(dt, t) {
 
 /* ---------------- 移動・衝突 ---------------- */
 const keys = {};
+// 左ジョイスティック周囲の WSAD 表示を、押しているキーに合わせて光らせる
+function highlightJoyKeys() {
+  document.querySelectorAll('.joy-key').forEach((el) => {
+    el.classList.toggle('active', !!keys[el.dataset.key]);
+  });
+}
 addEventListener('keydown', (e) => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   keys[e.key.toLowerCase()] = true;
+  highlightJoyKeys();
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
   if (tour.active) stopTour('手動操作のため自動巡回を止めました');
 });
-addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; highlightJoyKeys(); });
 
 const PLAYER_R = 0.35;
 function canMove(from, to) {
@@ -1425,6 +1600,7 @@ addEventListener('pointerdown', () => {
 
 /* ---------------- 移動先 (エレベーター/直リンク/ジャンプ) ---------------- */
 function spawnHall(floor) {
+  if (tour.active) stopTour('');
   showFloor(floor);
   player.pos.set(0, 0, floor <= 5 ? 12.5 : 13);
   player.yaw = Math.PI; camYaw = Math.PI; camPitch = 0.32;
@@ -1435,6 +1611,7 @@ function spawnHall(floor) {
   updateBgmForLocation();
 }
 function teleportToRoom(num) {
+  if (tour.active) stopTour('');
   const floor = roomFloor(num);
   if (floor !== currentFloor) showFloor(floor);
   const a = roomAngle(num);
@@ -1448,6 +1625,7 @@ function teleportToRoom(num) {
   toast(state.rooms[pad2(num)].name + ' に移動しました');
 }
 function teleportToBooth(def) {
+  if (tour.active) stopTour('');
   if (def.floor !== currentFloor) showFloor(def.floor);
   const bp = dirOf(def.angle).multiplyScalar(def.radius);
   const toward = dirOf(def.angle).multiplyScalar(-2.4);
@@ -1472,52 +1650,205 @@ async function copyText(text, msg) {
   }
 }
 
-/* ---------------- 自動巡回 ---------------- */
-const tour = { active: false, points: [], index: 0, stuckFor: 0, lastPos: new THREE.Vector3() };
-function startTour() {
-  tour.points = [];
+/* ---------------- 自動巡回 ----------------
+   回廊を回り、展示のある部屋には入って一人称視点で展示を1点ずつ眺める。
+   展示のあるブースも一人称で1点ずつ眺める。手動操作で停止し、
+   停止時は巡回前の視点に戻す。 */
+const tour = {
+  active: false, steps: [], index: 0, stuckFor: 0,
+  lastPos: new THREE.Vector3(), dwellRemaining: 0,
+  prevFirstPerson: false, speedFactor: 0.75,
+};
+function setFirstPerson(on) {
+  player.firstPerson = !!on;
+  if (player.avatar) player.avatar.visible = !player.firstPerson;
+  $('btnCamera').classList.toggle('active', player.firstPerson);
+}
+// 部屋ローカル座標 -> ワールド座標 (部屋中心は半径20、回転 roomAngle)
+function roomLocalToWorld(num, lx, lz) {
+  const a = roomAngle(num);
+  const cx = Math.sin(a) * 20, cz = Math.cos(a) * 20;
+  return new THREE.Vector3(
+    cx + lx * Math.cos(a) + lz * Math.sin(a), 0,
+    cz - lx * Math.sin(a) + lz * Math.cos(a));
+}
+function tourStep(pos, opts) {
+  return Object.assign({
+    pos, lookAt: null, dwell: 0, firstPerson: null,
+    arriveDist: 0.7, speedFactor: 0.75, label: '',
+  }, opts || {});
+}
+// 展示ブースを一人称で1点ずつ眺めるステップ列
+function boothTourSteps(def) {
+  const data = state.booths[def.id];
+  if (!hasExhibits(data)) return [];
+  const center = dirOf(def.angle).multiplyScalar(def.radius);
+  const steps = [];
+  data.exhibits.forEach((ex, i) => {
+    if (!ex.title && !ex.imageUrl && !ex.dataUrl) return;
+    const a = (i / 8) * Math.PI * 2;
+    // ブース正面は中心向き (回転 def.angle+PI)。額縁の外向き方向:
+    const outAngle = a + def.angle + Math.PI;
+    const framePos = center.clone().add(dirOf(outAngle).multiplyScalar(1.28));
+    framePos.y = 1.62;
+    const viewPos = center.clone().add(dirOf(outAngle).multiplyScalar(3.3));
+    steps.push(tourStep(viewPos, {
+      lookAt: framePos, dwell: 2.8, firstPerson: true,
+      arriveDist: 0.4, speedFactor: 0.5,
+      label: (data.name || def.label) + '「' + (ex.title || '展示') + '」',
+    }));
+  });
+  return steps;
+}
+function buildTourSteps() {
+  const steps = [];
   if (currentFloor <= 5) {
+    const base = (currentFloor - 1) * ROOMS_PER_FLOOR;
     for (let i = 0; i < ROOMS_PER_FLOOR; i++) {
-      const a = (i / ROOMS_PER_FLOOR) * Math.PI * 2;
-      tour.points.push(dirOf(a).multiplyScalar(13.8));
+      const num = base + i + 1;
+      const data = state.rooms[pad2(num)];
+      const a = roomAngle(num);
+      if (!hasExhibits(data)) {
+        // 展示の無い部屋は回廊を通り過ぎるだけ
+        steps.push(tourStep(dirOf(a).multiplyScalar(13.8)));
+        continue;
+      }
+      // 展示のある部屋: 入口前 -> 入室 (一人称) -> 1点ずつ眺める -> 退室
+      steps.push(tourStep(roomLocalToWorld(num, 0, -6.2), {
+        lookAt: roomLocalToWorld(num, 0, 0).setY(1.6),
+        firstPerson: tour.prevFirstPerson,
+      }));
+      steps.push(tourStep(roomLocalToWorld(num, 0, -3.1), {
+        firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+        label: (data.name || ('部屋' + pad2(num))) + ' に入りました',
+      }));
+      // 入口側から時計回りに眺める順序
+      for (const idx of [6, 2, 3, 0, 1, 5, 4, 7]) {
+        const ex = data.exhibits[idx];
+        if (!ex || (!ex.title && !ex.imageUrl && !ex.dataUrl)) continue;
+        const spot = ROOM_EXHIBIT_SPOTS[idx];
+        const nx = Math.sin(spot.ry), nz = Math.cos(spot.ry); // 額縁の正面方向
+        const vx = clamp(spot.x + nx * 2.3, -2.9, 2.9);
+        const vz = clamp(spot.z + nz * 2.3, -3.3, 3.3);
+        steps.push(tourStep(roomLocalToWorld(num, vx, vz), {
+          lookAt: roomLocalToWorld(num, spot.x, spot.z).setY(1.72),
+          dwell: 2.8, firstPerson: true,
+          arriveDist: 0.35, speedFactor: 0.45,
+          label: (data.name || ('部屋' + pad2(num))) + '「' + (ex.title || '展示') + '」',
+        }));
+      }
+      steps.push(tourStep(roomLocalToWorld(num, 0, -3.1), {
+        firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+      }));
+      steps.push(tourStep(roomLocalToWorld(num, 0, -6.2), {
+        firstPerson: tour.prevFirstPerson, arriveDist: 0.55, speedFactor: 0.55,
+      }));
+    }
+    if (currentFloor === 1) {
+      for (const def of BOOTH_DEFS.filter((d) => d.floor === 1)) {
+        const boothSteps = boothTourSteps(def);
+        if (!boothSteps.length) continue;
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(13.8), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+        steps.push(...boothSteps);
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(13.8), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+      }
     }
   } else {
     for (const def of BOOTH_DEFS.filter((d) => d.floor === currentFloor)) {
-      tour.points.push(dirOf(def.angle).multiplyScalar(def.radius - 3));
+      const boothSteps = boothTourSteps(def);
+      if (boothSteps.length) {
+        steps.push(...boothSteps);
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(def.radius - 4.5), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+      } else {
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(def.radius - 3)));
+      }
     }
-    tour.points.push(new THREE.Vector3(0, 0, -11));
+    steps.push(tourStep(new THREE.Vector3(0, 0, -11), {
+      firstPerson: tour.prevFirstPerson,
+    }));
   }
-  // 現在地に最も近い地点から開始
+  return steps;
+}
+function startTour() {
+  tour.prevFirstPerson = player.firstPerson;
+  tour.steps = buildTourSteps();
+  // 現在地に最も近いステップから開始
   let best = 0, bd = 1e9;
-  tour.points.forEach((p, i) => { const d = p.distanceTo(player.pos); if (d < bd) { bd = d; best = i; } });
-  tour.index = best; tour.stuckFor = 0; tour.lastPos.copy(player.pos);
+  tour.steps.forEach((st, i) => { const d = st.pos.distanceTo(player.pos); if (d < bd) { bd = d; best = i; } });
+  tour.index = best; tour.stuckFor = 0; tour.dwellRemaining = 0;
+  tour.lastPos.copy(player.pos);
   tour.active = true;
   $('btnTour').classList.add('active');
   $('btnTour').innerHTML = ICONS.stop;
-  toast('自動巡回を開始しました (手動操作で停止)');
+  toast('自動巡回を開始しました (展示部屋に入って一人称で眺めます。手動操作で停止)');
 }
 function stopTour(msg) {
   if (!tour.active) return;
   tour.active = false;
+  tour.dwellRemaining = 0;
+  setFirstPerson(tour.prevFirstPerson); // 巡回前の視点に戻す
   $('btnTour').classList.remove('active');
   $('btnTour').innerHTML = ICONS.play;
   if (msg) toast(msg);
 }
+// 視線を対象へなめらかに向ける (一人称で展示を眺めるため)
+function tourLookToward(target, dt) {
+  const dx = target.x - player.pos.x, dz = target.z - player.pos.z;
+  if (Math.hypot(dx, dz) < 0.05) return;
+  const targetYaw = Math.atan2(dx, dz);
+  let dy = targetYaw - camYaw;
+  dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+  camYaw += dy * Math.min(1, dt * 5);
+  const dist = Math.hypot(dx, dz, (target.y || 1.6) - 1.55);
+  const targetPitch = Math.asin(clamp(0.12 - ((target.y || 1.6) - 1.55) / Math.max(dist, 0.1), -1, 1));
+  camPitch += (clamp(targetPitch, -0.15, 1.15) - camPitch) * Math.min(1, dt * 5);
+}
+function advanceTourStep() {
+  tour.index = (tour.index + 1) % tour.steps.length;
+  tour.stuckFor = 0;
+  tour.dwellRemaining = 0;
+}
 function updateTour(dt) {
-  if (!tour.active || tour.points.length === 0) return null;
-  const target = tour.points[tour.index];
-  const to = target.clone().sub(player.pos); to.y = 0;
-  if (to.length() < 0.7) {
-    tour.index = (tour.index + 1) % tour.points.length;
-    tour.stuckFor = 0;
+  if (!tour.active || tour.steps.length === 0) return null;
+  const step = tour.steps[tour.index];
+  tour.speedFactor = step.speedFactor;
+  if (step.firstPerson !== null && step.firstPerson !== player.firstPerson) {
+    setFirstPerson(step.firstPerson);
+  }
+  // 眺めている間は止まって展示を見る
+  if (tour.dwellRemaining > 0) {
+    tour.dwellRemaining -= dt;
+    if (step.lookAt) tourLookToward(step.lookAt, dt);
+    if (tour.dwellRemaining <= 0) advanceTourStep();
+    tour.lastPos.copy(player.pos);
     return null;
   }
-  // 引っかかり保険: 2.5秒進めなければ次の地点へ
+  const to = step.pos.clone().sub(player.pos); to.y = 0;
+  if (to.length() < step.arriveDist) {
+    if (step.label) toast(step.label, 2600);
+    if (step.dwell > 0) {
+      tour.dwellRemaining = step.dwell;
+      if (step.lookAt) tourLookToward(step.lookAt, dt);
+    } else {
+      advanceTourStep();
+    }
+    tour.lastPos.copy(player.pos);
+    return null;
+  }
+  // 移動中も進行方向 (眺める対象があればそちら) を向く
+  tourLookToward(step.lookAt || step.pos.clone().setY(1.55), dt);
+  // 引っかかり保険: 2.5秒進めなければ次のステップへ
   if (player.pos.distanceTo(tour.lastPos) < 0.02) {
     tour.stuckFor += dt;
     if (tour.stuckFor > 2.5) {
-      tour.index = (tour.index + 1) % tour.points.length;
-      tour.stuckFor = 0;
+      advanceTourStep();
+      tour.lastPos.copy(player.pos);
       return null;
     }
   } else tour.stuckFor = 0;
@@ -1657,7 +1988,8 @@ function openHelp() {
   openModal('操作説明',
     '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
     '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。目のボタンか V キーで一人称／三人称。</p>' +
-    '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
+     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
+    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
     '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーと案内役に届きます。他の訪問者のアバターも表示されます。</p>' +
@@ -1667,9 +1999,7 @@ $('btnHelp').addEventListener('click', openHelp);
 $('btnCamera').addEventListener('click', toggleCamera);
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'v') toggleCamera(); });
 function toggleCamera() {
-  player.firstPerson = !player.firstPerson;
-  if (player.avatar) player.avatar.visible = !player.firstPerson;
-  $('btnCamera').classList.toggle('active', player.firstPerson);
+  setFirstPerson(!player.firstPerson);
   toast(player.firstPerson ? '一人称視点' : '三人称視点');
 }
 
@@ -2316,7 +2646,7 @@ function animate() {
   }
   player.moving = false;
   if (moveDir) {
-    const speed = (keys.shift ? 8 : 4.6) * (tour.active && ix === 0 && iz === 0 ? 0.75 : 1);
+    const speed = (keys.shift ? 8 : 4.6) * (tour.active && ix === 0 && iz === 0 ? tour.speedFactor : 1);
     const before = player.pos.clone();
     tryMove(moveDir.clone().multiplyScalar(speed * dt));
     if (player.pos.distanceTo(before) > 0.0001) {
@@ -2364,15 +2694,15 @@ function animate() {
 }
 
 
-/* ---------------- ログイン (任意。未ログインでも閲覧可) ---------------- */
-let authUser = null;
-try { authUser = JSON.parse(localStorage.getItem('gallery-user') || 'null'); } catch (e) { authUser = null; }
+/* ---------------- ログイン (任意。未ログインでも閲覧可) ----------------
+   未ログイン: 名前・色・表示情報はローカル保存。
+   ログイン中: DB (/api/profile) の個人設定が優先される。 */
+let authUser = readJsonKey(AUTH_KEY);
+let authSessionExpired = false;
+let pendingAppleCredential = '';
 function setAuthUser(u) {
   authUser = u;
-  try {
-    if (u) localStorage.setItem('gallery-user', JSON.stringify(u));
-    else localStorage.removeItem('gallery-user');
-  } catch (e) {}
+  writeJsonKey(AUTH_KEY, u);
   $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
   $('btnLogin').title = u ? ('ログイン中: ' + (u.name || u.email || '')) : 'ログイン（任意）';
 }
@@ -2382,30 +2712,104 @@ function decodeJwtPayload(token) {
     return JSON.parse(decodeURIComponent(escape(atob(part))));
   } catch (e) { return null; }
 }
+// ログイン完了: IDトークンをサーバーで検証してセッションを受け取り、
+// DB の個人設定があればそれを優先、無ければ今の姿を DB へ移す。
+async function completeLogin(provider, credential) {
+  const claims = decodeJwtPayload(credential);
+  if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
+  let data = {};
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', provider, credential }),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (e) { data = {}; }
+  if (data.ok && data.sessionToken) {
+    setAuthUser(Object.assign({}, data.user, { sessionToken: data.sessionToken }));
+    authSessionExpired = false;
+    if (data.profile) {
+      const fromDb = normalizePersonal(data.profile);
+      applyPersonal(fromDb.profile);
+      saveAccountCache(authUser, fromDb.profile);
+      if (fromDb.filled) await putDbProfile(fromDb.profile);
+    } else {
+      const current = personalFromState();
+      saveAccountCache(authUser, current);
+      await putDbProfile(current);
+    }
+  } else {
+    // DB が使えない環境ではログイン表示だけ行い、個人設定はローカル保存のまま
+    setAuthUser({
+      provider,
+      name: claims.name || claims.email || (provider + 'ユーザー'),
+      email: claims.email || '',
+      sub: claims.sub,
+    });
+    authSessionExpired = true;
+  }
+  applyVolume();
+  refreshPlayerAvatar();
+  return true;
+}
+async function logout() {
+  const token = authUser && authUser.sessionToken;
+  if (token) {
+    try {
+      await fetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+    } catch (e) { /* 届かなくても端末側はログアウトする */ }
+  }
+  setAuthUser(null);
+  authSessionExpired = false;
+  // ログアウト後は未ログイン用のローカル個人設定に戻す
+  const localPersonal = readLocalPersonal(readJsonKey(LS_KEY));
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  applyPersonal(guest.profile);
+  applyVolume();
+  refreshPlayerAvatar();
+}
 async function openLogin() {
   if (authUser) {
     openModal('ログイン中',
       '<p>' + escapeHtml(authUser.name || '') + '</p><p class="muted">' +
       escapeHtml(authUser.email || '') + '（' + escapeHtml(authUser.provider || '') + '）</p>' +
-      '<div class="btn-row"><button class="btn" id="btnLogout">ログアウト</button></div>');
-    $('btnLogout').addEventListener('click', () => { setAuthUser(null); closeModal(); toast('ログアウトしました'); });
+      (authSessionExpired
+        ? '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>' +
+          '<div class="btn-row"><button class="btn primary" id="btnRelogin">再ログイン</button>' +
+          '<button class="btn" id="btnLogout">ログアウト</button></div>'
+        : '<p class="muted">名前やアバターはアカウントに保存されます。</p>' +
+          '<div class="btn-row"><button class="btn" id="btnLogout">ログアウト</button></div>'));
+    $('btnLogout').addEventListener('click', async () => {
+      await logout(); closeModal(); toast('ログアウトしました');
+    });
+    const relogin = $('btnRelogin');
+    if (relogin) relogin.addEventListener('click', async () => {
+      await logout(); openLogin();
+    });
     return;
   }
   let cfg = {};
   try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
   openModal('ログイン（任意）',
-    '<p class="muted">ログインしなくても展示室は閲覧できます。</p>' +
+    '<p class="muted">ログインしなくても展示室は閲覧できます。' +
+    'ログインすると名前やアバターがアカウントに保存されます。</p>' +
     (cfg.googleClientId ? '<div id="googleBtn" style="margin:10px 0"></div>' : '') +
     (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
   if (cfg.googleClientId) {
     const load = () => {
       window.google.accounts.id.initialize({
         client_id: cfg.googleClientId,
-        callback: (resp) => {
-          const claims = decodeJwtPayload(resp.credential);
-          if (!claims) { toast('Googleログインに失敗しました'); return; }
-          setAuthUser({ provider: 'Google', name: claims.name || '', email: claims.email || '', sub: claims.sub });
-          closeModal(); toast('Googleでログインしました');
+        callback: async (resp) => {
+          if (await completeLogin('Google', resp.credential)) {
+            closeModal(); toast('Googleでログインしました');
+            if (!state.avatar.nameCustom) openNamePrompt();
+          }
         }
       });
       window.google.accounts.id.renderButton($('googleBtn'), { theme: 'outline', size: 'large', text: 'signin_with' });
@@ -2426,22 +2830,25 @@ async function openLogin() {
   });
 }
 $('btnLogin').addEventListener('click', openLogin);
-// Appleログイン戻り (fragment の id_token)
+// Appleログイン戻り (fragment の id_token)。初期化後にサーバー検証する。
 (function handleAppleReturn() {
   if (!location.hash.includes('id_token=')) return;
   const params = new URLSearchParams(location.hash.slice(1));
-  const claims = decodeJwtPayload(params.get('id_token') || '');
+  pendingAppleCredential = params.get('id_token') || '';
   history.replaceState(null, '', location.pathname + location.search);
-  if (claims) {
-    setAuthUser({ provider: 'Apple', name: claims.email || 'Appleユーザー', email: claims.email || '', sub: claims.sub });
-    setTimeout(() => toast('Appleでログインしました'), 800);
-  }
 })();
 setAuthUser(authUser);
 
 /* ---------------- 初期化 ---------------- */
 (async function init() {
   await loadState();
+  if (pendingAppleCredential) {
+    const credential = pendingAppleCredential;
+    pendingAppleCredential = '';
+    if (await completeLogin('Apple', credential)) {
+      setTimeout(() => toast('Appleでログインしました'), 800);
+    }
+  }
   applyVolume();
   refreshPlayerAvatar();
   const params = new URLSearchParams(location.search);
@@ -2462,6 +2869,8 @@ setAuthUser(authUser);
   if (!state.avatar.nameCustom) {
     // 名前未設定なら、開いたときに入力画面を出して設定を促す
     openNamePrompt();
+  } else if (authSessionExpired) {
+    setTimeout(() => toast('名前やアバターを保存するため、もう一度ログインしてください', 4600), 600);
   } else {
     setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
   }

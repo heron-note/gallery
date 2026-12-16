@@ -45,12 +45,15 @@ export function seedState() {
   };
 }
 
-// 名前は個人設定で共有状態ではない。旧版が共有保存した名前 (初期値の
-// 「へろん」等) を新規訪問者が引き継がないよう、読み書きの両方で除去する。
+// 名前・色・表示情報・音量は個人設定で共有状態ではない。
+// 未ログインはクライアントのローカル保存、ログイン中は /api/profile の
+// DB 保存が優先される。旧版が共有保存した個人設定を新規訪問者が
+// 引き継がないよう、読み書きの両方で除去する。
 function stripPersonalName(state) {
-  if (state && typeof state === 'object' && !Array.isArray(state) &&
-      state.avatar && typeof state.avatar === 'object') {
-    state.avatar = Object.assign({}, state.avatar, { name: '', nameCustom: false });
+  if (state && typeof state === 'object' && !Array.isArray(state)) {
+    delete state.avatar;
+    delete state.volume;
+    delete state.muted;
   }
   return state;
 }
@@ -114,13 +117,13 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       const sql = await getSql();
       if (!sql) {
-        send(res, 200, { ok: true, source: 'seed', database: false, state: seedState() });
+        send(res, 200, { ok: true, source: 'seed', database: false, state: stripPersonalName(seedState()) });
         return;
       }
       await ensureTable(sql);
       const rows = await sql`SELECT value FROM kv WHERE key = ${STATE_KEY}`;
       if (rows.length === 0) {
-        const seed = seedState();
+        const seed = stripPersonalName(seedState());
         await sql`INSERT INTO kv (key, value) VALUES (${STATE_KEY}, ${JSON.stringify(seed)}::jsonb)
                   ON CONFLICT (key) DO NOTHING`;
         send(res, 200, { ok: true, source: 'neon-seed', database: true, state: seed });
@@ -175,7 +178,7 @@ export default async function handler(req, res) {
     // GET は DB 接続に失敗しても seed を返し、展示が表示されない状態にしない
     if (req.method === 'GET') {
       console.error('gallery db error:', sanitizeDbError(err));
-      send(res, 200, { ok: true, source: 'seed-fallback', database: false, dbError: sanitizeDbError(err), state: seedState() });
+      send(res, 200, { ok: true, source: 'seed-fallback', database: false, dbError: sanitizeDbError(err), state: stripPersonalName(seedState()) });
       return;
     }
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';

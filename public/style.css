@@ -86,15 +86,26 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 .bubble::after{content:"";position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);
   border:6px solid transparent;border-top-color:#fff;border-bottom:0}
 
-/* joysticks (touch): 左=移動 右=視点 */
+/* joysticks: 左=移動 右=視点。PCでも表示し、マウスでも操作できる */
 .joystick{position:fixed;bottom:calc(64px + env(safe-area-inset-bottom));z-index:15;width:112px;height:112px;
-  border-radius:50%;background:rgba(255,251,243,.25);border:1px solid rgba(255,255,255,.6);display:none;touch-action:none}
+  border-radius:50%;background:rgba(255,251,243,.25);border:1px solid rgba(255,255,255,.6);display:block;touch-action:none;cursor:grab}
+.joystick:active{cursor:grabbing}
 #joystick{left:18px}
 #viewJoystick{right:18px}
 .stick{position:absolute;left:50%;top:50%;width:48px;height:48px;border-radius:50%;transform:translate(-50%,-50%);
   background:rgba(255,251,243,.88);box-shadow:var(--shadow)}
 .joy-label{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);font-size:11px;font-weight:800;color:rgba(43,36,56,.75)}
-@media (pointer:coarse){.joystick{display:block}}
+.joy-key{position:absolute;font-size:12px;font-weight:800;color:rgba(43,36,56,.65);
+  width:18px;height:18px;line-height:18px;text-align:center;border-radius:5px;pointer-events:none}
+.joy-key-w{left:50%;top:3px;transform:translateX(-50%)}
+.joy-key-s{left:50%;bottom:21px;transform:translateX(-50%)}
+.joy-key-a{left:4px;top:50%;transform:translateY(-50%)}
+.joy-key-d{right:4px;top:50%;transform:translateY(-50%)}
+.joy-key.active{background:var(--accent);color:#fff}
+/* PC: 左下ジョイスティックと重ならないよう部屋/チャットパネルを右へずらす */
+@media (min-width:641px) and (min-height:481px){
+  #roomPanel,#chatPanel{left:142px}
+}
 
 #toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;
   max-width:92vw;padding:9px 14px;background:rgba(43,36,56,.92);color:#fff;border-radius:999px;font-size:13px;box-shadow:var(--shadow)}
@@ -164,5 +175,6 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
   .joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}
+  #chatPanel{bottom:calc(156px + env(safe-area-inset-bottom))}
   #modalCard{max-height:calc(100dvh - 12px)}
 }
