@@ -147,14 +147,6 @@ function normalizeState(raw) {
 let state = normalizeState(null);
 let storageMode = 'seed'; // 'neon' | 'local' | 'seed'
 
-function setStorageBadge() {
-  const el = $('storageBadge');
-  el.textContent = storageMode === 'neon' ? 'Neon保存' : storageMode === 'local' ? 'この端末に保存' : '初期状態';
-  el.title = storageMode === 'neon'
-    ? '状態は Neon(Postgres) に保存されています'
-    : 'DATABASE_URL 未設定のため、この端末の localStorage に保存します';
-}
-
 async function loadState() {
   let local = null;
   try { local = JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) { local = null; }
@@ -205,7 +197,6 @@ async function loadState() {
   } else if (!state.avatar.nameCustom && /^ゲスト\d{4}$/.test(state.avatar.name)) {
     rememberGuestName(state.avatar.name);
   }
-  setStorageBadge();
 }
 
 let saveTimer = null;
@@ -215,7 +206,7 @@ let saveTimer = null;
 function saveState(immediate, shared) {
   const run = async () => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) { /* 容量超過時は無視 */ }
-    if (!shared) { setStorageBadge(); return; }
+    if (!shared) { return; }
     const put = (pw) => fetch('/api/state', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', 'x-gallery-edit-password': pw || '' },
@@ -227,8 +218,8 @@ function saveState(immediate, shared) {
       let res = await put(pw);
       let data = await res.json().catch(() => ({}));
       if (res.status === 401) {
-        pw = window.prompt('編集パスワードを入力してください (部屋の編集を全員に共有保存します)') || '';
-        if (!pw) { toast('編集パスワードが無いため、共有保存はしていません (この端末には保存済み)'); setStorageBadge(); return; }
+        pw = window.prompt('編集パスワードを入力してください') || '';
+        if (!pw) { toast('保存していません'); return; }
         res = await put(pw);
         data = await res.json().catch(() => ({}));
         if (data.ok) { try { sessionStorage.setItem('gallery-edit-password', pw); } catch (e) {} }
@@ -236,14 +227,13 @@ function saveState(immediate, shared) {
       if (data.ok) { storageMode = 'neon'; }
       else if (data.reason === 'no-database') { storageMode = 'local'; }
       else if (data.reason === 'edit-password-not-configured') {
-        toast('サーバー側に編集パスワード (GALLERY_EDIT_PASSWORD) が未設定のため、共有保存できません');
+        toast('現在、編集内容を保存できません');
       }
-      else if (res.status === 401) { toast('編集パスワードが違います。共有保存はしていません'); }
-      else { toast('保存に失敗しました: ' + (data.reason || res.status)); }
+      else if (res.status === 401) { toast('編集パスワードが違います'); }
+      else { toast('保存に失敗しました'); }
     } catch (e) {
       storageMode = 'local';
     }
-    setStorageBadge();
   };
   if (immediate) { clearTimeout(saveTimer); run(); return; }
   clearTimeout(saveTimer);
@@ -1670,8 +1660,8 @@ function openHelp() {
     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
-    '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーと案内役NPCに届きます。他の訪問者のアバターも表示されます。</p>' +
-    '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンク (?room=01) を発行できます。</p>');
+    '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーと案内役に届きます。他の訪問者のアバターも表示されます。</p>' +
+    '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンクを発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
 $('btnCamera').addEventListener('click', toggleCamera);
@@ -1704,6 +1694,8 @@ function openEdit(kind, id) {
   // アップロード結果を保持する作業コピー
   const draft = JSON.parse(JSON.stringify(data));
   const isRoom = kind === 'room';
+  const shownUrl = (u) => (/^\/api\//.test(u || '') ? '' : (u || ''));
+  const urlPlaceholder = (u) => (/^\/api\//.test(u || '') ? '設定済み（変更する場合のみ入力）' : 'https://...');
   let html = '<form class="edit" id="editForm">' +
     '<div class="grid2">' +
     '<label>名前<input type="text" name="name" value="' + escapeHtml(data.name) + '"></label>' +
@@ -1718,7 +1710,7 @@ function openEdit(kind, id) {
     '</div>' +
     '<fieldset class="ex"><legend>BGM (入室で再生・退室で停止)</legend>' +
     '<label>曲名<input type="text" name="bgmTitle" value="' + escapeHtml(data.bgm.title) + '"></label>' +
-    '<label>BGM URL<input type="url" name="bgmUrl" value="' + escapeHtml(data.bgm.url) + '" placeholder="/bgm/xxx.mp3 または https://..."></label>' +
+    '<label>BGM URL<input type="url" name="bgmUrl" value="' + escapeHtml(shownUrl(data.bgm.url)) + '" placeholder="' + urlPlaceholder(data.bgm.url) + '"></label>' +
     '<label>または音声ファイル (6MBまで)<input type="file" id="bgmFile" accept="audio/*"></label>' +
     (data.bgm.dataUrl ? '<p class="muted">アップロード済み音声あり <button type="button" class="btn danger" id="bgmClear">削除</button></p>' : '') +
     '</fieldset>';
@@ -1727,8 +1719,8 @@ function openEdit(kind, id) {
       '<label>タイトル<input type="text" name="exTitle' + i + '" value="' + escapeHtml(ex.title) + '"></label>' +
       '<label>リンクURL<input type="url" name="exUrl' + i + '" value="' + escapeHtml(ex.url) + '"></label>' +
       '<div class="grid2">' +
-      '<label>画像URL<input type="url" name="exImage' + i + '" value="' + escapeHtml(ex.imageUrl) + '"></label>' +
-      '<label>プレースホルダ色<input type="color" name="exColor' + i + '" value="' + escapeHtml(ex.color || '#c9d6e8') + '"></label>' +
+      '<label>画像URL<input type="url" name="exImage' + i + '" value="' + escapeHtml(shownUrl(ex.imageUrl)) + '" placeholder="' + urlPlaceholder(ex.imageUrl) + '"></label>' +
+      '<label>背景色<input type="color" name="exColor' + i + '" value="' + escapeHtml(ex.color || '#c9d6e8') + '"></label>' +
       '</div>' +
       '<label>または画像アップロード (2MBまで)<input type="file" data-ex-file="' + i + '" accept="image/*"></label>' +
       '<div class="btn-row">' +
@@ -1738,7 +1730,7 @@ function openEdit(kind, id) {
   });
   html += '<div class="btn-row"><button type="submit" class="btn primary">保存する</button>' +
     (isRoom && data.occupied ? '<button type="button" class="btn" id="editCopyLink">部屋直リンクをコピー</button>' : '') +
-    '</div><p class="muted">保存先: ' + (storageMode === 'neon' ? 'Neon (全員に共有)' : 'この端末のみ (DATABASE_URL未設定)') + '</p></form>';
+    '</div></form>';
   openModal((isRoom ? '部屋' + id : 'ブース') + ' の編集', html);
 
   const form = $('editForm');
@@ -1781,11 +1773,13 @@ function openEdit(kind, id) {
     draft.sign = String(fd.get('sign') || '').trim();
     draft.wallColor = String(fd.get('wallColor') || '#efe6d8');
     draft.bgm.title = String(fd.get('bgmTitle') || '').trim();
-    draft.bgm.url = String(fd.get('bgmUrl') || '').trim();
+    draft.bgm.url = String(fd.get('bgmUrl') || '').trim() ||
+      (/^\/api\//.test(data.bgm.url || '') && draft.bgm.title ? data.bgm.url : '');
     draft.exhibits.forEach((ex, i) => {
       ex.title = String(fd.get('exTitle' + i) || '').trim();
       ex.url = String(fd.get('exUrl' + i) || '').trim();
-      ex.imageUrl = String(fd.get('exImage' + i) || '').trim();
+      ex.imageUrl = String(fd.get('exImage' + i) || '').trim() ||
+        (/^\/api\//.test(data.exhibits[i].imageUrl || '') && ex.title ? data.exhibits[i].imageUrl : '');
       ex.color = String(fd.get('exColor' + i) || '#c9d6e8');
     });
     if (kind === 'room') state.rooms[id] = draft; else state.booths[id] = draft;
@@ -2147,7 +2141,7 @@ $('btnChatFab').addEventListener('click', () => {
   $('btnChatFab').classList.toggle('active', !p.classList.contains('hidden'));
   if (!p.classList.contains('hidden')) {
     $('roomPanel').classList.add('collapsed');
-    if (!$('chatLog').children.length) chatLog('', '同じフロアで半径8m以内にいるユーザーと案内役NPCに届きます。');
+    if (!$('chatLog').children.length) chatLog('', '同じフロアで半径8m以内にいるユーザーと案内役に届きます。');
   }
 });
 $('chatPanelHead').addEventListener('click', () => $('chatPanel').classList.toggle('collapsed'));
@@ -2370,10 +2364,8 @@ async function openLogin() {
   try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
   openModal('ログイン（任意）',
     '<p class="muted">ログインしなくても展示室は閲覧できます。</p>' +
-    '<div id="googleBtn" style="margin:10px 0"></div>' +
-    (cfg.googleClientId ? '' : '<p class="muted">Googleログインは未設定です（GOOGLE_CLIENT_ID）。</p>') +
-    '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' +
-    (cfg.appleClientId ? '' : '<p class="muted">Appleログインは未設定です（APPLE_CLIENT_ID）。</p>'));
+    (cfg.googleClientId ? '<div id="googleBtn" style="margin:10px 0"></div>' : '') +
+    (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
   if (cfg.googleClientId) {
     const load = () => {
       window.google.accounts.id.initialize({
@@ -2394,8 +2386,7 @@ async function openLogin() {
       document.head.appendChild(sc);
     }
   }
-  $('appleBtn').addEventListener('click', () => {
-    if (!cfg.appleClientId) { toast('Appleログインは未設定です'); return; }
+  if (cfg.appleClientId) $('appleBtn').addEventListener('click', () => {
     const redirect = cfg.appleRedirectUri || (location.origin + location.pathname);
     const url = 'https://appleid.apple.com/auth/authorize?response_type=code%20id_token' +
       '&response_mode=fragment&scope=name%20email&client_id=' + encodeURIComponent(cfg.appleClientId) +
