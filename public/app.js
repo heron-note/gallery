@@ -722,15 +722,17 @@ function buildAvatar(cfg) {
       || hs === 'twin' || hs === 'ponytail') {
     // 出っ張らせない: 薄い毛束にし、中心は髪シェルの内側・頭の
     // 表面近くに置く。厚みがあると耳の前だけぼこっと膨らんで見える。
-    const len = hs === 'short' ? 0.20 : 0.26;
+    const len = hs === 'short' ? 0.18 : 0.22;
     for (const sx of [-1, 1]) {
       const burn = new THREE.Mesh(new THREE.ConeGeometry(0.022, len, 12), hairMat);
       burn.scale.set(0.45, 1, 0.32);
       burn.rotation.x = Math.PI; // 先を下へ
       burn.rotation.z = sx * 0.04;
-      // 位置は低め・耳寄りだが、耳 (x=±0.42, y=-0.02, z=0.02) に
-      // 埋もれないよう少し前へ出す
-      burn.position.set(sx * 0.405, 0.08 - len / 2, 0.14);
+      // 耳 (x=±0.42, y=-0.02, z=0.02, 半径0.09) のすぐ前:
+      // 上端は耳の上端 (y=0.07) より少し下の y=0.03 から垂らし、
+      // 前後は耳の前面 (z=0.11) に接する z=0.115 に置く。
+      // 上に寄せると髪から離れて浮き、前へ出すと耳から離れて見える。
+      burn.position.set(sx * 0.41, 0.03 - len / 2, 0.115);
       head.add(burn);
     }
   }
@@ -1523,11 +1525,11 @@ function openExhibit(ref) {
 function openHelp() {
   openModal('操作説明',
     '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
-    '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。◎ボタンか V キーで一人称／三人称。</p>' +
+    '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。目のボタンか V キーで一人称／三人称。</p>' +
     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
-    '<p><b>階移動</b>: ⇅ エレベーター。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
+    '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
-    '<p><b>チャット</b>: ✎ ボタン。半径8m以内の案内役NPCに届きます。</p>' +
+    '<p><b>チャット</b>: 左下のチャットボタン。半径8m以内の案内役NPCに届きます。</p>' +
     '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンク (?room=01) を発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
@@ -1817,10 +1819,10 @@ function sendChat() {
 }
 $('chatSend').addEventListener('click', sendChat);
 $('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
-$('btnChat').addEventListener('click', () => {
+$('btnChatFab').addEventListener('click', () => {
   const p = $('chatPanel');
   p.classList.toggle('hidden');
-  $('btnChat').classList.toggle('active', !p.classList.contains('hidden'));
+  $('btnChatFab').classList.toggle('active', !p.classList.contains('hidden'));
   if (!p.classList.contains('hidden')) {
     $('roomPanel').classList.add('collapsed');
     if (!$('chatLog').children.length) chatLog('', '半径8m以内の案内役NPCに届きます。');
