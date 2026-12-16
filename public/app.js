@@ -1891,6 +1891,37 @@ function openAvatarSettings() {
 }
 $('btnAvatar').addEventListener('click', openAvatarSettings);
 
+// 名前が未設定 (ゲスト名のまま) の訪問者には、開いたときに入力画面を
+// 出して設定を促す。ゲスト名のまま使うこともできるが、その場合は
+// 次に開いたときにもまた促す (設定済みにはしない)。
+function openNamePrompt() {
+  openModal('名前を設定してください',
+    '<p class="muted">頭上とチャットに表示される名前です。' +
+    '設定していない間は「' + escapeHtml(guestName()) + '」と表示されます。</p>' +
+    '<form class="edit" id="namePromptForm">' +
+    '<label>名前<input type="text" name="name" maxlength="16" autocomplete="nickname" ' +
+    'placeholder="' + escapeHtml(guestName()) + '"></label>' +
+    '<div class="btn-row">' +
+    '<button type="submit" class="btn primary">この名前で始める</button>' +
+    '<button type="button" class="btn" id="namePromptGuest">ゲスト名のまま使う</button>' +
+    '</div></form>');
+  const form = $('namePromptForm');
+  const input = form.querySelector('input[name="name"]');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = String(input.value || '').trim().slice(0, 16);
+    if (!name) { toast('名前を入力してください'); input.focus(); return; }
+    state.avatar.name = name;
+    state.avatar.nameCustom = true;
+    refreshPlayerAvatar();
+    saveState(true);
+    closeModal();
+    toast('名前を設定しました');
+  });
+  $('namePromptGuest').addEventListener('click', closeModal);
+  setTimeout(() => input.focus(), 60);
+}
+
 /* ---------------- マルチユーザー (Neon + ポーリング) ----------------
    約1.5秒間隔で自分の位置・アバターを /api/multi へ送り、同じフロアの
    他ユーザーと半径8m以内のチャットを受け取る。外部サービスは使わない。 */
@@ -2428,5 +2459,10 @@ setAuthUser(authUser);
   updateBgmForLocation();
   animate();
   startMulti();
-  setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
+  if (!state.avatar.nameCustom) {
+    // 名前未設定なら、開いたときに入力画面を出して設定を促す
+    openNamePrompt();
+  } else {
+    setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
+  }
 })();
