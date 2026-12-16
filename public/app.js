@@ -15,6 +15,17 @@ const BGM_MAX_BYTES = 6 * 1024 * 1024;
 const LS_KEY = 'gallery-state-v1';
 
 const $ = (id) => document.getElementById(id);
+// ボタンアイコンは文字ではなくSVGの形で出す
+const svgIcon = (paths) => '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+const ICONS = {
+  person: svgIcon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>'),
+  personCheck: svgIcon('<circle cx="10" cy="8" r="4"/><path d="M2.5 21c0-4 3.4-6.5 7.5-6.5 1.6 0 3 .4 4.2 1.1"/><path d="m15.5 18.5 2 2 4-4.5"/>'),
+  music: svgIcon('<path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>'),
+  musicOff: svgIcon('<path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/><path d="M3 3l18 18"/>'),
+  play: svgIcon('<path d="M7 4.5v15l13-7.5Z" fill="currentColor" stroke="none"/>'),
+  pause: svgIcon('<path d="M7 5h3.5v14H7Z" fill="currentColor" stroke="none"/><path d="M13.5 5H17v14h-3.5Z" fill="currentColor" stroke="none"/>'),
+  stop: svgIcon('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'),
+};
 const pad2 = (n) => String(n).padStart(2, '0');
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const roomFloor = (num) => Math.ceil(num / ROOMS_PER_FLOOR);
@@ -624,15 +635,17 @@ function buildAvatar(cfg) {
   // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
   // 前髪はへろんの参考画どおり横一線で、顔の上半分を覆う高さにする。
   // 毛先の山(ギザギザ)は残すが、山の先は横一線にそろえ、谷だけ浅く上げる。
+  // 後ろ髪は頭の下半分が肌のまま見えないよう、うなじ付近まで下げる。
+  // 髪型ごとの長さの違い (結んでいる髪型は短め、ボブ・ロングは長め) は保つ。
   const tipY = {
-    short:    { front: 0.15, side: -0.02, back: -0.10 },
-    bob:      { front: 0.125, side: -0.46, back: -0.54 },
-    long:     { front: 0.125, side: -0.92, back: -1.08 },
+    short:    { front: 0.15, side: -0.02, back: -0.30 },
+    bob:      { front: 0.125, side: -0.46, back: -0.64 },
+    long:     { front: 0.125, side: -0.92, back: -1.16 },
     // 結んでいる髪型は後ろ髪を短くし、頭の形が出るようにする
-    twin:     { front: 0.125, side: -0.08, back: -0.02 },
-    ponytail: { front: 0.125, side: -0.18, back: 0.08 },
-    mohawk:   { front: 0.18, side: 0.10, back: 0.02 },
-  }[hs] || { front: 0.125, side: -0.46, back: -0.54 };
+    twin:     { front: 0.125, side: -0.08, back: -0.20 },
+    ponytail: { front: 0.125, side: -0.18, back: -0.12 },
+    mohawk:   { front: 0.18, side: 0.10, back: -0.08 },
+  }[hs] || { front: 0.125, side: -0.46, back: -0.64 };
   const hairShell = () => {
     const NA = 216, NV = 40, pos = [], idx = [];
     // 髪の上部は頭と同じ楕円を少しだけ大きくした形にする。
@@ -643,7 +656,11 @@ function buildAvatar(cfg) {
     // 頭より下では毛先へ向けてわずかに細く落ちる。
     const scaleAtY = (y) => {
       if (y >= 0) return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
-      return 1 - 0.07 * smooth01(-y / 0.55);
+      // 毛先が頭の範囲内にある髪型 (ショート・ツイン・ポニー等) は、
+      // うなじまで下げた後ろ髪が首から浮かないよう頭の楕円に沿わせる。
+      // ボブ・ロングは頭より下へ真っすぐ落ちるので、わずかに細くするだけ。
+      if (hs === 'bob' || hs === 'long') return 1 - 0.07 * smooth01(-y / 0.55);
+      return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
     };
     for (let i = 0; i <= NA; i++) {
       const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
@@ -1179,7 +1196,7 @@ function applyVolume() {
   // スライダー中間値がそのまま効く (0..1 の連続値)
   audio.volume = state.muted ? 0 : clamp(state.volume, 0, 1);
   $('volume').value = Math.round(state.volume * 100);
-  $('btnMute').textContent = state.muted || state.volume === 0 ? '✕' : '♪';
+  $('btnMute').innerHTML = state.muted || state.volume === 0 ? ICONS.musicOff : ICONS.music;
   $('btnMute').classList.toggle('active', state.muted);
 }
 function buildHallPlaylist() {
@@ -1204,7 +1221,7 @@ function setNowPlaying(title, owner, roomId) {
   const jump = $('npJump');
   if (roomId) { jump.classList.remove('hidden'); jump.dataset.room = roomId; }
   else jump.classList.add('hidden');
-  $('npPlay').textContent = audio.paused ? '▶' : '❚❚';
+  $('npPlay').innerHTML = audio.paused ? ICONS.play : ICONS.pause;
 }
 function playSrc(src, loop) {
   if (audio.dataset.src !== src) { audio.src = src; audio.dataset.src = src; }
@@ -1356,14 +1373,14 @@ function startTour() {
   tour.index = best; tour.stuckFor = 0; tour.lastPos.copy(player.pos);
   tour.active = true;
   $('btnTour').classList.add('active');
-  $('btnTour').textContent = '■';
+  $('btnTour').innerHTML = ICONS.stop;
   toast('自動巡回を開始しました (手動操作で停止)');
 }
 function stopTour(msg) {
   if (!tour.active) return;
   tour.active = false;
   $('btnTour').classList.remove('active');
-  $('btnTour').textContent = '▶';
+  $('btnTour').innerHTML = ICONS.play;
   if (msg) toast(msg);
 }
 function updateTour(dt) {
@@ -2001,7 +2018,7 @@ function setAuthUser(u) {
     if (u) localStorage.setItem('gallery-user', JSON.stringify(u));
     else localStorage.removeItem('gallery-user');
   } catch (e) {}
-  $('btnLogin').textContent = u ? '✓' : '人';
+  $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
   $('btnLogin').title = u ? ('ログイン中: ' + (u.name || u.email || '')) : 'ログイン（任意）';
 }
 function decodeJwtPayload(token) {
