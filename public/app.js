@@ -1,0 +1,3135 @@
+import * as THREE from 'three';
+
+/* ============================================================
+   展示室 公開版
+   1-5F: 円形セントラルホール(吹き抜け) + 円環回廊 + 15部屋 x 5 = 75部屋
+   6-10F: イベントホール(ステージ + 広場)
+   ブース計44: 1Fホール 4 + イベントホール各8 x 5 = 44
+   状態は /api/state (Neon) へ保存。DBが無ければ localStorage。
+   ============================================================ */
+
+const ROOMS_PER_FLOOR = 15;
+const CHAT_RADIUS = 8;
+const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
+const BGM_MAX_BYTES = 6 * 1024 * 1024;
+const LS_KEY = 'gallery-state-v1';
+const GUEST_NAME_KEY = 'gallery-guest-name-v1';
+// 個人設定 (名前・髪/服の色・表示情報・音量) の保存先:
+// - 未ログイン: この端末の localStorage (PERSONAL_KEY)
+// - ログイン中: DB (/api/profile) が優先。端末にはアカウント用キャッシュだけ置く
+const PERSONAL_KEY = 'gallery-personal-v1';
+const ACCOUNT_CACHE_KEY = 'gallery-account-profile-v1';
+const AUTH_KEY = 'gallery-user';
+// 未ログイン・名前未設定の訪問者は全員同じ名前にせず、端末ごとに
+// 固有のゲスト名 (ゲスト1234) を割り当てる。名前はアバター設定で
+// 各自が変更でき、変更した名前は nameCustom=true として区別する。
+let cachedGuestName = '';
+function rememberGuestName(name) {
+  cachedGuestName = name;
+  try { localStorage.setItem(GUEST_NAME_KEY, name); } catch (e) { /* 保存不可でも表示は続ける */ }
+  return name;
+}
+function guestName() {
+  if (cachedGuestName) return cachedGuestName;
+  try {
+    const saved = localStorage.getItem(GUEST_NAME_KEY) || '';
+    if (/^ゲスト\d{4}$/.test(saved)) { cachedGuestName = saved; return saved; }
+  } catch (e) { /* localStorage 不可時はこのページ内だけ保持する */ }
+  return rememberGuestName('ゲスト' + String(1000 + Math.floor(Math.random() * 9000)));
+}
+
+/* ---------------- 個人設定 (名前・色・表示情報・音量) ----------------
+   保存されていなければ髪・服の色はランダムに決める。
+   未ログインはローカル保存、ログイン中は DB 優先。 */
+const HAIR_COLORS = ['#6b4226', '#3a2a1e', '#1e1e24', '#8a5a33', '#c98a4b', '#d9c27a',
+  '#b8b8c4', '#c94f6d', '#e88bb0', '#7a4a9e', '#4a6ac9', '#3a9e8a', '#5a9e4a', '#d96a3a'];
+const CLOTH_COLORS = ['#7fb3d5', '#e07856', '#5a9e6a', '#e8b84b', '#c94f6d', '#7a6ac9',
+  '#4a9eb8', '#e88bb0', '#8a9e5a', '#d97a3a', '#5a6a8a', '#b85a7a', '#3a8a7a', '#e8dcc8'];
+const pickRandom = (list, avoid) => {
+  let c = list[Math.floor(Math.random() * list.length)];
+  while (avoid && c === avoid) c = list[Math.floor(Math.random() * list.length)];
+  return c;
+};
+const isColor = (v) => /^#[0-9a-fA-F]{6}$/.test(v || '');
+const PERSONAL_ENUMS = {
+  gender: ['female', 'male'],
+  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
+  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
+  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
+  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
+};
+// 保存済み個人設定を正規化する。色が保存されていなければランダムに補う
+// (補った場合は filled=true を返し、呼び出し側で保存し直す)。
+function normalizePersonal(raw) {
+  const seed = seedState();
+  const a = (raw && raw.avatar && typeof raw.avatar === 'object') ? raw.avatar : {};
+  const avatar = Object.assign({}, seed.avatar);
+  let filled = false;
+  avatar.name = String(a.name == null ? '' : a.name).trim().slice(0, 16);
+  avatar.nameCustom = a.nameCustom === true;
+  for (const [field, allowed] of Object.entries(PERSONAL_ENUMS)) {
+    avatar[field] = allowed.includes(a[field]) ? a[field] : seed.avatar[field];
+  }
+  avatar.skin = isColor(a.skin) ? a.skin.toLowerCase() : seed.avatar.skin;
+  const fp = Math.trunc(Number(a.facePattern));
+  avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
+  // 髪・服の色: 保存が無ければランダム (全員同じ初期色にしない)
+  if (isColor(a.hairColor)) avatar.hairColor = a.hairColor.toLowerCase();
+  else { avatar.hairColor = pickRandom(HAIR_COLORS); filled = true; }
+  if (isColor(a.topColor)) avatar.topColor = a.topColor.toLowerCase();
+  else { avatar.topColor = pickRandom(CLOTH_COLORS); filled = true; }
+  if (isColor(a.bottomColor)) avatar.bottomColor = a.bottomColor.toLowerCase();
+  else { avatar.bottomColor = pickRandom(CLOTH_COLORS, avatar.topColor); filled = true; }
+  // 旧版の初期値「へろん」が残っているだけなら未設定としてゲスト名へ移行
+  if (!avatar.nameCustom && avatar.name === 'へろん') avatar.name = '';
+  if (avatar.name && !avatar.nameCustom && !/^ゲスト\d{4}$/.test(avatar.name)) {
+    avatar.nameCustom = true; // 旧版で各自が設定した名前は保持する
+  }
+  if (!avatar.name) { avatar.name = guestName(); avatar.nameCustom = false; }
+  else if (!avatar.nameCustom && /^ゲスト\d{4}$/.test(avatar.name)) rememberGuestName(avatar.name);
+  return {
+    profile: {
+      avatar,
+      volume: clamp(typeof (raw && raw.volume) === 'number' ? raw.volume : 0.6, 0, 1),
+      muted: !!(raw && raw.muted),
+    },
+    filled,
+  };
+}
+function personalFromState() {
+  return { avatar: Object.assign({}, state.avatar), volume: state.volume, muted: state.muted };
+}
+function applyPersonal(profile) {
+  state.avatar = Object.assign({}, profile.avatar);
+  state.volume = profile.volume;
+  state.muted = profile.muted;
+}
+function readJsonKey(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
+}
+function writeJsonKey(key, value) {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) { /* 保存不可でも表示は続ける */ }
+}
+// 未ログイン用のローカル個人設定。旧版は状態JSON (LS_KEY) の中に
+// アバター・音量が入っていたので、それも保存済みとして引き継ぐ。
+function readLocalPersonal(legacyState) {
+  const saved = readJsonKey(PERSONAL_KEY);
+  if (saved && saved.avatar) return { raw: saved, exists: true };
+  if (legacyState && legacyState.avatar) {
+    return {
+      raw: { avatar: legacyState.avatar, volume: legacyState.volume, muted: legacyState.muted },
+      exists: true,
+    };
+  }
+  return { raw: null, exists: false };
+}
+function saveLocalPersonal(profile) { writeJsonKey(PERSONAL_KEY, profile); }
+function accountCacheKeyOf(user) {
+  return user && user.provider && user.sub ? user.provider + ':' + user.sub : '';
+}
+function readAccountCache(user) {
+  const cache = readJsonKey(ACCOUNT_CACHE_KEY);
+  if (cache && cache.userKey && cache.userKey === accountCacheKeyOf(user) && cache.profile) {
+    return cache.profile;
+  }
+  return null;
+}
+function saveAccountCache(user, profile) {
+  const userKey = accountCacheKeyOf(user);
+  if (userKey) writeJsonKey(ACCOUNT_CACHE_KEY, { userKey, profile });
+}
+
+const $ = (id) => document.getElementById(id);
+// ボタンアイコンは文字ではなくSVGの形で出す
+const svgIcon = (paths) => '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + '</svg>';
+const ICONS = {
+  person: svgIcon('<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>'),
+  personCheck: svgIcon('<circle cx="10" cy="8" r="4"/><path d="M2.5 21c0-4 3.4-6.5 7.5-6.5 1.6 0 3 .4 4.2 1.1"/><path d="m15.5 18.5 2 2 4-4.5"/>'),
+  music: svgIcon('<path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/>'),
+  musicOff: svgIcon('<path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/><path d="M3 3l18 18"/>'),
+  play: svgIcon('<path d="M7 4.5v15l13-7.5Z" fill="currentColor" stroke="none"/>'),
+  pause: svgIcon('<path d="M7 5h3.5v14H7Z" fill="currentColor" stroke="none"/><path d="M13.5 5H17v14h-3.5Z" fill="currentColor" stroke="none"/>'),
+  stop: svgIcon('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>'),
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const roomFloor = (num) => Math.ceil(num / ROOMS_PER_FLOOR);
+const roomIndexInFloor = (num) => (num - 1) % ROOMS_PER_FLOOR;
+const roomAngle = (num) => (roomIndexInFloor(num) / ROOMS_PER_FLOOR) * Math.PI * 2;
+const dirOf = (a) => new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+
+function emptyExhibit(color) {
+  return { title: '', url: '', imageUrl: '', dataUrl: '', color: color || '#c9d6e8' };
+}
+function emptyExhibits() {
+  const colors = ['#7fb3d5', '#f2b880', '#a3b8e8', '#b8e0c8', '#e8b8d0', '#f7dc6f', '#f5b7b1', '#aed6f1'];
+  return colors.map((c) => emptyExhibit(c));
+}
+function defaultRoom(num) {
+  return {
+    name: '部屋' + pad2(num), owner: '', occupied: false, sign: '',
+    wallColor: '#efe6d8', bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits()
+  };
+}
+function defaultBooth(label) {
+  return {
+    name: label, owner: '', occupied: false, sign: '',
+    wallColor: '#e8eef5', bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits()
+  };
+}
+
+// ブース定義: 1Fホール4 + 6-10F各8 = 44
+const BOOTH_DEFS = [];
+for (let i = 0; i < 4; i++) {
+  BOOTH_DEFS.push({ id: 'hall-' + (i + 1), floor: 1, label: 'ホールブース' + (i + 1),
+    angle: Math.PI / 4 + i * Math.PI / 2, radius: 11.5 });
+}
+for (let f = 6; f <= 10; f++) {
+  for (let i = 0; i < 8; i++) {
+    BOOTH_DEFS.push({ id: 'event' + f + '-' + (i + 1), floor: f, label: f + 'Fブース' + (i + 1),
+      angle: Math.PI / 8 + i * Math.PI / 4, radius: 19 });
+  }
+}
+
+function seedState() {
+  const s = { version: 1, rooms: {}, booths: {}, volume: 0.6, muted: false,
+    avatar: { name: '', nameCustom: false, gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
+      topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
+      bottomColor: '#4a5a7a', accessory: 'none' } };
+  const r1 = defaultRoom(1);
+  r1.name = 'へろんの部屋'; r1.owner = 'へろん'; r1.occupied = true;
+  r1.sign = 'へろんの部屋'; r1.wallColor = '#f3e2c7';
+  r1.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
+  r1.exhibits = [
+    { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
+    { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '/api/asset?name=lore-ep01.jpg', dataUrl: '', color: '#f2b880' },
+    { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '/api/asset?name=lore-ep02.jpg', dataUrl: '', color: '#a3b8e8' },
+    { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '/api/asset?name=note-voicechanger.jpg', dataUrl: '', color: '#b8e0c8' },
+    { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '/api/asset?name=note-voice.jpg', dataUrl: '', color: '#e8b8d0' },
+    { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '/api/asset?name=factory-20261215-1.jpg', dataUrl: '', color: '#f7dc6f' },
+    { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '/api/asset?name=factory-20261215-2.jpg', dataUrl: '', color: '#f5b7b1' },
+    { title: '工場画像 2026-12-16', url: '', imageUrl: '/api/asset?name=factory-20261216.jpg', dataUrl: '', color: '#aed6f1' }
+  ];
+  s.rooms['01'] = r1;
+  return s;
+}
+
+function normalizeSpace(raw, fallback) {
+  const out = Object.assign({}, fallback, raw || {});
+  out.bgm = Object.assign({ title: '', url: '', dataUrl: '' }, (raw && raw.bgm) || {});
+  const ex = Array.isArray(out.exhibits) ? out.exhibits : [];
+  out.exhibits = emptyExhibits().map((d, i) => Object.assign({}, d, ex[i] || {}));
+  return out;
+}
+function normalizeState(raw) {
+  const seed = seedState();
+  const s = Object.assign({}, seed, raw || {});
+  s.rooms = {}; s.booths = {};
+  for (let n = 1; n <= 75; n++) {
+    const id = pad2(n);
+    const fromRaw = raw && raw.rooms ? raw.rooms[id] : null;
+    s.rooms[id] = normalizeSpace(fromRaw || (id === '01' && !raw ? seed.rooms['01'] : null), defaultRoom(n));
+    if (id === '01' && raw && !fromRaw) s.rooms[id] = normalizeSpace(seed.rooms['01'], defaultRoom(1));
+  }
+  for (const def of BOOTH_DEFS) {
+    s.booths[def.id] = normalizeSpace(raw && raw.booths ? raw.booths[def.id] : null, defaultBooth(def.label));
+  }
+  // 旧状態 (画像URL空・BGMパス参照のみ) でも部屋01の展示とBGMが表示・再生できるよう補完する
+  const r1 = s.rooms['01'];
+  seed.rooms['01'].exhibits.forEach((seedEx, i) => {
+    const ex = r1.exhibits[i];
+    if (ex && ex.title === seedEx.title && !ex.imageUrl && !ex.dataUrl) ex.imageUrl = seedEx.imageUrl;
+  });
+  if (!r1.bgm.dataUrl && (!r1.bgm.url || r1.bgm.url === '/bgm/ukiuki_christmas.mp3')) {
+    r1.bgm = Object.assign({}, seed.rooms['01'].bgm);
+  }
+  s.avatar = Object.assign({}, seed.avatar, (raw && raw.avatar) || {});
+  s.avatar.name = String(s.avatar.name == null ? '' : s.avatar.name).slice(0, 16);
+  s.avatar.nameCustom = s.avatar.nameCustom === true;
+  s.volume = clamp(typeof s.volume === 'number' ? s.volume : 0.6, 0, 1);
+  s.muted = !!s.muted;
+  return s;
+}
+
+let state = normalizeState(null);
+let storageMode = 'seed'; // 'neon' | 'local' | 'seed'
+
+// ログイン中の個人設定を DB から読む。戻り値:
+// {status:'ok', profile|null} / {status:'unauthorized'} / {status:'unavailable'}
+async function fetchDbProfile() {
+  if (!authUser || !authUser.sessionToken) return { status: 'unavailable', profile: null };
+  try {
+    const res = await fetch('/api/profile', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + authUser.sessionToken },
+    });
+    if (res.status === 401) return { status: 'unauthorized', profile: null };
+    const data = await res.json().catch(() => ({}));
+    if (!data.ok) return { status: 'unavailable', profile: null };
+    return { status: 'ok', profile: data.profile || null };
+  } catch (e) {
+    return { status: 'unavailable', profile: null };
+  }
+}
+async function putDbProfile(profile) {
+  if (!authUser || !authUser.sessionToken) return false;
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + authUser.sessionToken,
+      },
+      body: JSON.stringify({ profile }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return !!data.ok;
+  } catch (e) {
+    return false;
+  }
+}
+// 個人設定の保存: ログイン中は DB 優先 (端末はアカウント用キャッシュのみ。
+// 未ログイン用のローカル設定は上書きしない)。未ログインはローカル保存。
+async function savePersonalSettings() {
+  const profile = personalFromState();
+  if (authUser) {
+    saveAccountCache(authUser, profile);
+    if (authUser.sessionToken) await putDbProfile(profile);
+    return;
+  }
+  saveLocalPersonal(profile);
+}
+
+async function loadState() {
+  const local = readJsonKey(LS_KEY);
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (!res.ok) throw new Error('api ' + res.status);
+    const data = await res.json();
+    if (data.database) {
+      state = normalizeState(data.state);
+      storageMode = 'neon';
+    } else if (local) {
+      state = normalizeState(local);
+      storageMode = 'local';
+    } else {
+      state = normalizeState(data.state);
+      storageMode = 'seed';
+    }
+  } catch (e) {
+    state = normalizeState(local);
+    storageMode = local ? 'local' : 'seed';
+  }
+  // 個人設定 (名前・色・表示情報・音量) は共有状態からは取らない。
+  // 未ログイン: ローカル保存を読む。保存が無ければ髪・服の色を
+  // ランダムに決めてローカルへ保存し、次回も同じ姿で開く。
+  const localPersonal = readLocalPersonal(local);
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  applyPersonal(guest.profile);
+
+  if (authUser && authUser.sessionToken) {
+    // ログイン中は DB 優先。DB に無ければ今の姿を初回として DB へ移す。
+    const db = await fetchDbProfile();
+    if (db.status === 'ok' && db.profile) {
+      const fromDb = normalizePersonal(db.profile);
+      applyPersonal(fromDb.profile);
+      saveAccountCache(authUser, fromDb.profile);
+      if (fromDb.filled) await putDbProfile(fromDb.profile);
+    } else if (db.status === 'ok') {
+      saveAccountCache(authUser, guest.profile);
+      await putDbProfile(guest.profile);
+    } else if (db.status === 'unauthorized') {
+      // セッション期限切れ。再ログインで DB 保存に戻れる。
+      authSessionExpired = true;
+      const cache = readAccountCache(authUser);
+      if (cache) applyPersonal(normalizePersonal(cache).profile);
+    } else {
+      // DB に届かない間はアカウント用キャッシュ、それも無ければローカル
+      const cache = readAccountCache(authUser);
+      if (cache) applyPersonal(normalizePersonal(cache).profile);
+    }
+  } else if (authUser) {
+    // 旧版ログイン (セッション無し) は DB 保存できない。再ログインを促す。
+    authSessionExpired = true;
+    const cache = readAccountCache(authUser);
+    if (cache) applyPersonal(normalizePersonal(cache).profile);
+  }
+}
+
+let saveTimer = null;
+// shared=true は部屋/ブース編集 (Neon 共有状態)。編集パスワードが要る。
+// 音量・アバター等の個人設定は共有状態に入れず、未ログインはローカル、
+// ログイン中は DB へ保存する (訪問者が触っても共有状態を上書きしない)。
+function saveState(immediate, shared) {
+  const run = async () => {
+    await savePersonalSettings();
+    // 部屋/ブースのローカル退避 (DB 無い環境用)。個人設定は含めない。
+    try {
+      const cache = Object.assign({}, state);
+      delete cache.avatar; delete cache.volume; delete cache.muted;
+      localStorage.setItem(LS_KEY, JSON.stringify(cache));
+    } catch (e) { /* 容量超過時は無視 */ }
+    if (!shared) { return; }
+    const put = (pw) => fetch('/api/state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-gallery-edit-password': pw || '' },
+      body: JSON.stringify({ state })
+    });
+    try {
+      let pw = '';
+      try { pw = sessionStorage.getItem('gallery-edit-password') || ''; } catch (e) { pw = ''; }
+      let res = await put(pw);
+      let data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        pw = window.prompt('編集パスワードを入力してください') || '';
+        if (!pw) { toast('保存していません'); return; }
+        res = await put(pw);
+        data = await res.json().catch(() => ({}));
+        if (data.ok) { try { sessionStorage.setItem('gallery-edit-password', pw); } catch (e) {} }
+      }
+      if (data.ok) { storageMode = 'neon'; }
+      else if (data.reason === 'no-database') { storageMode = 'local'; }
+      else if (data.reason === 'edit-password-not-configured') {
+        toast('現在、編集内容を保存できません');
+      }
+      else if (res.status === 401) { toast('編集パスワードが違います'); }
+      else { toast('保存に失敗しました'); }
+    } catch (e) {
+      storageMode = 'local';
+    }
+  };
+  if (immediate) { clearTimeout(saveTimer); run(); return; }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(run, 600);
+}
+
+let toastTimer = null;
+function toast(msg, ms) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), ms || 3200);
+}
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/* ---------------- three.js 基盤 ---------------- */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dfe7e4');
+scene.fog = new THREE.Fog('#dfe7e4', 70, 150);
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 300);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+$('scene').appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xfff6e8, 0xb8c8d8, 1.75));
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(18, 30, 12);
+scene.add(sun);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const mat = (color, opts) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness: 0.9 }, opts || {}));
+function box(w, h, d, color, x, y, z, opts) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, opts));
+  m.position.set(x || 0, y || 0, z || 0);
+  return m;
+}
+function wrapText(ctx, text, maxWidth, maxLines) {
+  const chars = Array.from(String(text || ''));
+  const lines = [];
+  let line = '';
+  for (const ch of chars) {
+    if (ctx.measureText(line + ch).width > maxWidth && line) {
+      lines.push(line); line = ch;
+      if (lines.length >= maxLines) break;
+    } else line += ch;
+  }
+  if (line && lines.length < maxLines) lines.push(line);
+  if (lines.length === maxLines && chars.join('').length > lines.join('').length) {
+    lines[maxLines - 1] = lines[maxLines - 1].slice(0, -1) + '…';
+  }
+  return lines;
+}
+function canvasTexture(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+function panelTexture(ex, sub) {
+  return canvasTexture(512, 384, (ctx, w, h) => {
+    ctx.fillStyle = ex.color || '#c9d6e8'; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255,255,255,.35)';
+    ctx.beginPath(); ctx.arc(w * 0.82, h * 0.2, 90, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(w * 0.12, h * 0.88, 70, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(43,36,56,.92)';
+    ctx.font = 'bold 40px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const lines = wrapText(ctx, ex.title || '(無題)', w - 56, 4);
+    lines.forEach((ln, i) => ctx.fillText(ln, w / 2, h / 2 + (i - (lines.length - 1) / 2) * 50));
+    if (sub) { ctx.font = '24px sans-serif'; ctx.fillStyle = 'rgba(43,36,56,.65)'; ctx.fillText(sub, w / 2, h - 34); }
+  });
+}
+function signTexture(main, sub, bg) {
+  return canvasTexture(512, 192, (ctx, w, h) => {
+    ctx.fillStyle = bg || '#fff8ec'; ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#e07856'; ctx.lineWidth = 10; ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.fillStyle = '#2b2438'; ctx.textAlign = 'center';
+    ctx.font = 'bold 46px sans-serif';
+    wrapText(ctx, main, w - 48, 2).forEach((ln, i, a) =>
+      ctx.fillText(ln, w / 2, h / 2 - 6 + (i - (a.length - 1) / 2) * 52));
+    if (sub) { ctx.font = '26px sans-serif'; ctx.fillStyle = 'rgba(43,36,56,.65)'; ctx.fillText(sub, w / 2, h - 30); }
+  });
+}
+
+const texLoader = new THREE.TextureLoader();
+texLoader.setCrossOrigin('anonymous');
+let clickables = [];
+
+function youtubeId(url) {
+  const m = String(url || '').match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/))([\w-]{6,})/);
+  return m ? m[1] : '';
+}
+// 展示プレビュー画像: アップロード/画像URL > YouTubeサムネイル > リンク先og:image(サーバー経由)
+function exhibitPreviewUrl(ex) {
+  if (ex.dataUrl || ex.imageUrl) return ex.dataUrl || ex.imageUrl;
+  const yt = youtubeId(ex.url);
+  if (yt) return 'https://i.ytimg.com/vi/' + yt + '/hqdefault.jpg';
+  if (ex.url && /^https:\/\//.test(ex.url)) return '/api/preview?url=' + encodeURIComponent(ex.url);
+  return '';
+}
+
+// 展示1枠分の額縁。プレビュー画像があれば画像、無ければ色面+タイトル。
+function makeExhibitFrame(ex, w, h, ref) {
+  const g = new THREE.Group();
+  const frame = box(w + 0.12, h + 0.12, 0.06, '#3c342a', 0, 0, -0.02);
+  g.add(frame);
+  const planeMat = new THREE.MeshBasicMaterial({ map: panelTexture(ex, ex.url ? 'クリックで開く' : '') });
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), planeMat);
+  plane.position.z = 0.02;
+  plane.userData.exhibitRef = ref;
+  g.add(plane);
+  const cap = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.22),
+    new THREE.MeshBasicMaterial({ map: signTexture(ex.title || '(無題)', '', '#fffdf6') }));
+  cap.position.set(0, -h / 2 - 0.16, 0.02);
+  g.add(cap);
+  clickables.push(plane);
+  const src = exhibitPreviewUrl(ex);
+  if (src) {
+    texLoader.load(src, (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      planeMat.map = tex; planeMat.needsUpdate = true;
+    }, undefined, () => { /* 読めなければ色面のまま */ });
+  }
+  return g;
+}
+
+/* ---------------- アバター (ちびキャラ) ---------------- */
+// 頭上の名前プレート。常にカメラを向くスプライトで、空欄なら出さない。
+function makeNameplate(cfg) {
+  const text = String((cfg && cfg.name) || '').trim().slice(0, 16);
+  if (!text) return null;
+  const font = 'bold 44px sans-serif';
+  const meas = document.createElement('canvas').getContext('2d');
+  meas.font = font;
+  const w = Math.ceil(meas.measureText(text).width) + 48, h = 74;
+  const tex = canvasTexture(w, h, (ctx) => {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(3, 3, w - 6, h - 6, (h - 6) / 2);
+    else ctx.rect(3, 3, w - 6, h - 6);
+    ctx.fillStyle = 'rgba(255,253,246,.9)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(43,36,56,.28)'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.font = font; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#2b2438';
+    ctx.fillText(text, w / 2, h / 2 + 2);
+  });
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, transparent: true, depthWrite: false
+  }));
+  const plateH = 0.30;
+  sp.scale.set(plateH * w / h, plateH, 1);
+  // 頭頂 (約1.84) の少し上。耳・王冠があるときはその上に逃がす。
+  const acc = cfg.accessory || 'none';
+  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.52
+    : acc === 'catEars' || acc === 'crown' ? 2.34 : 2.16;
+  sp.renderOrder = 5;
+  return sp;
+}
+/* 顔バリエーション: 男女10パターンずつ。
+   目 (大きさ/縦長/位置/色/たれ・つり)・眉・まつ毛・ほっぺ・口・鼻の組み合わせ。 */
+const FACE_PATTERNS = {
+  female: [
+    { label: '標準', eye: 0.055, tall: 1.5, eyeX: 0.15, eyeY: 0.02, eyeColor: '#2b2438', tilt: 0,
+      brow: 0, lash: 0.11, lashAngle: -0.25, cheek: 0.065, cheekColor: '#f7a8b8', mouth: 'smile', mouthSize: 0.05, nose: 0.028 },
+    { label: 'たれ目', eye: 0.052, tall: 1.35, eyeX: 0.15, eyeY: 0.01, eyeColor: '#4a3226', tilt: 0.28,
+      brow: 0.09, browY: 0.15, lash: 0.10, lashAngle: 0.15, cheek: 0.07, cheekColor: '#f7a8b8', mouth: 'small', mouthSize: 0.038, nose: 0.025 },
+    { label: 'つり目', eye: 0.052, tall: 1.45, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2b2438', tilt: -0.3,
+      brow: 0.11, browY: 0.145, browAngle: -0.3, lash: 0.13, lashAngle: -0.45, cheek: 0.05, cheekColor: '#f2a0a8', mouth: 'cat', mouthSize: 0.04, nose: 0.026 },
+    { label: 'まる目', eye: 0.06, tall: 1.25, eyeX: 0.145, eyeY: 0.02, eyeColor: '#3a2a3a', tilt: 0,
+      brow: 0, lash: 0.09, lashAngle: -0.1, cheek: 0.08, cheekColor: '#f78fa8', mouth: 'open', mouthSize: 0.045, nose: 0.03 },
+    { label: '眠そう', eye: 0.05, tall: 0.75, eyeX: 0.15, eyeY: 0.0, eyeColor: '#2b2438', tilt: 0.12,
+      brow: 0.09, browY: 0.13, lash: 0.12, lashAngle: 0.05, cheek: 0.055, cheekColor: '#f7b8c4', mouth: 'small', mouthSize: 0.034, nose: 0.025 },
+    { label: 'きらきら', eye: 0.062, tall: 1.65, eyeX: 0.15, eyeY: 0.025, eyeColor: '#8a3a6a', tilt: -0.08,
+      brow: 0, lash: 0.12, lashAngle: -0.3, cheek: 0.07, cheekColor: '#f78fb8', mouth: 'smile', mouthSize: 0.055, nose: 0.026, sparkle: true },
+    { label: 'お姉さん', eye: 0.048, tall: 1.15, eyeX: 0.155, eyeY: 0.035, eyeColor: '#3a2a4a', tilt: -0.15,
+      brow: 0.12, browY: 0.16, browAngle: -0.12, lash: 0.11, lashAngle: -0.35, cheek: 0.045, cheekColor: '#e8a0a8', mouth: 'small', mouthSize: 0.042, nose: 0.028 },
+    { label: '元気', eye: 0.056, tall: 1.4, eyeX: 0.15, eyeY: 0.03, eyeColor: '#5a3a1e', tilt: -0.1,
+      brow: 0.1, browY: 0.16, lash: 0.1, lashAngle: -0.2, cheek: 0.075, cheekColor: '#f7a878', mouth: 'grin', mouthSize: 0.065, nose: 0.03 },
+    { label: 'クール', eye: 0.05, tall: 1.2, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2a4a7a', tilt: -0.2,
+      brow: 0.12, browY: 0.145, browAngle: -0.05, lash: 0.1, lashAngle: -0.3, cheek: 0, mouth: 'flat', mouthSize: 0.04, nose: 0.027 },
+    { label: '幼い', eye: 0.05, tall: 1.3, eyeX: 0.14, eyeY: -0.01, eyeColor: '#4a3226', tilt: 0.1,
+      brow: 0, lash: 0.08, lashAngle: -0.05, cheek: 0.085, cheekColor: '#f78fa8', mouth: 'small', mouthSize: 0.032, nose: 0.024 },
+  ],
+  male: [
+    { label: '標準', eye: 0.042, tall: 1.15, eyeX: 0.15, eyeY: 0.02, eyeColor: '#2b2438', tilt: 0,
+      brow: 0.13, browY: 0.14, browAngle: 0.12, cheek: 0, mouth: 'smile', mouthSize: 0.04, nose: 0.028 },
+    { label: 'やさしい', eye: 0.042, tall: 1.05, eyeX: 0.15, eyeY: 0.01, eyeColor: '#4a3226', tilt: 0.25,
+      brow: 0.12, browY: 0.15, browAngle: 0.3, cheek: 0.045, cheekColor: '#f2b8a0', mouth: 'smile', mouthSize: 0.045, nose: 0.027 },
+    { label: 'きりっと', eye: 0.042, tall: 1.1, eyeX: 0.155, eyeY: 0.03, eyeColor: '#1e2430', tilt: -0.28,
+      brow: 0.14, browY: 0.135, browAngle: -0.32, browThick: 0.036, cheek: 0, mouth: 'flat', mouthSize: 0.042, nose: 0.03 },
+    { label: 'まる目', eye: 0.05, tall: 1.2, eyeX: 0.145, eyeY: 0.02, eyeColor: '#3a2a1e', tilt: 0,
+      brow: 0.11, browY: 0.15, browAngle: 0.1, cheek: 0.05, cheekColor: '#f2b8a0', mouth: 'open', mouthSize: 0.042, nose: 0.03 },
+    { label: '眠そう', eye: 0.042, tall: 0.65, eyeX: 0.15, eyeY: 0.0, eyeColor: '#2b2438', tilt: 0.1,
+      brow: 0.12, browY: 0.13, browAngle: 0.05, cheek: 0, mouth: 'small', mouthSize: 0.034, nose: 0.027 },
+    { label: 'クール', eye: 0.04, tall: 1.0, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2a4a6a', tilt: -0.15,
+      brow: 0.13, browY: 0.14, browAngle: -0.05, cheek: 0, mouth: 'flat', mouthSize: 0.04, nose: 0.028 },
+    { label: '元気', eye: 0.046, tall: 1.2, eyeX: 0.15, eyeY: 0.03, eyeColor: '#5a3a1e', tilt: -0.08,
+      brow: 0.12, browY: 0.16, browAngle: 0.15, cheek: 0.055, cheekColor: '#f2a878', mouth: 'grin', mouthSize: 0.06, nose: 0.03 },
+    { label: '大人', eye: 0.04, tall: 0.95, eyeX: 0.155, eyeY: 0.035, eyeColor: '#2b2438', tilt: -0.1,
+      brow: 0.14, browY: 0.14, browAngle: -0.08, browThick: 0.034, cheek: 0, mouth: 'small', mouthSize: 0.04, nose: 0.032 },
+    { label: 'ほんわか', eye: 0.04, tall: 1.05, eyeX: 0.145, eyeY: 0.01, eyeColor: '#4a3a2a', tilt: 0.15,
+      brow: 0.11, browY: 0.15, browAngle: 0.25, cheek: 0.06, cheekColor: '#f7b8a0', mouth: 'smile', mouthSize: 0.042, nose: 0.026 },
+    { label: '強面', eye: 0.04, tall: 0.9, eyeX: 0.15, eyeY: 0.025, eyeColor: '#1a1a22', tilt: -0.2,
+      brow: 0.15, browY: 0.125, browAngle: -0.4, browThick: 0.042, cheek: 0, mouth: 'flat', mouthSize: 0.045, nose: 0.033 },
+  ],
+};
+function facePatternOf(cfg) {
+  const list = FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female'];
+  const n = Math.trunc(Number(cfg.facePattern));
+  return list[n >= 1 && n <= 10 ? n - 1 : 0];
+}
+
+function buildAvatar(cfg) {
+  const g = new THREE.Group();
+  const skin = cfg.skin || '#ffe0bd';
+  const hair = cfg.hairColor || '#6b4226';
+  const female = cfg.gender === 'female';
+
+  // 脚・下半身
+  const legL = new THREE.Group(), legR = new THREE.Group();
+  legL.position.set(-0.13, 0.52, 0); legR.position.set(0.13, 0.52, 0);
+  const shoe = '#5a4a6a';
+  function leg(group, covered, coverColor) {
+    const limb = new THREE.Mesh(new THREE.CapsuleGeometry(covered ? 0.095 : 0.082, 0.30, 8, 16),
+      mat(covered ? coverColor : skin));
+    limb.position.y = -0.24; limb.scale.z = 1.08; group.add(limb);
+    const shoeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoe));
+    shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.475, 0.045);
+    group.add(shoeMesh);
+  }
+  const bt = cfg.bottomType || 'longPants';
+  if (bt === 'longPants') { leg(legL, true, cfg.bottomColor); leg(legR, true, cfg.bottomColor); }
+  else if (bt === 'shorts') {
+    leg(legL, false); leg(legR, false);
+    const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
+    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
+  } else if (bt === 'miniSkirt' || bt === 'longSkirt') {
+    leg(legL, false); leg(legR, false);
+    const hgt = bt === 'miniSkirt' ? 0.34 : 0.62;
+    const skirt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.3, bt === 'miniSkirt' ? 0.46 : 0.52, hgt, 20, 1, true),
+      mat(cfg.bottomColor, { side: THREE.DoubleSide }));
+    skirt.position.y = 0.72 - hgt / 2;
+    g.add(skirt);
+  }
+  g.add(legL, legR);
+
+  // 上半身: 肩のライン (y=1.02) から腰 (y=0.58) まで。胴を腰より下へ伸ばすと腰が上半身の色になる
+  const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : cfg.topStyle === 'kimono' ? 0.50 : 0.58;
+  const torsoH = 1.02 - torsoBottom;
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), mat(cfg.topColor));
+  torso.position.y = torsoBottom + torsoH / 2;
+  g.add(torso);
+  // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
+  // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
+  // ズボンのときは腰もズボンの色 (下半身の色) になる。
+  // 腰は脚の付け根が自然につく程度の大きさにする。
+  // 上下に大きいと脚をまるっと覆い、小さすぎると脚が離れて見える。
+  // 接合面 (半径0.315) から脚の付け根へ向けて細く丸める。
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.26, 0.05, 22),
+    mat(cfg.bottomColor));
+  waist.position.y = torsoBottom - 0.025;
+  g.add(waist);
+  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16),
+    mat(cfg.bottomColor));
+  waistBottom.scale.set(1, 0.22, 1); waistBottom.position.y = torsoBottom - 0.05;
+  g.add(waistBottom);
+  // 首と襟: 頭が浮かないよう全スタイルで付ける
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
+  neck.position.y = 1.06; g.add(neck);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 10, 22), mat(cfg.topColor));
+  collar.rotation.x = Math.PI / 2; collar.position.y = 1.00; g.add(collar);
+  // 肩のラインは胴の上端になじませる。大きな球を載せると付け根がぼこっと膨らみ体格が良く見える
+  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
+  shoulders.scale.set(0.275, 0.115, 0.235); shoulders.position.y = 0.97; g.add(shoulders);
+  if (cfg.topStyle === 'hoodie') {
+    // カンガルーポケット: 四角い箱を貼らず、胴の円筒プロファイルに
+    // 沿う一続きの面で作る。下は裾近くで縫い付け、上へ向けて
+    // 少し膨らみ、両脇は斜めの差し込み口になる台形。
+    const pocketProfileR = (y) => 0.315
+      - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const pocketPoint = (u, v) => {
+      // u: -1..1 (左右), v: 0..1 (下..上)
+      const y = 0.60 + v * 0.19;
+      const halfAngle = 0.74 + (0.50 - 0.74) * v; // 下が広く上が狭い
+      const th = u * halfAngle;
+      // 縫い付け部 (下・両脇) は胴へ寄せ、中央だけ少し膨らむ
+      const edge = Math.pow(Math.abs(u), 3);
+      const lift = (0.010 + 0.038 * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.62))
+        * (1 - 0.55 * edge);
+      const r = pocketProfileR(y) + lift;
+      return new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r);
+    };
+    const pocketShade = new THREE.Color(cfg.topColor).multiplyScalar(0.86);
+    {
+      const NU = 28, NV = 14, pos = [], idx = [];
+      for (let i = 0; i <= NU; i++) {
+        const u = -1 + (i / NU) * 2;
+        for (let j = 0; j <= NV; j++) {
+          const p = pocketPoint(u, j / NV);
+          pos.push(p.x, p.y, p.z);
+        }
+      }
+      for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) {
+        const p = i * (NV + 1) + j, q = p + NV + 1;
+        idx.push(p, q, p + 1, q, q + 1, p + 1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(cfg.topColor, { side: THREE.DoubleSide })));
+      // 上端の折り返し: 開口部の内側へ少し戻し、板に見せない
+      const lipPos = [], lipIdx = [];
+      for (let i = 0; i <= NU; i++) {
+        const u = -1 + (i / NU) * 2;
+        const top = pocketPoint(u, 1);
+        const th = u * 0.50;
+        const rIn = pocketProfileR(0.755) + 0.012;
+        lipPos.push(top.x, top.y, top.z,
+          Math.sin(th) * rIn, 0.755, Math.cos(th) * rIn);
+      }
+      for (let i = 0; i < NU; i++) {
+        const p = i * 2;
+        lipIdx.push(p, p + 2, p + 1, p + 2, p + 3, p + 1);
+      }
+      const lipGeo = new THREE.BufferGeometry();
+      lipGeo.setAttribute('position', new THREE.Float32BufferAttribute(lipPos, 3));
+      lipGeo.setIndex(lipIdx); lipGeo.computeVertexNormals();
+      g.add(new THREE.Mesh(lipGeo, mat(pocketShade, { side: THREE.DoubleSide })));
+    }
+    // 差し込み口 (上端と両脇の斜め) の縁取り。開口部の輪郭を出す。
+    const pocketRim = (points, radius) => {
+      const curve = new THREE.CatmullRomCurve3(points);
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 32, radius, 10),
+        mat(pocketShade)));
+    };
+    const topRim = [];
+    for (let i = 0; i <= 16; i++) topRim.push(pocketPoint(-1 + (i / 16) * 2, 1));
+    pocketRim(topRim, 0.013);
+    for (const sx of [-1, 1]) {
+      const sideRim = [];
+      for (let j = 0; j <= 12; j++) sideRim.push(pocketPoint(sx, 0.18 + (j / 12) * 0.82));
+      pocketRim(sideRim, 0.013);
+    }
+    // 下端の縫い目
+    const bottomSeam = [];
+    for (let i = 0; i <= 16; i++) bottomSeam.push(pocketPoint(-1 + (i / 16) * 2, 0.02));
+    pocketRim(bottomSeam, 0.008);
+    // フードは首の後ろに寝かせる。輪を顔の周りに回すと顔にめり込む。
+    // 首の横から背中へ回る管 + 背中に垂れる袋で作り、頭には触れさせない。
+    const hoodCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.25, 1.00, -0.02),
+      new THREE.Vector3(-0.27, 0.97, -0.18),
+      new THREE.Vector3(0, 0.93, -0.29),
+      new THREE.Vector3(0.27, 0.97, -0.18),
+      new THREE.Vector3(0.25, 1.00, -0.02),
+    ]);
+    const hood = new THREE.Mesh(new THREE.TubeGeometry(hoodCurve, 24, 0.082, 12),
+      mat(cfg.topColor));
+    g.add(hood);
+    const hoodPouch = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.topColor));
+    hoodPouch.scale.set(0.23, 0.17, 0.10);
+    hoodPouch.position.set(0, 0.86, -0.27);
+    g.add(hoodPouch);
+  }
+  if (['suit', 'leather', 'kimono'].includes(cfg.topStyle)) {
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const frontZ = (x, y, lift) => Math.sqrt(Math.max(0.001, profileR(y) ** 2 - x * x)) + (lift || 0.012);
+    const shade = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
+    // 前身頃の曲面に沿う帯 (襟・ラペル・打ち合わせ)。板を貼らない。
+    const frontRibbon = (pts, width, color, lift) => {
+      const pos = [], idx = [];
+      pts.forEach(([x, y], i) => {
+        const [px, py] = pts[Math.max(0, i - 1)], [nx, ny] = pts[Math.min(pts.length - 1, i + 1)];
+        let dx = nx - px, dy = ny - py;
+        const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
+        for (const sgn of [-1, 1]) {
+          const ex = x - dy * width / 2 * sgn, ey = y + dx * width / 2 * sgn;
+          pos.push(ex, ey, frontZ(ex, ey, lift));
+        }
+      });
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(color, { side: THREE.DoubleSide })));
+    };
+    const frontTube = (pts, radius, color, lift) => {
+      const curve = new THREE.CatmullRomCurve3(
+        pts.map(([x, y]) => new THREE.Vector3(x, y, frontZ(x, y, lift))));
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, radius, 8), mat(color)));
+    };
+    if (cfg.topStyle === 'suit') {
+      // 白シャツのV字 + ネクタイ + ラペル + ボタン + ポケットチーフ
+      const pos = [], idx = [], NV = 12;
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV, y = 0.66 + v * 0.36, half = 0.015 + v * 0.085;
+        for (const sx of [-1, 1]) pos.push(sx * half, y, frontZ(sx * half, y, 0.010));
+      }
+      for (let j = 0; j < NV; j++) { const a = j * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat('#ffffff', { side: THREE.DoubleSide })));
+      frontRibbon([[0, 1.01], [0, 0.92], [0, 0.80], [0, 0.70]], 0.045, '#7a2a3a', 0.02);
+      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), mat('#7a2a3a'));
+      knot.scale.set(1, 1.25, 0.6); knot.position.set(0, 1.0, frontZ(0, 1.0, 0.02)); g.add(knot);
+      for (const sx of [-1, 1]) {
+        frontRibbon([[sx * 0.06, 1.03], [sx * 0.15, 0.94], [sx * 0.13, 0.82], [sx * 0.03, 0.68]],
+          0.07, shade(0.78), 0.014);
+      }
+      for (const y of [0.64, 0.585]) {
+        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), mat('#2a2a33'));
+        btn.scale.z = 0.5; btn.position.set(0, y, frontZ(0, y, 0.012)); g.add(btn);
+      }
+      const chief = box(0.07, 0.035, 0.012, '#ffffff', -0.16, 0.88, frontZ(-0.16, 0.88, 0.012));
+      chief.rotation.z = 0.15; g.add(chief);
+    } else if (cfg.topStyle === 'leather') {
+      // 非対称ジッパー + 立ち襟 + ジッパーポケット + ベルト + 肩章
+      frontTube([[-0.10, 1.02], [-0.04, 0.88], [0.03, 0.74], [0.08, 0.60]], 0.014, '#c8ccd4', 0.016);
+      frontRibbon([[-0.16, 1.03], [-0.10, 0.92], [-0.05, 0.82]], 0.09, shade(0.8), 0.012);
+      const collarCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.17, 1.02, 0.13), new THREE.Vector3(-0.24, 1.06, -0.05),
+        new THREE.Vector3(0, 1.08, -0.20), new THREE.Vector3(0.24, 1.06, -0.05),
+        new THREE.Vector3(0.17, 1.02, 0.13)]);
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(collarCurve, 24, 0.05, 10), mat(shade(0.85))));
+      for (const sx of [-1, 1]) {
+        frontTube([[sx * 0.10, 0.70], [sx * 0.19, 0.76]], 0.011, '#c8ccd4', 0.016);
+        const epaulette = box(0.13, 0.025, 0.09, shade(0.8), sx * 0.22, 1.045, 0);
+        epaulette.rotation.z = sx * -0.18; g.add(epaulette);
+      }
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.322, 0.328, 0.07, 22, 1, true),
+        mat(shade(0.72), { side: THREE.DoubleSide }));
+      belt.position.y = 0.615; g.add(belt);
+      const buckle = box(0.09, 0.055, 0.02, '#c8ccd4', 0.08, 0.615, frontZ(0.08, 0.615, 0.02));
+      g.add(buckle);
+    } else { // kimono
+      // 白の半襟 + 打ち合わせ (右前) + 帯 (下半身の色) + 帯締め
+      frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.075, '#ffffff', 0.012);
+      frontRibbon([[0.10, 1.03], [0.03, 0.94], [-0.08, 0.84], [-0.19, 0.74]], 0.085, shade(0.82), 0.018);
+      frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.045, shade(0.9), 0.022);
+      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.33, 0.17, 22, 1, true),
+        mat(cfg.bottomColor, { side: THREE.DoubleSide }));
+      obi.position.y = 0.63; g.add(obi);
+      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.014, 8, 28),
+        mat('#c94f6d'));
+      obijime.rotation.x = Math.PI / 2; obijime.position.y = 0.65; g.add(obijime);
+      const otaiko = box(0.24, 0.2, 0.07, cfg.bottomColor, 0, 0.68, -0.32);
+      g.add(otaiko);
+    }
+  }
+  if (cfg.topStyle === 'sailor') {
+    // セーラー襟: 板を貼らず、首まわりから肩・背中へ、体のラインに
+    // 沿う一続きの面で作る。角度ごとに上端・下端の高さを変え、
+    // 半径は胴のプロファイルに少しだけ足した値にする。
+    const smooth01s = (x) => { x = Math.min(1, Math.max(0, x));
+      return x * x * x * (x * (x * 6 - 15) + 10); };
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    // 角度 a (0=正面, π=後ろ) に対する高さ。点の間はなめらかにつなぐ。
+    const byAngle = (pts, a) => {
+      for (let i = 1; i < pts.length; i++) {
+        if (a <= pts[i][0]) {
+          const t = smooth01s((a - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]));
+          return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t;
+        }
+      }
+      return pts[pts.length - 1][1];
+    };
+    // 上端: 正面中央はV字に下がり、肩で一番高く、後ろは首の付け根。
+    const topPts = [[0, 0.92], [0.55, 1.02], [1.57, 1.06], [3.15, 1.03]];
+    // 下端: 正面中央は結び目の位置、肩の下を通り、背中へ大きく垂れる。
+    const botPts = [[0, 0.88], [0.55, 0.94], [1.2, 0.84], [1.57, 0.80], [2.2, 0.70], [3.15, 0.66]];
+    const collarShell = (yLo, yHi, lift, color) => {
+      const NA = 96, NV = 12, pos = [], idx = [];
+      for (let i = 0; i <= NA; i++) {
+        const th = (i / NA) * Math.PI * 2;
+        const a = Math.abs(Math.atan2(Math.sin(th), Math.cos(th)));
+        const y0 = yLo(a), y1 = yHi(a);
+        for (let j = 0; j <= NV; j++) {
+          const y = y0 + (y1 - y0) * (j / NV);
+          const r = profileR(y) + lift;
+          pos.push(Math.sin(th) * r, y, Math.cos(th) * r * 0.92);
+        }
+      }
+      for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
+        const p = i * (NV + 1) + j, q = p + NV + 1;
+        idx.push(p, q, p + 1, q, q + 1, p + 1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(color, { side: THREE.DoubleSide })));
+    };
+    collarShell((a) => byAngle(botPts, a), (a) => byAngle(topPts, a), 0.028, '#2e4a7a');
+    // 白ライン: 下端に沿って、体のラインのまま回す
+    collarShell((a) => byAngle(botPts, a) + 0.035,
+      (a) => byAngle(botPts, a) + 0.085, 0.034, '#ffffff');
+    // スカーフ: 結び目と垂れ2本 (板ではなく潰したカプセル)
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 14, 12), mat('#c94f6d'));
+    knot.position.set(0, 0.90, 0.30); g.add(knot);
+    for (const sx of [-1, 1]) {
+      const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.17, 8, 14),
+        mat('#c94f6d'));
+      tail.scale.set(1, 1, 0.45);
+      tail.position.set(sx * 0.055, 0.75, 0.30);
+      tail.rotation.z = sx * 0.18; g.add(tail);
+    }
+  }
+  // 腕
+  const armL = new THREE.Group(), armR = new THREE.Group();
+  armL.position.set(-0.27, 0.99, 0); armR.position.set(0.27, 0.99, 0);
+  // 手の標準位置は少し外側に広げる。まっすぐ下ろすとスカートの中に入る。
+  armL.rotation.z = -0.32; armR.rotation.z = 0.32;
+  for (const arm of [armL, armR]) {
+    // 肩の球は小さく潰して胴へ半分埋める。付け根の段差なく、膨らみも出さない
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 14), mat(cfg.topColor));
+    shoulder.scale.set(1, 0.92, 0.95);
+    shoulder.position.y = -0.03; arm.add(shoulder);
+    if (cfg.topStyle === 'tshirt') {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.09, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.10; arm.add(sleeve);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.18, 8, 14), mat(skin));
+      forearm.position.y = -0.28; arm.add(forearm);
+    } else if (cfg.topStyle === 'kimono') {
+      // 着物の袖: 袖口が広く垂れる形
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.17, 0.42, 16, 1, true),
+        mat(cfg.topColor, { side: THREE.DoubleSide }));
+      sleeve.position.y = -0.24; arm.add(sleeve);
+      const sleeveInner = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.2, 8, 12), mat(skin));
+      sleeveInner.position.y = -0.3; arm.add(sleeveInner);
+    } else {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.17; arm.add(sleeve);
+      if (cfg.topStyle === 'suit') { // 白シャツのカフス
+        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.05, 14), mat('#ffffff'));
+        cuff.position.y = -0.345; arm.add(cuff);
+      } else if (cfg.topStyle === 'leather') { // 袖口バンド
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.045, 14),
+          mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
+        band.position.y = -0.34; arm.add(band);
+      }
+    }
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), mat(skin));
+    hand.position.y = -0.40; arm.add(hand);
+  }
+  g.add(armL, armR);
+
+  // 頭
+  const head = new THREE.Group();
+  head.position.y = 1.42;
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 20), mat(skin));
+  skull.scale.set(1, 0.94, 0.96);
+  head.add(skull);
+  // 耳
+  for (const sx of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(skin));
+    ear.position.set(sx * 0.42, -0.02, 0.02); head.add(ear);
+  }
+  // 顔: 性別で部品を変える。部品は頭の楕円表面に半分埋め込む (浮かせない)
+  const headR = { x: 0.42, y: 0.42 * 0.94, z: 0.42 * 0.96 };
+  const surfaceZ = (x, y) => headR.z * Math.sqrt(Math.max(0.05,
+    1 - (x / headR.x) ** 2 - (y / headR.y) ** 2));
+  const onFace = (obj, x, y, lift) => {
+    const z = surfaceZ(x, y);
+    obj.position.set(x, y, z + (lift || 0));
+    // 部品は真正面ではなく、顔の楕円面の法線に合わせて斜めに傾ける。
+    // 真正面のままだと頬のような平面部品の一部が顔に刺さる。
+    const normal = new THREE.Vector3(x / (headR.x ** 2), y / (headR.y ** 2),
+      z / (headR.z ** 2)).normalize();
+    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+    head.add(obj);
+    return obj;
+  };
+  const face = facePatternOf(cfg);
+  for (const sx of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye, 12, 12),
+      mat(face.eyeColor, { roughness: 0.35 }));
+    eye.scale.set(1, face.tall, 0.35);
+    onFace(eye, sx * face.eyeX, face.eyeY, -0.008);
+    if (face.tilt) eye.rotateZ(sx * face.tilt);
+    const hl = new THREE.Mesh(new THREE.SphereGeometry(face.sparkle ? 0.02 : 0.015, 8, 8),
+      new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+    onFace(hl, sx * face.eyeX + 0.018, face.eyeY + 0.035, 0.012);
+    if (face.sparkle) {
+      const hl2 = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8),
+        new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+      onFace(hl2, sx * face.eyeX - 0.02, face.eyeY - 0.03, 0.012);
+    }
+    if (female && face.lash) { // まつ毛
+      const lash = box(face.lash, 0.022, 0.015, '#2b2438', 0, 0, 0);
+      onFace(lash, sx * face.eyeX, face.eyeY + face.eye * face.tall + 0.02, -0.002);
+      lash.rotateZ(sx * face.lashAngle);
+    }
+    if (face.brow) { // 眉 (男性は全パターン、女性はパターンにより)
+      const brow = box(face.brow, face.browThick || 0.028, 0.015, hair, 0, 0, 0);
+      onFace(brow, sx * face.eyeX, face.browY || 0.14, -0.002);
+      brow.rotateZ(sx * (face.browAngle || 0));
+    }
+    if (face.cheek) { // ほっぺ
+      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek, 14),
+        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.75 }));
+      onFace(cheek, sx * 0.25, -0.12, 0.01);
+    }
+  }
+  // 口: パターンで形を変える
+  const mouthZ = surfaceZ(0, -0.13) - 0.004;
+  if (face.mouth === 'open' || face.mouth === 'grin') {
+    const mouth = new THREE.Mesh(new THREE.CircleGeometry(face.mouthSize, 16),
+      new THREE.MeshBasicMaterial({ color: '#8a3a4a' }));
+    mouth.scale.set(1, face.mouth === 'grin' ? 0.75 : 1.15, 1);
+    mouth.position.set(0, -0.14, mouthZ + 0.006);
+    head.add(mouth);
+  } else if (face.mouth === 'flat') {
+    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.14, mouthZ + 0.004);
+    head.add(mouth);
+  } else if (face.mouth === 'cat') {
+    for (const sx of [-1, 1]) {
+      const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize * 0.62, 0.011, 8, 12, Math.PI),
+        mat('#b05a6a'));
+      mouth.position.set(sx * face.mouthSize * 0.62, -0.125, mouthZ);
+      mouth.rotation.z = Math.PI;
+      head.add(mouth);
+    }
+  } else { // smile / small
+    const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize, 0.013, 8, 14, Math.PI),
+      mat('#b05a6a'));
+    mouth.position.set(0, -0.13, mouthZ);
+    mouth.rotation.z = Math.PI;
+    head.add(mouth);
+  }
+  // 鼻: 表面に埋めた小さな丸み
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(face.nose, 10, 8), mat(skin));
+  nose.scale.set(1, 0.85, 0.6);
+  onFace(nose, 0, -0.045, -0.006);
+
+  // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
+  // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
+  // なめらかに変わる一枚のシェル。部品を後頭部へくっつけない。
+  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide });
+  const hs = cfg.hairStyle || 'bob';
+  const smooth01 = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+  // 両端で傾きが0になる滑らかなつなぎ (前髪→横髪の2段・ガタガタ防止)
+  const smoother01 = (x) => { x = Math.min(1, Math.max(0, x));
+    return x * x * x * (x * (x * 6 - 15) + 10); };
+  // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
+  // 前髪はへろんの参考画どおり横一線で、顔の上半分を覆う高さにする。
+  // 毛先の山(ギザギザ)は残すが、山の先は横一線にそろえ、谷だけ浅く上げる。
+  // 後ろ髪は頭の下半分が肌のまま見えないよう、うなじ付近まで下げる。
+  // 髪型ごとの長さの違い (結んでいる髪型は短め、ボブ・ロングは長め) は保つ。
+  const tipY = {
+    short:    { front: 0.15, side: -0.02, back: -0.30 },
+    bob:      { front: 0.125, side: -0.46, back: -0.64 },
+    long:     { front: 0.125, side: -0.92, back: -1.16 },
+    // 結んでいる髪型は後ろ髪を短くし、頭の形が出るようにする
+    twin:     { front: 0.125, side: -0.08, back: -0.20 },
+    ponytail: { front: 0.125, side: -0.18, back: -0.12 },
+    mohawk:   { front: 0.18, side: 0.10, back: -0.08 },
+  }[hs] || { front: 0.125, side: -0.46, back: -0.64 };
+  const hairShell = () => {
+    const NA = 216, NV = 40, pos = [], idx = [];
+    // 髪の上部は頭と同じ楕円を少しだけ大きくした形にする。
+    // 頭 (半径 0.42 / 0.395 / 0.403) に対して各方向 +0.035 程度。
+    // 途中で半径を膨らませると、円にならず変に出っ張って見える。
+    const hairR = { x: 0.455, y: 0.43, z: 0.44 };
+    // 高さ y での水平方向の倍率。上部は楕円そのもの、
+    // 頭より下では毛先へ向けてわずかに細く落ちる。
+    const scaleAtY = (y) => {
+      if (y >= 0) return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
+      // 毛先が頭の範囲内にある髪型 (ショート・ツイン・ポニー等) は、
+      // うなじまで下げた後ろ髪が首から浮かないよう頭の楕円に沿わせる。
+      // ボブ・ロングは頭より下へ真っすぐ落ちるので、わずかに細くするだけ。
+      if (hs === 'bob' || hs === 'long') return 1 - 0.07 * smooth01(-y / 0.55);
+      return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
+    };
+    for (let i = 0; i <= NA; i++) {
+      const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
+      const signed = Math.atan2(Math.sin(th), Math.cos(th));
+      const a = Math.abs(signed);
+      // 前髪の横一線から横髪へは、耳の後ろへ回り込む角度までかけて
+      // なめらかにつなぐ。急に落とすと2段でガタガタして見える。
+      // 耳の前では毛先を下げすぎず、耳が髪の前に出る形を保つ。
+      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.12) / 0.62);
+      tip += (tipY.back - tipY.side) * smoother01((a - 1.85) / 0.9);
+      // 前髪のギザギザ: 山の先は横一線(tipY.front)にそろえたまま、
+      // 山と山の谷だけを浅く上げる。前に突き出す張り出しは付けない。
+      // 横髪へ移る角度では徐々に消し、耳の前・横髪の形は変えない。
+      const bangFade = 1 - smoother01((a - 0.98) / 0.24);
+      if (bangFade > 0) {
+        const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
+        tip += 0.06 * notch * bangFade;
+      }
+      // もみあげ付近の髪は、耳の上1/3くらいをなぞる位置まで
+      // 少し下へ延ばす (耳は y=-0.02・半径0.09、上1/3は y≈0.01)。
+      // 既にそれより下まで落ちている髪型 (ボブ・ロングの横髪) は変えない。
+      if (hs !== 'mohawk' && tip > 0.01) {
+        const burnWindow = smoother01((a - 1.14) / 0.20)
+          * (1 - smoother01((a - 1.52) / 0.24));
+        tip -= (tip - 0.01) * burnWindow;
+      }
+      if (a >= 1.68) {
+        // 横〜後ろの毛先には緩い波を付ける。
+        const lock = 0.5 + 0.5 * Math.cos(th * 9);
+        tip -= 0.03 * lock * smooth01((a - 1.68) / 0.3);
+      }
+      const topY = hairR.y;
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV;
+        const y = topY + (tip - topY) * v;
+        // 縦の毛束の溝は浅くする。深いと変に盛り上がって見える。
+        const groove = 1 - 0.015 * (0.5 + 0.5 * Math.cos(th * 12))
+          * smooth01((0.12 - y) / 0.3);
+        const r = scaleAtY(y) * groove;
+        // 前髪も含め、上部は頭の表面に沿わせて前に突き出させない。
+        pos.push(Math.sin(th) * hairR.x * r,
+          y,
+          Math.cos(th) * hairR.z * r - 0.01);
+      }
+    }
+    for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
+      const p = i * (NV + 1) + j, q = p + NV + 1;
+      idx.push(p, q, p + 1, q, q + 1, p + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    head.add(new THREE.Mesh(geo, hairMat));
+  };
+  hairShell();
+  // もみあげ: ボブ・ショート・ロング・ツインテール・ポニーテールは
+  // 耳の前に少しだけあると自然。先の細い毛束を垂らす。多くしない。
+  if (hs === 'bob' || hs === 'short' || hs === 'long'
+      || hs === 'twin' || hs === 'ponytail') {
+    // 出っ張らせない: 薄い毛束にし、中心は髪シェルの内側・頭の
+    // 表面近くに置く。厚みがあると耳の前だけぼこっと膨らんで見える。
+    const len = hs === 'short' ? 0.18 : 0.22;
+    for (const sx of [-1, 1]) {
+      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.022, len, 12), hairMat);
+      burn.scale.set(0.45, 1, 0.32);
+      burn.rotation.x = Math.PI; // 先を下へ
+      burn.rotation.z = sx * 0.04;
+      // 耳 (x=±0.42, y=-0.02, z=0.02, 半径0.09) のすぐ前:
+      // XZはこの位置で固定し、Yだけ少し上げて上端を y=0.06 にする。
+      // 耳の上端 (y=0.07) のすぐ下で、もみあげ付近の髪の毛先
+      // (y≈0.01) より上まで髪本体へ重なるため、髪から伸びて見える。
+      // 前後は耳の前面 (z=0.11) に接する z=0.115 に置く。
+      burn.position.set(sx * 0.41, 0.06 - len / 2, 0.115);
+      head.add(burn);
+    }
+  }
+  // 毛束: 結び目から毛先へ細くなる一続きの管。ツインテール/ポニーテール用。
+  const hairTail = (points, r0, rootFrac = 0.55) => {
+    const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
+    const NS = 24, NR = 14, pos = [], idx = [];
+    for (let i = 0; i <= NS; i++) {
+      const t = i / NS, c = curve.getPoint(t), tan = curve.getTangent(t);
+      const side = new THREE.Vector3(0, 0, 1).cross(tan).normalize();
+      const up = tan.clone().cross(side).normalize();
+      // 根元は太く、毛先へ向けて細く尖る。途中で少し膨らむ。
+      // 下の端は切りっぱなしにせず、最後の区間で尖らせる。
+      const gather = rootFrac + (1 - rootFrac) * smooth01(t / 0.20);
+      const tipTaper = 1 - 0.96 * smooth01((t - 0.72) / 0.28);
+      const r = r0 * gather * (1 - Math.max(0, t - 0.18) * 0.92)
+        * (1 + Math.sin(t * Math.PI) * 0.14) * tipTaper;
+      for (let k = 0; k <= NR; k++) {
+        const ph = (k / NR) * Math.PI * 2;
+        const off = side.clone().multiplyScalar(Math.cos(ph) * r)
+          .add(up.clone().multiplyScalar(Math.sin(ph) * r * 0.82));
+        pos.push(c.x + off.x, c.y + off.y, c.z + off.z);
+      }
+    }
+    for (let i = 0; i < NS; i++) for (let k = 0; k < NR; k++) {
+      const p = i * (NR + 1) + k, q = p + NR + 1;
+      idx.push(p, q, p + 1, q, q + 1, p + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    head.add(new THREE.Mesh(geo, hairMat));
+  };
+  if (hs === 'twin') {
+    for (const sx of [-1, 1]) {
+      // 結び目は頭の横上。そこから外へ膨らんで、頬の横を通って落ちる。
+      hairTail([[sx * 0.36, 0.30, -0.03], [sx * 0.55, 0.22, -0.04],
+        [sx * 0.62, -0.08, -0.02], [sx * 0.60, -0.48, 0.0],
+        [sx * 0.54, -0.86, 0.02], [sx * 0.50, -1.08, 0.03]], 0.17, 0.42);
+      const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), mat('#e07856'));
+      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.43, 0.27, -0.03); head.add(tie);
+    }
+  } else if (hs === 'ponytail') {
+    // 結び目で細く絞り、そこから下で膨らんで垂れる。後頭部から太く生やさない。
+    hairTail([[0, 0.42, -0.30], [0, 0.40, -0.47], [0, 0.30, -0.58],
+      [0, 0.02, -0.64], [0, -0.38, -0.60], [0, -0.72, -0.52], [0, -0.94, -0.46]], 0.185, 0.34);
+    const tie = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.038, 10, 20), mat('#4a7a9e'));
+    tie.position.set(0, 0.40, -0.47); tie.rotation.x = 0.45; head.add(tie);
+  } else if (hs === 'mohawk') {
+    for (let i = 0; i < 5; i++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
+      spike.position.set(0, 0.54, -0.28 + i * 0.15); spike.rotation.x = -0.25 + i * 0.1;
+      head.add(spike);
+    }
+  }
+  // 頭アクセサリ: 髪の上部 (楕円 0.455/0.43/0.44) に沿わせ、浮かせない。
+  const acc = cfg.accessory || 'none';
+  if (acc === 'bunnyWhite' || acc === 'bunnyPink') {
+    const c = acc === 'bunnyWhite' ? '#ffffff' : '#f7a8c4';
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.03, 8, 24, Math.PI), mat(c));
+    band.position.y = 0.02; band.scale.set(1.08, 1.02, 1); head.add(band);
+    for (const sx of [-1, 1]) {
+      const earG = new THREE.Group(); earG.position.set(sx * 0.2, 0.36, 0); earG.rotation.z = sx * -0.14;
+      const outer = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 6, 12), mat(c));
+      outer.position.y = 0.26; outer.scale.z = 0.45; earG.add(outer);
+      const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.24, 6, 10), mat('#f7c8d8'));
+      inner.position.set(0, 0.26, 0.035); inner.scale.z = 0.4; earG.add(inner);
+      head.add(earG);
+    }
+  } else if (acc === 'catEars') {
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.3, 4), mat(hair));
+      ear.position.set(sx * 0.27, 0.43, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
+      head.add(ear);
+      const inner = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 4), mat('#f7c8d8'));
+      inner.position.set(sx * 0.27, 0.41, 0.07); inner.rotation.y = Math.PI / 4; head.add(inner);
+    }
+  } else if (acc === 'crown') {
+    const crownMat = mat('#f2c94c', { metalness: 0.65, roughness: 0.3 });
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.16, 18, 1, true),
+      new THREE.MeshStandardMaterial({ color: '#f2c94c', metalness: 0.65, roughness: 0.3, side: THREE.DoubleSide }));
+    band.position.y = 0.40; band.rotation.z = 0.1; head.add(band);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 6), crownMat);
+      spike.position.set(Math.sin(a) * 0.26, 0.53, Math.cos(a) * 0.26); head.add(spike);
+    }
+    const gem = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), mat('#c94f6d', { roughness: 0.2 }));
+    gem.position.set(0.03, 0.40, 0.28); head.add(gem);
+  }
+  g.add(head);
+  const plate = makeNameplate(cfg);
+  if (plate) g.add(plate);
+  g.userData.parts = { legL, legR, armL, armR, head };
+  return g;
+}
+function animateAvatar(avatar, phase, moving, dt, t) {
+  const p = avatar.userData.parts;
+  if (!p) return;
+  const swing = moving ? Math.sin(phase) * 0.65 : 0;
+  p.legL.rotation.x += (swing - p.legL.rotation.x) * Math.min(1, dt * 14);
+  p.legR.rotation.x += (-swing - p.legR.rotation.x) * Math.min(1, dt * 14);
+  p.armL.rotation.x += (-swing * 0.8 - p.armL.rotation.x) * Math.min(1, dt * 14);
+  p.armR.rotation.x += (swing * 0.8 - p.armR.rotation.x) * Math.min(1, dt * 14);
+  avatar.position.y = moving ? Math.abs(Math.sin(phase)) * 0.05 : Math.sin(t * 1.8) * 0.012;
+}
+
+/* ---------------- フロア構築 ---------------- */
+let floorGroup = null;
+let currentFloor = 1;
+
+function disposeGroup(g) {
+  g.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      const ms = Array.isArray(o.material) ? o.material : [o.material];
+      ms.forEach((m) => { if (m.map) m.map.dispose(); m.dispose(); });
+    }
+  });
+}
+
+function buildBooth(def) {
+  const data = state.booths[def.id];
+  const g = new THREE.Group();
+  const pos = dirOf(def.angle).multiplyScalar(def.radius);
+  g.position.copy(pos);
+  g.rotation.y = def.angle + Math.PI; // 正面を中心向きに
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.95, 8), mat(data.wallColor));
+  base.position.y = 0.48; g.add(base);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.7, 10), mat('#8a6a4a'));
+  pole.position.y = 1.8; g.add(pole);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.75, 0.65, 8), mat(data.occupied ? '#e07856' : '#9aa5b8'));
+  roof.position.y = 2.95; g.add(roof);
+  // 展示8枠を八角形に並べる
+  for (let i = 0; i < 8; i++) {
+    const ex = data.exhibits[i];
+    if (!ex.title && !ex.imageUrl && !ex.dataUrl) continue;
+    const a = (i / 8) * Math.PI * 2;
+    const frame = makeExhibitFrame(ex, 0.82, 0.6, { kind: 'booth', id: def.id, index: i });
+    frame.position.set(Math.sin(a) * 1.28, 1.62, Math.cos(a) * 1.28);
+    frame.rotation.y = a;
+    g.add(frame);
+  }
+  // 看板 (入居ブースのみ)
+  if (data.occupied) {
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.7),
+      new THREE.MeshBasicMaterial({ map: signTexture(data.sign || data.name, data.owner ? 'by ' + data.owner : ''), side: THREE.DoubleSide }));
+    sign.position.set(0, 2.42, 0.4);
+    g.add(sign);
+  }
+  return g;
+}
+
+// 展示8枠の位置 (部屋ローカル座標): 奥2 + 左右各2 + 入口内側2
+const ROOM_EXHIBIT_SPOTS = [
+  { x: -1.8, z: 3.86, ry: Math.PI }, { x: 1.8, z: 3.86, ry: Math.PI },
+  { x: -3.36, z: -1.6, ry: Math.PI / 2 }, { x: -3.36, z: 1.6, ry: Math.PI / 2 },
+  { x: 3.36, z: -1.6, ry: -Math.PI / 2 }, { x: 3.36, z: 1.6, ry: -Math.PI / 2 },
+  { x: -2.15, z: -3.86, ry: 0 }, { x: 2.15, z: -3.86, ry: 0 }
+];
+const hasExhibits = (data) => !!data && data.exhibits.some(
+  (ex) => ex && (ex.title || ex.imageUrl || ex.dataUrl));
+
+function buildRoom(num) {
+  const id = pad2(num);
+  const data = state.rooms[id];
+  const a = roomAngle(num);
+  const g = new THREE.Group();
+  g.position.copy(dirOf(a).multiplyScalar(20));
+  g.rotation.y = a; // ローカル +z = 外向き(奥), -z = 入口(回廊側)
+  const wall = data.wallColor || '#efe6d8';
+  const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(7, 8),
+    mat(data.occupied ? '#e8d5b5' : '#d8d2c8'));
+  floorMesh.rotation.x = -Math.PI / 2; floorMesh.position.y = 0.01; g.add(floorMesh);
+  if (data.occupied) {
+    const rug = new THREE.Mesh(new THREE.CircleGeometry(1.7, 28), mat('#c97b63'));
+    rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.02, 0.6); g.add(rug);
+  }
+  g.add(box(7, 3.2, 0.2, wall, 0, 1.6, 4));                    // 奥壁
+  g.add(box(0.2, 3.2, 8, wall, -3.5, 1.6, 0));                 // 左壁
+  g.add(box(0.2, 3.2, 8, wall, 3.5, 1.6, 0));                  // 右壁
+  g.add(box(2.7, 3.2, 0.2, wall, -2.15, 1.6, -4));             // 入口壁 左
+  g.add(box(2.7, 3.2, 0.2, wall, 2.15, 1.6, -4));              // 入口壁 右
+  g.add(box(1.6, 0.8, 0.2, wall, 0, 2.8, -4));                 // ドア上
+  g.add(box(7, 0.15, 8, '#f7f0e2', 0, 3.28, 0));               // 天井
+  // ドア枠
+  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', -0.82, 1.2, -4));
+  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', 0.82, 1.2, -4));
+  // 部屋番号プレート (常時)
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.36),
+    new THREE.MeshBasicMaterial({ map: signTexture(id, '', data.occupied ? '#ffe9d6' : '#e8e8ee') }));
+  plate.position.set(-2.15, 2.55, -4.12); plate.rotation.y = Math.PI; g.add(plate);
+  // 看板 (入居部屋のみ、入口前)
+  if (data.occupied) {
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 0.86),
+      new THREE.MeshBasicMaterial({ map: signTexture(data.sign || data.name, data.owner ? 'by ' + data.owner : '') }));
+    sign.position.set(2.05, 1.72, -4.13); sign.rotation.y = Math.PI; g.add(sign);
+  }
+  ROOM_EXHIBIT_SPOTS.forEach((s, i) => {
+    const ex = data.exhibits[i];
+    if (!ex.title && !ex.imageUrl && !ex.dataUrl) return;
+    const frame = makeExhibitFrame(ex, 1.7, 1.28, { kind: 'room', id, index: i });
+    frame.position.set(s.x, 1.72, s.z);
+    frame.rotation.y = s.ry;
+    g.add(frame);
+  });
+  return g;
+}
+
+function buildGalleryFloor(floor) {
+  const g = new THREE.Group();
+  // 円環回廊
+  const ring = new THREE.Mesh(new THREE.RingGeometry(8, 16.4, 72), mat('#e9dfca'));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.005; g.add(ring);
+  const ring2 = new THREE.Mesh(new THREE.RingGeometry(10.6, 10.85, 72), mat('#d9a05b'));
+  ring2.rotation.x = -Math.PI / 2; ring2.position.y = 0.012; g.add(ring2);
+  // 吹き抜け: 下階が見える底 + 中央柱 + 手すり
+  const pit = new THREE.Mesh(new THREE.CircleGeometry(8, 48), mat('#bcd9ea'));
+  pit.rotation.x = -Math.PI / 2; pit.position.y = -3.2; g.add(pit);
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 7.5, 20), mat('#f0e2cc'));
+  pillar.position.y = 0.4; g.add(pillar);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 16),
+    new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.85 }));
+  orb.position.y = 3.4; g.add(orb);
+  const rail = new THREE.Mesh(new THREE.TorusGeometry(8, 0.05, 8, 72), mat('#8a6a4a'));
+  rail.rotation.x = Math.PI / 2; rail.position.y = 1.05; g.add(rail);
+  const rail2 = rail.clone(); rail2.position.y = 0.55; g.add(rail2);
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.05, 6), mat('#8a6a4a'));
+    post.position.set(Math.sin(a) * 8, 0.53, Math.cos(a) * 8); g.add(post);
+  }
+  // 回廊ランプ
+  for (let i = 0; i < 15; i++) {
+    const a = ((i + 0.5) / 15) * Math.PI * 2;
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10),
+      new THREE.MeshStandardMaterial({ color: '#fff2cf', emissive: '#f2c94c', emissiveIntensity: 0.7 }));
+    lamp.position.set(Math.sin(a) * 12.4, 2.9, Math.cos(a) * 12.4); g.add(lamp);
+  }
+  // 部屋15
+  const base = (floor - 1) * ROOMS_PER_FLOOR;
+  for (let i = 1; i <= ROOMS_PER_FLOOR; i++) g.add(buildRoom(base + i));
+  // 1Fのみホールブース4
+  if (floor === 1) BOOTH_DEFS.filter((d) => d.floor === 1).forEach((d) => g.add(buildBooth(d)));
+  return g;
+}
+
+function buildEventFloor(floor) {
+  const g = new THREE.Group();
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(24, 64), mat('#e6dcc8'));
+  disc.rotation.x = -Math.PI / 2; disc.position.y = 0.005; g.add(disc);
+  for (const r of [6, 11, 16]) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.28, 64), mat('#d9a05b'));
+    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.012; g.add(ring);
+  }
+  // 外周壁 (低い壁+柱で開放感)
+  const wallRing = new THREE.Mesh(new THREE.CylinderGeometry(24, 24, 3.4, 64, 1, true),
+    mat('#efe6d8', { side: THREE.BackSide }));
+  wallRing.position.y = 1.7; g.add(wallRing);
+  // ステージ (北側 -z)
+  g.add(box(15, 1, 7, '#c9a8d8', 0, 0.5, -19));
+  g.add(box(15, 0.18, 7.4, '#9a7ab0', 0, 1.05, -19));
+  g.add(box(4, 0.5, 1.2, '#7a5a8a', 0, 0.25, -14.9));
+  const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(14, 4.6),
+    new THREE.MeshBasicMaterial({ map: signTexture(floor + 'F イベントホール', 'ステージ / 広場', '#fff8ec') }));
+  const backPanel = box(15, 5, 0.25, '#e8d8f0', 0, 3.4, -22.6); g.add(backPanel);
+  backdrop.position.set(0, 3.4, -22.45); g.add(backdrop);
+  for (const sx of [-6.4, 6.4]) {
+    const sp = box(1.1, 1.7, 1.1, '#33304a', sx, 1.85, -20.5); g.add(sp);
+    const cone = new THREE.Mesh(new THREE.CircleGeometry(0.36, 20), mat('#17142a'));
+    cone.position.set(sx, 2.15, -19.93); g.add(cone);
+  }
+  // 広場の中央オブジェ
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.8, 3.4, 16), mat('#f0e2cc'));
+  pillar.position.y = 1.7; g.add(pillar);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 16),
+    new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.85 }));
+  orb.position.y = 3.9; g.add(orb);
+  // ブース8
+  BOOTH_DEFS.filter((d) => d.floor === floor).forEach((d) => g.add(buildBooth(d)));
+  return g;
+}
+
+function showFloor(floor) {
+  currentFloor = floor;
+  if (floorGroup) { scene.remove(floorGroup); disposeGroup(floorGroup); }
+  clickables = [];
+  floorGroup = floor <= 5 ? buildGalleryFloor(floor) : buildEventFloor(floor);
+  scene.add(floorGroup);
+  $('floorBadge').textContent = floor + 'F' + (floor >= 6 ? ' イベント' : '');
+}
+
+/* ---------------- プレイヤー / NPC ---------------- */
+const player = {
+  pos: new THREE.Vector3(0, 0, 12.5), yaw: Math.PI, phase: 0, moving: false,
+  avatar: null, firstPerson: false
+};
+let camYaw = Math.PI, camPitch = 0.32, camDist = 6.2;
+
+function refreshPlayerAvatar() {
+  if (player.avatar) { scene.remove(player.avatar); disposeGroup(player.avatar); }
+  player.avatar = buildAvatar(state.avatar);
+  player.avatar.position.copy(player.pos);
+  player.avatar.rotation.y = player.yaw;
+  player.avatar.visible = !player.firstPerson;
+  scene.add(player.avatar);
+}
+
+const NPC_DEFS = [
+  { name: '案内役ミカ', cfg: { gender: 'female', facePattern: 6, skin: '#ffe0bd', hairStyle: 'twin', hairColor: '#c94f6d',
+      topStyle: 'sailor', topColor: '#ffffff', bottomType: 'miniSkirt', bottomColor: '#4a5a7a', accessory: 'catEars' },
+    lines: [
+      'こんにちは！案内役のミカです。展示室の使い方を説明しますね。',
+      '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。左の周りのW・A・S・Dが方向です。',
+      '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。',
+      '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。',
+      'チャットは左下のボタンから。同じフロアで半径8m以内にいるユーザーに届きます。',
+      '名前とアバターは上部のボタンで設定できます。顔は男女10パターンずつあります。',
+      'ログインしなくても名前や色はこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。',
+    ] },
+  { name: '案内役ソラ', cfg: { gender: 'male', facePattern: 2, skin: '#f2c9a0', hairStyle: 'short', hairColor: '#3a4a6a',
+      topStyle: 'hoodie', topColor: '#5a9e7a', bottomType: 'longPants', bottomColor: '#5a4a3a', accessory: 'none' },
+    lines: [
+      'やあ、案内役のソラだよ。展示室の仕組みを説明するね。',
+      '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホール。移動は上部のエレベーターボタンから。',
+      '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れるよ。音量とミュートは上部で調整できる。',
+      '目のボタンかVキーで一人称と三人称を切り替えられる。ホイールでカメラ距離も変えられるよ。',
+      '他の訪問者のアバターも同じフロアに表示される。頭上の名前がその人の名前だよ。',
+      '入居部屋には直リンクがあって、開くとその部屋の中に直接入れるよ。',
+      '6〜10Fのイベントホールにはブースが各階8基、1Fホールにも4基あるよ。',
+    ] }
+];
+const npcs = NPC_DEFS.map((def, i) => {
+  const avatar = buildAvatar(Object.assign({}, def.cfg, { name: def.name }));
+  scene.add(avatar);
+  return { def, avatar, pos: new THREE.Vector3(i === 0 ? 4 : -5, 0, 11),
+    target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, lineIndex: 0, bubbleUntil: 0 };
+});
+function placeNpcs() {
+  npcs.forEach((npc, i) => {
+    npc.pos.set(i === 0 ? 4.5 : -5.5, 0, currentFloor <= 5 ? 11 : 9);
+    npc.target = null; npc.wait = 1 + i;
+  });
+}
+function updateNpcs(dt, t) {
+  for (const npc of npcs) {
+    let moving = false;
+    if (npc.wait > 0) { npc.wait -= dt; }
+    else {
+      if (!npc.target) {
+        const a = Math.random() * Math.PI * 2;
+        const r = currentFloor <= 5 ? 10.5 + Math.random() * 3.5 : 5 + Math.random() * 9;
+        npc.target = new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r);
+        if (currentFloor >= 6 && npc.target.z < -13) npc.target.z = -12;
+      }
+      const to = npc.target.clone().sub(npc.pos); to.y = 0;
+      const d = to.length();
+      if (d < 0.3) { npc.target = null; npc.wait = 2 + Math.random() * 4; }
+      else {
+        to.normalize();
+        npc.pos.addScaledVector(to, Math.min(d, dt * 1.6));
+        npc.yaw = Math.atan2(to.x, to.z);
+        npc.phase += dt * 7;
+        moving = true;
+      }
+    }
+    npc.avatar.position.copy(npc.pos);
+    npc.avatar.rotation.y = npc.yaw;
+    animateAvatar(npc.avatar, npc.phase, moving, dt, t);
+    // 近づいたらシステム説明を順番に話す (会話はできないので説明に徹する)
+    const dist = npc.pos.distanceTo(player.pos);
+    if (dist < 6 && t > npc.greetAt) {
+      npc.greetAt = t + 16;
+      const line = npc.def.lines[npc.lineIndex % npc.def.lines.length];
+      npc.lineIndex += 1;
+      npc.yaw = Math.atan2(player.pos.x - npc.pos.x, player.pos.z - npc.pos.z);
+      showBubble(npc, line, 9000);
+      chatLog(npc.def.name, line, 'npc');
+    }
+  }
+}
+
+/* ---------------- 移動・衝突 ---------------- */
+const keys = {};
+// 左ジョイスティック周囲の WSAD 表示を、押しているキーに合わせて光らせる
+function highlightJoyKeys() {
+  document.querySelectorAll('.joy-key').forEach((el) => {
+    el.classList.toggle('active', !!keys[el.dataset.key]);
+  });
+}
+addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  keys[e.key.toLowerCase()] = true;
+  highlightJoyKeys();
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
+  if (tour.active) stopTour('手動操作のため自動巡回を止めました');
+});
+addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; highlightJoyKeys(); });
+
+const PLAYER_R = 0.35;
+function canMove(from, to) {
+  const rTo = Math.hypot(to.x, to.z);
+  if (currentFloor <= 5) {
+    if (rTo < 8.45 || rTo > 23.65) return false; // 吹き抜け / 外壁
+    // 最も近い部屋のローカル座標 (x=横, z=奥行き。入口壁 z=-4, 奥壁 z=4, 側壁 x=±3.5)
+    const ang = Math.atan2(to.x, to.z);
+    const idx = ((Math.round(ang / (Math.PI * 2) * ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR) + ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR;
+    const a = (idx / ROOMS_PER_FLOOR) * Math.PI * 2;
+    const lx = to.x * Math.cos(a) - to.z * Math.sin(a);
+    const lz = to.x * Math.sin(a) + to.z * Math.cos(a) - 20;
+    if (lz > -4.4 && lz < 4.4) {
+      // 入口壁 (ドア開口 |lx|<0.8 のみ通れる)
+      if (Math.abs(lz + 4) < PLAYER_R && Math.abs(lx) > 0.8 - PLAYER_R && Math.abs(lx) < 3.9) return false;
+      // 側壁
+      if (lz > -4 && Math.abs(Math.abs(lx) - 3.5) < PLAYER_R) return false;
+      // 奥壁
+      if (lz > 4 - PLAYER_R && Math.abs(lx) < 3.9) return false;
+    }
+    // ホールブース
+    for (const def of BOOTH_DEFS) {
+      if (def.floor !== currentFloor) continue;
+      const bp = dirOf(def.angle).multiplyScalar(def.radius);
+      if (Math.hypot(to.x - bp.x, to.z - bp.z) < 1.55) return false;
+    }
+    return true;
+  }
+  if (rTo > 23.2) return false;
+  if (Math.abs(to.x) < 7.9 && to.z < -15.1 && to.z > -22.9) return false; // ステージ
+  if (rTo < 1.15) return false; // 中央オブジェ
+  for (const def of BOOTH_DEFS) {
+    if (def.floor !== currentFloor) continue;
+    const bp = dirOf(def.angle).multiplyScalar(def.radius);
+    if (Math.hypot(to.x - bp.x, to.z - bp.z) < 1.55) return false;
+  }
+  return true;
+}
+function tryMove(delta) {
+  // 大きな一歩で壁を飛び越えないよう細かく刻む
+  const steps = Math.max(1, Math.ceil(delta.length() / 0.04));
+  const step = delta.clone().divideScalar(steps);
+  let moved = false;
+  for (let i = 0; i < steps; i++) {
+    const next = player.pos.clone().add(step);
+    if (canMove(player.pos, next)) { player.pos.copy(next); moved = true; continue; }
+    const nx = player.pos.clone(); nx.x += step.x;
+    if (canMove(player.pos, nx)) { player.pos.copy(nx); moved = true; continue; }
+    const nz = player.pos.clone(); nz.z += step.z;
+    if (canMove(player.pos, nz)) { player.pos.copy(nz); moved = true; continue; }
+    break;
+  }
+  return moved;
+}
+
+/* ---------------- 現在地判定 ---------------- */
+let locationInfo = { kind: 'hall', id: null, label: 'セントラルホール' };
+function detectLocation() {
+  const p = player.pos;
+  // ブース近接
+  for (const def of BOOTH_DEFS) {
+    if (def.floor !== currentFloor) continue;
+    const bp = dirOf(def.angle).multiplyScalar(def.radius);
+    if (Math.hypot(p.x - bp.x, p.z - bp.z) < 3.1) {
+      return { kind: 'booth', id: def.id, label: state.booths[def.id].name || def.label };
+    }
+  }
+  if (currentFloor <= 5) {
+    const r = Math.hypot(p.x, p.z);
+    if (r > 16.2) {
+      const ang = ((Math.atan2(p.x, p.z) / (Math.PI * 2)) % 1 + 1) % 1;
+      const idx = Math.round(ang * ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR;
+      const num = (currentFloor - 1) * ROOMS_PER_FLOOR + idx + 1;
+      const id = pad2(num);
+      return { kind: 'room', id, label: state.rooms[id].name || ('部屋' + id) };
+    }
+    return { kind: 'hall', id: null, label: currentFloor + 'F セントラルホール' };
+  }
+  if (p.z < -13.5) return { kind: 'stage', id: null, label: currentFloor + 'F ステージ前' };
+  return { kind: 'hall', id: null, label: currentFloor + 'F イベントホール広場' };
+}
+function spaceData(kind, id) {
+  return kind === 'room' ? state.rooms[id] : kind === 'booth' ? state.booths[id] : null;
+}
+
+/* ---------------- BGM ----------------
+   部屋/ブース内: そのBGMをループ。ホール: 全入居部屋のBGMを順番再生。 */
+// iOS Safari は audio.volume への代入を無視する (読み取り専用扱い) ため、
+// ミュートは audio.muted、音量は Web Audio の GainNode で制御する。
+// GainNode (MediaElementSource) 経由は CORS の無い外部URLだと無音になるので、
+// 同一オリジン/data: は Gain 経由の要素、外部URLは素の要素、と2要素を使い分ける。
+const audioGainEl = $('bgmAudio');
+audioGainEl.crossOrigin = 'anonymous';
+const audioPlainEl = new Audio();
+audioPlainEl.preload = 'auto';
+let audio = audioGainEl; // 現在再生に使う要素
+let bgmMode = 'none'; // 'room' | 'hall' | 'none'
+let bgmKey = '';
+let hallPlaylist = [];
+let hallIndex = 0;
+let audioUnlocked = false;
+let audioCtx = null;
+let gainNode = null;
+
+function ensureAudioGraph() {
+  // AudioContext の生成/resume はユーザー操作の中で行う (iOS の自動再生制限)
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      gainNode = audioCtx.createGain();
+      audioCtx.createMediaElementSource(audioGainEl).connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+      audioGainEl.volume = 1; // 以後は GainNode で制御 (二重減衰を避ける)
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  } catch (e) { /* Gain が使えなくても muted/volume で最低限制御する */ }
+  applyVolume();
+}
+function isGainSrc(src) {
+  return src.startsWith('data:') || src.startsWith('blob:') ||
+    src.startsWith('/') || src.startsWith(location.origin + '/');
+}
+function applyVolume() {
+  const v = clamp(state.volume, 0, 1);
+  const silent = state.muted || v === 0;
+  // muted は iOS でも効く。両要素に常に反映する
+  audioGainEl.muted = silent;
+  audioPlainEl.muted = silent;
+  if (gainNode) gainNode.gain.value = state.muted ? 0 : v;
+  else { try { audioGainEl.volume = state.muted ? 0 : v; } catch (e) {} }
+  try { audioPlainEl.volume = state.muted ? 0 : v; } catch (e) {}
+  $('volume').value = Math.round(state.volume * 100);
+  $('btnMute').innerHTML = silent ? ICONS.musicOff : ICONS.music;
+  $('btnMute').classList.toggle('active', state.muted);
+}
+function buildHallPlaylist() {
+  hallPlaylist = [];
+  for (let n = 1; n <= 75; n++) {
+    const id = pad2(n), r = state.rooms[id];
+    const src = r.bgm.dataUrl || r.bgm.url;
+    if (r.occupied && src) hallPlaylist.push({ roomId: id, title: r.bgm.title || r.name, owner: r.owner || r.name, src });
+  }
+  for (const def of BOOTH_DEFS) {
+    const b = state.booths[def.id];
+    const src = b.bgm.dataUrl || b.bgm.url;
+    if (b.occupied && src) hallPlaylist.push({ roomId: null, title: b.bgm.title || b.name, owner: b.owner || b.name, src });
+  }
+}
+function setNowPlaying(title, owner, roomId) {
+  const bar = $('nowPlaying');
+  if (!title) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  $('npTitle').textContent = '♪ ' + title;
+  $('npOwner').textContent = owner ? owner : '';
+  const jump = $('npJump');
+  if (roomId) { jump.classList.remove('hidden'); jump.dataset.room = roomId; }
+  else jump.classList.add('hidden');
+  $('npPlay').innerHTML = audio.paused ? ICONS.play : ICONS.pause;
+}
+function playSrc(src, loop) {
+  const el = isGainSrc(src) ? audioGainEl : audioPlainEl;
+  if (el !== audio) { audio.pause(); audio = el; }
+  if (audio.dataset.src !== src) { audio.src = src; audio.dataset.src = src; }
+  audio.loop = !!loop;
+  applyVolume();
+  if (audioUnlocked) {
+    ensureAudioGraph();
+    audio.play().then(() => setNowPlayingRefresh()).catch(() => setNowPlayingRefresh());
+  }
+}
+let npCurrent = { title: '', owner: '', roomId: null };
+function setNowPlayingRefresh() { setNowPlaying(npCurrent.title, npCurrent.owner, npCurrent.roomId); }
+function updateBgmForLocation() {
+  const loc = locationInfo;
+  const data = spaceData(loc.kind, loc.id);
+  const src = data ? (data.bgm.dataUrl || data.bgm.url) : '';
+  if ((loc.kind === 'room' || loc.kind === 'booth') && src) {
+    const key = loc.kind + ':' + loc.id + ':' + src.slice(0, 64);
+    if (bgmMode !== 'room' || bgmKey !== key) {
+      bgmMode = 'room'; bgmKey = key;
+      npCurrent = { title: data.bgm.title || data.name, owner: data.owner || data.name,
+        roomId: loc.kind === 'room' ? loc.id : null };
+      playSrc(src, true);
+      setNowPlayingRefresh();
+    }
+    return;
+  }
+  // BGMの無い部屋の中では止める (入室再生・退室停止の対称性)
+  if (loc.kind === 'room' && !src) {
+    if (bgmMode !== 'none') { audio.pause(); bgmMode = 'none'; bgmKey = ''; npCurrent = { title: '', owner: '', roomId: null }; setNowPlayingRefresh(); }
+    return;
+  }
+  // ホール: 全BGM順番再生
+  buildHallPlaylist();
+  if (hallPlaylist.length === 0) {
+    if (bgmMode !== 'none') { audio.pause(); bgmMode = 'none'; bgmKey = ''; npCurrent = { title: '', owner: '', roomId: null }; setNowPlayingRefresh(); }
+    return;
+  }
+  if (bgmMode !== 'hall') {
+    bgmMode = 'hall'; bgmKey = 'hall';
+    hallIndex = hallIndex % hallPlaylist.length;
+    const item = hallPlaylist[hallIndex];
+    npCurrent = { title: item.title, owner: item.owner, roomId: item.roomId };
+    playSrc(item.src, false);
+    setNowPlayingRefresh();
+  }
+}
+for (const el of [audioGainEl, audioPlainEl]) {
+  el.addEventListener('ended', () => {
+    if (el !== audio) return;
+    if (bgmMode !== 'hall' || hallPlaylist.length === 0) return;
+    hallIndex = (hallIndex + 1) % hallPlaylist.length;
+    const item = hallPlaylist[hallIndex];
+    npCurrent = { title: item.title, owner: item.owner, roomId: item.roomId };
+    playSrc(item.src, false);
+    setNowPlayingRefresh();
+  });
+  el.addEventListener('play', () => { if (el === audio) setNowPlayingRefresh(); });
+  el.addEventListener('pause', () => { if (el === audio) setNowPlayingRefresh(); });
+}
+$('npPlay').addEventListener('click', () => {
+  audioUnlocked = true;
+  ensureAudioGraph();
+  if (audio.paused) audio.play().catch(() => toast('再生できませんでした (ファイル未配置の可能性)'));
+  else audio.pause();
+});
+$('npJump').addEventListener('click', (e) => {
+  const id = e.currentTarget.dataset.room;
+  if (id) teleportToRoom(parseInt(id, 10));
+});
+$('btnMute').addEventListener('click', () => {
+  state.muted = !state.muted;
+  ensureAudioGraph();
+  applyVolume(); saveState();
+});
+$('volume').addEventListener('input', (e) => {
+  state.volume = clamp(Number(e.target.value) / 100, 0, 1);
+  if (state.volume > 0) state.muted = false;
+  ensureAudioGraph();
+  applyVolume(); saveState();
+});
+addEventListener('pointerdown', () => {
+  ensureAudioGraph();
+  if (!audioUnlocked) {
+    audioUnlocked = true;
+    if (bgmMode !== 'none' && audio.src) audio.play().catch(() => {});
+  }
+}, { once: false });
+
+/* ---------------- 移動先 (エレベーター/直リンク/ジャンプ) ---------------- */
+function spawnHall(floor) {
+  if (tour.active) stopTour('');
+  showFloor(floor);
+  player.pos.set(0, 0, floor <= 5 ? 12.5 : 13);
+  player.yaw = Math.PI; camYaw = Math.PI; camPitch = 0.32;
+  placeNpcs();
+  locationInfo = detectLocation();
+  renderRoomPanel();
+  bgmMode = 'none'; bgmKey = '';
+  updateBgmForLocation();
+}
+function teleportToRoom(num) {
+  if (tour.active) stopTour('');
+  const floor = roomFloor(num);
+  if (floor !== currentFloor) showFloor(floor);
+  const a = roomAngle(num);
+  player.pos.copy(dirOf(a).multiplyScalar(19.6));
+  player.yaw = a; camYaw = a; camPitch = 0.28;
+  placeNpcs();
+  locationInfo = detectLocation();
+  renderRoomPanel();
+  bgmMode = 'none'; bgmKey = '';
+  updateBgmForLocation();
+  toast(state.rooms[pad2(num)].name + ' に移動しました');
+}
+function teleportToBooth(def) {
+  if (tour.active) stopTour('');
+  if (def.floor !== currentFloor) showFloor(def.floor);
+  const bp = dirOf(def.angle).multiplyScalar(def.radius);
+  const toward = dirOf(def.angle).multiplyScalar(-2.4);
+  player.pos.copy(bp).add(toward);
+  player.yaw = def.angle; camYaw = def.angle;
+  placeNpcs();
+  locationInfo = detectLocation();
+  renderRoomPanel();
+  bgmMode = 'none'; bgmKey = '';
+  updateBgmForLocation();
+}
+function roomDirectLink(id) {
+  return location.origin + location.pathname + '?room=' + id;
+}
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); toast(msg || 'コピーしました'); }
+  catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+    toast(msg || 'コピーしました');
+  }
+}
+
+/* ---------------- 自動巡回 ----------------
+   回廊を回り、展示のある部屋には入って一人称視点で展示を1点ずつ眺める。
+   展示のあるブースも一人称で1点ずつ眺める。手動操作で停止し、
+   停止時は巡回前の視点に戻す。 */
+const tour = {
+  active: false, steps: [], index: 0, stuckFor: 0,
+  lastPos: new THREE.Vector3(), dwellRemaining: 0,
+  prevFirstPerson: false, speedFactor: 0.75,
+};
+function setFirstPerson(on) {
+  player.firstPerson = !!on;
+  if (player.avatar) player.avatar.visible = !player.firstPerson;
+  $('btnCamera').classList.toggle('active', player.firstPerson);
+}
+// 部屋ローカル座標 -> ワールド座標 (部屋中心は半径20、回転 roomAngle)
+function roomLocalToWorld(num, lx, lz) {
+  const a = roomAngle(num);
+  const cx = Math.sin(a) * 20, cz = Math.cos(a) * 20;
+  return new THREE.Vector3(
+    cx + lx * Math.cos(a) + lz * Math.sin(a), 0,
+    cz - lx * Math.sin(a) + lz * Math.cos(a));
+}
+function tourStep(pos, opts) {
+  return Object.assign({
+    pos, lookAt: null, dwell: 0, firstPerson: null,
+    arriveDist: 0.7, speedFactor: 0.75, label: '',
+  }, opts || {});
+}
+// 展示ブースを一人称で1点ずつ眺めるステップ列
+function boothTourSteps(def) {
+  const data = state.booths[def.id];
+  if (!hasExhibits(data)) return [];
+  const center = dirOf(def.angle).multiplyScalar(def.radius);
+  const steps = [];
+  data.exhibits.forEach((ex, i) => {
+    if (!ex.title && !ex.imageUrl && !ex.dataUrl) return;
+    const a = (i / 8) * Math.PI * 2;
+    // ブース正面は中心向き (回転 def.angle+PI)。額縁の外向き方向:
+    const outAngle = a + def.angle + Math.PI;
+    const framePos = center.clone().add(dirOf(outAngle).multiplyScalar(1.28));
+    framePos.y = 1.62;
+    const viewPos = center.clone().add(dirOf(outAngle).multiplyScalar(3.3));
+    steps.push(tourStep(viewPos, {
+      lookAt: framePos, dwell: 2.8, firstPerson: true,
+      arriveDist: 0.4, speedFactor: 0.5,
+      label: (data.name || def.label) + '「' + (ex.title || '展示') + '」',
+    }));
+  });
+  return steps;
+}
+function buildTourSteps() {
+  const steps = [];
+  if (currentFloor <= 5) {
+    const base = (currentFloor - 1) * ROOMS_PER_FLOOR;
+    for (let i = 0; i < ROOMS_PER_FLOOR; i++) {
+      const num = base + i + 1;
+      const data = state.rooms[pad2(num)];
+      const a = roomAngle(num);
+      if (!hasExhibits(data)) {
+        // 展示の無い部屋は回廊を通り過ぎるだけ
+        steps.push(tourStep(dirOf(a).multiplyScalar(13.8)));
+        continue;
+      }
+      // 展示のある部屋: 入口前 -> 入室 (一人称) -> 1点ずつ眺める -> 退室
+      steps.push(tourStep(roomLocalToWorld(num, 0, -6.2), {
+        lookAt: roomLocalToWorld(num, 0, 0).setY(1.6),
+        firstPerson: tour.prevFirstPerson,
+      }));
+      steps.push(tourStep(roomLocalToWorld(num, 0, -3.1), {
+        firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+        label: (data.name || ('部屋' + pad2(num))) + ' に入りました',
+      }));
+      // 入口側から時計回りに眺める順序
+      for (const idx of [6, 2, 3, 0, 1, 5, 4, 7]) {
+        const ex = data.exhibits[idx];
+        if (!ex || (!ex.title && !ex.imageUrl && !ex.dataUrl)) continue;
+        const spot = ROOM_EXHIBIT_SPOTS[idx];
+        const nx = Math.sin(spot.ry), nz = Math.cos(spot.ry); // 額縁の正面方向
+        const vx = clamp(spot.x + nx * 2.3, -2.9, 2.9);
+        const vz = clamp(spot.z + nz * 2.3, -3.3, 3.3);
+        steps.push(tourStep(roomLocalToWorld(num, vx, vz), {
+          lookAt: roomLocalToWorld(num, spot.x, spot.z).setY(1.72),
+          dwell: 2.8, firstPerson: true,
+          arriveDist: 0.35, speedFactor: 0.45,
+          label: (data.name || ('部屋' + pad2(num))) + '「' + (ex.title || '展示') + '」',
+        }));
+      }
+      steps.push(tourStep(roomLocalToWorld(num, 0, -3.1), {
+        firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+      }));
+      steps.push(tourStep(roomLocalToWorld(num, 0, -6.2), {
+        firstPerson: tour.prevFirstPerson, arriveDist: 0.55, speedFactor: 0.55,
+      }));
+    }
+    if (currentFloor === 1) {
+      for (const def of BOOTH_DEFS.filter((d) => d.floor === 1)) {
+        const boothSteps = boothTourSteps(def);
+        if (!boothSteps.length) continue;
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(13.8), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+        steps.push(...boothSteps);
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(13.8), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+      }
+    }
+  } else {
+    for (const def of BOOTH_DEFS.filter((d) => d.floor === currentFloor)) {
+      const boothSteps = boothTourSteps(def);
+      if (boothSteps.length) {
+        steps.push(...boothSteps);
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(def.radius - 4.5), {
+          firstPerson: tour.prevFirstPerson,
+        }));
+      } else {
+        steps.push(tourStep(dirOf(def.angle).multiplyScalar(def.radius - 3)));
+      }
+    }
+    steps.push(tourStep(new THREE.Vector3(0, 0, -11), {
+      firstPerson: tour.prevFirstPerson,
+    }));
+  }
+  return steps;
+}
+function startTour() {
+  tour.prevFirstPerson = player.firstPerson;
+  tour.steps = buildTourSteps();
+  // 現在地に最も近いステップから開始
+  let best = 0, bd = 1e9;
+  tour.steps.forEach((st, i) => { const d = st.pos.distanceTo(player.pos); if (d < bd) { bd = d; best = i; } });
+  tour.index = best; tour.stuckFor = 0; tour.dwellRemaining = 0;
+  tour.lastPos.copy(player.pos);
+  tour.active = true;
+  $('btnTour').classList.add('active');
+  $('btnTour').innerHTML = ICONS.stop;
+  toast('自動巡回を開始しました (展示部屋に入って一人称で眺めます。手動操作で停止)');
+}
+function stopTour(msg) {
+  if (!tour.active) return;
+  tour.active = false;
+  tour.dwellRemaining = 0;
+  setFirstPerson(tour.prevFirstPerson); // 巡回前の視点に戻す
+  $('btnTour').classList.remove('active');
+  $('btnTour').innerHTML = ICONS.play;
+  if (msg) toast(msg);
+}
+// 視線を対象へなめらかに向ける (一人称で展示を眺めるため)
+function tourLookToward(target, dt) {
+  const dx = target.x - player.pos.x, dz = target.z - player.pos.z;
+  if (Math.hypot(dx, dz) < 0.05) return;
+  const targetYaw = Math.atan2(dx, dz);
+  let dy = targetYaw - camYaw;
+  dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+  camYaw += dy * Math.min(1, dt * 5);
+  const dist = Math.hypot(dx, dz, (target.y || 1.6) - 1.55);
+  const targetPitch = Math.asin(clamp(0.12 - ((target.y || 1.6) - 1.55) / Math.max(dist, 0.1), -1, 1));
+  camPitch += (clamp(targetPitch, -0.15, 1.15) - camPitch) * Math.min(1, dt * 5);
+}
+function advanceTourStep() {
+  tour.index = (tour.index + 1) % tour.steps.length;
+  tour.stuckFor = 0;
+  tour.dwellRemaining = 0;
+}
+function updateTour(dt) {
+  if (!tour.active || tour.steps.length === 0) return null;
+  const step = tour.steps[tour.index];
+  tour.speedFactor = step.speedFactor;
+  if (step.firstPerson !== null && step.firstPerson !== player.firstPerson) {
+    setFirstPerson(step.firstPerson);
+  }
+  // 眺めている間は止まって展示を見る
+  if (tour.dwellRemaining > 0) {
+    tour.dwellRemaining -= dt;
+    if (step.lookAt) tourLookToward(step.lookAt, dt);
+    if (tour.dwellRemaining <= 0) advanceTourStep();
+    tour.lastPos.copy(player.pos);
+    return null;
+  }
+  const to = step.pos.clone().sub(player.pos); to.y = 0;
+  if (to.length() < step.arriveDist) {
+    if (step.label) toast(step.label, 2600);
+    if (step.dwell > 0) {
+      tour.dwellRemaining = step.dwell;
+      if (step.lookAt) tourLookToward(step.lookAt, dt);
+    } else {
+      advanceTourStep();
+    }
+    tour.lastPos.copy(player.pos);
+    return null;
+  }
+  // 移動中も進行方向 (眺める対象があればそちら) を向く
+  tourLookToward(step.lookAt || step.pos.clone().setY(1.55), dt);
+  // 引っかかり保険: 2.5秒進めなければ次のステップへ
+  if (player.pos.distanceTo(tour.lastPos) < 0.02) {
+    tour.stuckFor += dt;
+    if (tour.stuckFor > 2.5) {
+      advanceTourStep();
+      tour.lastPos.copy(player.pos);
+      return null;
+    }
+  } else tour.stuckFor = 0;
+  tour.lastPos.copy(player.pos);
+  return to.normalize();
+}
+$('btnTour').addEventListener('click', () => { tour.active ? stopTour('自動巡回を止めました') : startTour(); });
+
+/* ---------------- 部屋コントロール (開閉式) ---------------- */
+function renderRoomPanel() {
+  const loc = locationInfo;
+  $('roomPanelTitle').textContent = loc.label;
+  const body = $('roomPanelBody');
+  const data = spaceData(loc.kind, loc.id);
+  if (!data) {
+    const occupied = [];
+    for (let n = 1; n <= 75; n++) if (state.rooms[pad2(n)].occupied) occupied.push(n);
+    body.innerHTML =
+      '<p class="muted">' + (currentFloor <= 5
+        ? '円環回廊の外周に15部屋あります。ドアから入ってください。ホールでは全入居部屋のBGMが順番に流れます。'
+        : 'ステージと広場、ブース8基があります。ブースに近づくと展示が見られます。') + '</p>' +
+      (occupied.length ? '<p>入居中: ' + occupied.map((n) =>
+        '<button class="btn" data-jump-room="' + n + '">' + pad2(n) + ' ' +
+        escapeHtml(state.rooms[pad2(n)].name) + '</button>').join(' ') + '</p>' : '') +
+      '<div class="btn-row"><button class="btn blue" id="panelElevator">エレベーター</button></div>';
+  } else {
+    const items = data.exhibits.map((ex, i) => ({ ex, i })).filter(({ ex }) => ex.title || ex.url);
+    body.innerHTML =
+      (data.owner ? '<p class="muted">オーナー: ' + escapeHtml(data.owner) + (data.occupied ? '' : ' (空室)') + '</p>'
+                  : '<p class="muted">' + (data.occupied ? '' : '空室です。編集から入居できます。') + '</p>') +
+      (data.bgm.title ? '<p>♪ ' + escapeHtml(data.bgm.title) + '</p>' : '') +
+      (items.length
+        ? '<ul class="exhibit-list">' + items.map(({ ex, i }) =>
+            '<li><button data-exhibit="' + i + '">' + (i + 1) + '. ' + escapeHtml(ex.title || '(無題)') +
+            (ex.url ? ' ↗' : '') + '</button></li>').join('') + '</ul>'
+        : '<p class="muted">展示はまだありません。</p>') +
+      '<div class="btn-row">' +
+      '<button class="btn primary" id="panelEdit">展示・BGM・看板を編集</button>' +
+      (loc.kind === 'room' && data.occupied
+        ? '<button class="btn" id="panelCopyLink">部屋直リンクをコピー</button>' : '') +
+      '</div>';
+  }
+  body.querySelectorAll('[data-jump-room]').forEach((b) =>
+    b.addEventListener('click', () => teleportToRoom(Number(b.dataset.jumpRoom))));
+  body.querySelectorAll('[data-exhibit]').forEach((b) =>
+    b.addEventListener('click', () => openExhibit({ kind: loc.kind, id: loc.id, index: Number(b.dataset.exhibit) })));
+  const pe = $('panelElevator'); if (pe) pe.addEventListener('click', openElevator);
+  const ed = $('panelEdit'); if (ed) ed.addEventListener('click', () => openEdit(loc.kind, loc.id));
+  const cl = $('panelCopyLink');
+  if (cl) cl.addEventListener('click', () => copyText(roomDirectLink(loc.id), '部屋直リンクをコピーしました'));
+}
+$('roomPanelHead').addEventListener('click', () => {
+  const p = $('roomPanel');
+  p.classList.toggle('collapsed');
+  $('roomPanelHead').setAttribute('aria-expanded', String(!p.classList.contains('collapsed')));
+});
+// スマホでは部屋パネルは上部配置 (CSS) で、デフォルトは閉じた状態。
+// 画面が狭い状態へ切り替わったときも閉じ、広い画面では開いておく。
+const roomPanelPhoneQuery = window.matchMedia(
+  '(max-width:640px), (max-height:480px) and (orientation:landscape)');
+function applyRoomPanelDefault() {
+  const collapsed = roomPanelPhoneQuery.matches;
+  $('roomPanel').classList.toggle('collapsed', collapsed);
+  $('roomPanelHead').setAttribute('aria-expanded', String(!collapsed));
+}
+applyRoomPanelDefault();
+if (roomPanelPhoneQuery.addEventListener) {
+  roomPanelPhoneQuery.addEventListener('change', applyRoomPanelDefault);
+}
+
+/* ---------------- モーダル基盤 ---------------- */
+function openModal(title, html) {
+  $('modalTitle').textContent = title;
+  $('modalBody').innerHTML = html;
+  $('modalOverlay').classList.remove('hidden');
+}
+function closeModal() {
+  $('modalOverlay').classList.add('hidden');
+  $('modalBody').innerHTML = '';
+  stopAvatarPreview();
+}
+$('modalClose').addEventListener('click', closeModal);
+$('modalOverlay').addEventListener('click', (e) => { if (e.target === $('modalOverlay')) closeModal(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+function openElevator() {
+  let html = '<div class="floor-grid">';
+  for (let f = 1; f <= 10; f++) {
+    html += '<button data-floor="' + f + '"' + (f === currentFloor ? ' class="current"' : '') + '>' +
+      f + 'F<small>' + (f <= 5 ? '部屋 ' + pad2((f - 1) * 15 + 1) + '–' + pad2(f * 15) : 'イベントホール') +
+      '</small></button>';
+  }
+  html += '</div><p class="muted">入居中の部屋へ直接移動:</p><div class="room-jump">';
+  let any = false;
+  for (let n = 1; n <= 75; n++) {
+    const r = state.rooms[pad2(n)];
+    if (!r.occupied) continue;
+    any = true;
+    html += '<button data-room="' + n + '">' + pad2(n) + ' ' + escapeHtml(r.name) +
+      (r.owner ? ' <span class="muted">by ' + escapeHtml(r.owner) + '</span>' : '') + '</button>';
+  }
+  if (!any) html += '<p class="muted">入居中の部屋はまだありません。</p>';
+  html += '</div>';
+  openModal('エレベーター', html);
+  $('modalBody').querySelectorAll('[data-floor]').forEach((b) =>
+    b.addEventListener('click', () => { closeModal(); spawnHall(Number(b.dataset.floor)); toast(b.dataset.floor + 'F に移動しました'); }));
+  $('modalBody').querySelectorAll('[data-room]').forEach((b) =>
+    b.addEventListener('click', () => { closeModal(); teleportToRoom(Number(b.dataset.room)); }));
+}
+$('btnElevator').addEventListener('click', openElevator);
+
+function openExhibit(ref) {
+  const data = spaceData(ref.kind, ref.id);
+  if (!data) return;
+  const ex = data.exhibits[ref.index];
+  const img = exhibitPreviewUrl(ex);
+  const yt = youtubeId(ex.url);
+  openModal(ex.title || '(無題)',
+    (yt
+      ? '<div class="exhibit-video"><iframe src="https://www.youtube-nocookie.com/embed/' + yt +
+        '" title="' + escapeHtml(ex.title || '動画') + '" allowfullscreen loading="lazy"></iframe></div>'
+      : img
+        ? '<img class="exhibit-hero" id="exhibitHero" src="' + escapeHtml(img) + '" alt="' +
+          escapeHtml(ex.title || '') + '" title="クリックでさらに拡大">'
+        : '') +
+    '<p class="muted">' + escapeHtml(data.name) + ' / 展示' + (ref.index + 1) +
+    (img && !yt ? '（画像クリックで拡大／もう一度で戻る）' : '') + '</p>' +
+    (ex.url ? '<div class="btn-row"><a class="btn primary" style="text-decoration:none" target="_blank" rel="noopener" href="' +
+      escapeHtml(ex.url) + '">リンクを開く ↗</a></div>' +
+      '<p class="muted" style="word-break:break-all">' + escapeHtml(ex.url) + '</p>'
+      : '<p class="muted">リンクは設定されていません。</p>'));
+  const hero = $('exhibitHero');
+  if (hero) hero.addEventListener('click', () => hero.classList.toggle('zoomed'));
+}
+
+function openHelp() {
+  openModal('操作説明',
+    '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
+    '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。目のボタンか V キーで一人称／三人称。</p>' +
+     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
+    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
+    '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
+    '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
+     '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーに届きます。案内役は会話ではなく、近づくとシステムの使い方を説明します。</p>' +
+    '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンクを発行できます。</p>');
+}
+$('btnHelp').addEventListener('click', openHelp);
+$('btnCamera').addEventListener('click', toggleCamera);
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'v') toggleCamera(); });
+function toggleCamera() {
+  setFirstPerson(!player.firstPerson);
+  toast(player.firstPerson ? '一人称視点' : '三人称視点');
+}
+
+/* ---------------- 編集 (部屋/ブース) ---------------- */
+function readFileAsDataUrl(file, maxBytes, label) {
+  return new Promise((resolve, reject) => {
+    if (file.size > maxBytes) {
+      reject(new Error(label + 'は' + Math.round(maxBytes / 1024 / 1024) + 'MBまでです (' +
+        (file.size / 1024 / 1024).toFixed(1) + 'MB)'));
+      return;
+    }
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('ファイルを読み込めませんでした'));
+    r.readAsDataURL(file);
+  });
+}
+
+function openEdit(kind, id) {
+  const data = spaceData(kind, id);
+  if (!data) return;
+  // アップロード結果を保持する作業コピー
+  const draft = JSON.parse(JSON.stringify(data));
+  const isRoom = kind === 'room';
+  const shownUrl = (u) => (/^\/api\//.test(u || '') ? '' : (u || ''));
+  const urlPlaceholder = (u) => (/^\/api\//.test(u || '') ? '設定済み（変更する場合のみ入力）' : 'https://...');
+  let html = '<form class="edit" id="editForm">' +
+    '<div class="grid2">' +
+    '<label>名前<input type="text" name="name" value="' + escapeHtml(data.name) + '"></label>' +
+    '<label>オーナー名<input type="text" name="owner" value="' + escapeHtml(data.owner) + '"></label>' +
+    '</div>' +
+    '<label style="display:flex;gap:8px;align-items:center;font-weight:700">' +
+    '<input type="checkbox" name="occupied"' + (data.occupied ? ' checked' : '') + '> 入居中にする' +
+    '<span class="muted">(看板表示・直リンク発行・ホールBGMの対象になります)</span></label>' +
+    '<div class="grid2">' +
+    '<label>看板テキスト<input type="text" name="sign" value="' + escapeHtml(data.sign) + '" placeholder="空なら名前を表示"></label>' +
+    '<label>壁紙色<input type="color" name="wallColor" value="' + escapeHtml(data.wallColor || '#efe6d8') + '"></label>' +
+    '</div>' +
+    '<fieldset class="ex"><legend>BGM (入室で再生・退室で停止)</legend>' +
+    '<label>曲名<input type="text" name="bgmTitle" value="' + escapeHtml(data.bgm.title) + '"></label>' +
+    '<label>BGM URL<input type="url" name="bgmUrl" value="' + escapeHtml(shownUrl(data.bgm.url)) + '" placeholder="' + urlPlaceholder(data.bgm.url) + '"></label>' +
+    '<label>または音声ファイル (6MBまで)<input type="file" id="bgmFile" accept="audio/*"></label>' +
+    (data.bgm.dataUrl ? '<p class="muted">アップロード済み音声あり <button type="button" class="btn danger" id="bgmClear">削除</button></p>' : '') +
+    '</fieldset>';
+  data.exhibits.forEach((ex, i) => {
+    html += '<fieldset class="ex"><legend>展示 ' + (i + 1) + ' / 8</legend>' +
+      '<label>タイトル<input type="text" name="exTitle' + i + '" value="' + escapeHtml(ex.title) + '"></label>' +
+      '<label>リンクURL<input type="url" name="exUrl' + i + '" value="' + escapeHtml(ex.url) + '"></label>' +
+      '<div class="grid2">' +
+      '<label>画像URL<input type="url" name="exImage' + i + '" value="' + escapeHtml(shownUrl(ex.imageUrl)) + '" placeholder="' + urlPlaceholder(ex.imageUrl) + '"></label>' +
+      '<label>背景色<input type="color" name="exColor' + i + '" value="' + escapeHtml(ex.color || '#c9d6e8') + '"></label>' +
+      '</div>' +
+      '<label>または画像アップロード (2MBまで)<input type="file" data-ex-file="' + i + '" accept="image/*"></label>' +
+      '<div class="btn-row">' +
+      (ex.dataUrl ? '<span class="muted">アップロード済み画像あり</span>' : '') +
+      '<button type="button" class="btn danger" data-ex-delete="' + i + '">この展示を削除</button></div>' +
+      '</fieldset>';
+  });
+  html += '<div class="btn-row"><button type="submit" class="btn primary">保存する</button>' +
+    (isRoom && data.occupied ? '<button type="button" class="btn" id="editCopyLink">部屋直リンクをコピー</button>' : '') +
+    '</div></form>';
+  openModal((isRoom ? '部屋' + id : 'ブース') + ' の編集', html);
+
+  const form = $('editForm');
+  $('bgmFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { draft.bgm.dataUrl = await readFileAsDataUrl(f, BGM_MAX_BYTES, 'BGM'); toast('BGMを取り込みました。保存で確定します'); }
+    catch (err) { toast(err.message); e.target.value = ''; }
+  });
+  const bc = $('bgmClear');
+  if (bc) bc.addEventListener('click', () => { draft.bgm.dataUrl = ''; toast('アップロードBGMを削除します (保存で確定)'); });
+  form.querySelectorAll('[data-ex-file]').forEach((input) => {
+    input.addEventListener('change', async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try {
+        draft.exhibits[Number(input.dataset.exFile)].dataUrl =
+          await readFileAsDataUrl(f, IMAGE_MAX_BYTES, '画像');
+        toast('画像を取り込みました。保存で確定します');
+      } catch (err) { toast(err.message); e.target.value = ''; }
+    });
+  });
+  form.querySelectorAll('[data-ex-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.exDelete);
+      draft.exhibits[i] = emptyExhibit(draft.exhibits[i].color);
+      form.elements['exTitle' + i].value = '';
+      form.elements['exUrl' + i].value = '';
+      form.elements['exImage' + i].value = '';
+      toast('展示' + (i + 1) + 'を削除します (保存で確定)');
+    });
+  });
+  const cl = $('editCopyLink');
+  if (cl) cl.addEventListener('click', () => copyText(roomDirectLink(id), '部屋直リンクをコピーしました'));
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    draft.name = String(fd.get('name') || '').trim() || data.name;
+    draft.owner = String(fd.get('owner') || '').trim();
+    draft.occupied = fd.get('occupied') === 'on';
+    draft.sign = String(fd.get('sign') || '').trim();
+    draft.wallColor = String(fd.get('wallColor') || '#efe6d8');
+    draft.bgm.title = String(fd.get('bgmTitle') || '').trim();
+    draft.bgm.url = String(fd.get('bgmUrl') || '').trim() ||
+      (/^\/api\//.test(data.bgm.url || '') && draft.bgm.title ? data.bgm.url : '');
+    draft.exhibits.forEach((ex, i) => {
+      ex.title = String(fd.get('exTitle' + i) || '').trim();
+      ex.url = String(fd.get('exUrl' + i) || '').trim();
+      ex.imageUrl = String(fd.get('exImage' + i) || '').trim() ||
+        (/^\/api\//.test(data.exhibits[i].imageUrl || '') && ex.title ? data.exhibits[i].imageUrl : '');
+      ex.color = String(fd.get('exColor' + i) || '#c9d6e8');
+    });
+    if (kind === 'room') state.rooms[id] = draft; else state.booths[id] = draft;
+    saveState(true, true);
+    showFloor(currentFloor);
+    locationInfo = detectLocation();
+    renderRoomPanel();
+    bgmMode = 'none'; bgmKey = '';
+    updateBgmForLocation();
+    closeModal();
+    toast('保存しました');
+  });
+}
+
+/* ---------------- アバター設定 + プレビュー ---------------- */
+let preview = null; // {renderer, scene, camera, avatar, raf}
+function stopAvatarPreview() {
+  if (!preview) return;
+  cancelAnimationFrame(preview.raf);
+  disposeGroup(preview.avatar);
+  preview.renderer.dispose();
+  preview = null;
+}
+function startAvatarPreview(canvas, cfg) {
+  stopAvatarPreview();
+  const r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  r.setPixelRatio(Math.min(devicePixelRatio, 2));
+  r.setSize(220, 260, false);
+  const s = new THREE.Scene();
+  s.add(new THREE.HemisphereLight(0xffffff, 0x8a7a9e, 1.3));
+  const d = new THREE.DirectionalLight(0xffffff, 1.8); d.position.set(2, 4, 3); s.add(d);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(0.85, 28), mat('#e8d5b5'));
+  ground.rotation.x = -Math.PI / 2; s.add(ground);
+  const cam = new THREE.PerspectiveCamera(38, 220 / 260, 0.1, 50);
+  cam.position.set(0, 1.25, 4.4); cam.lookAt(0, 0.95, 0);
+  preview = { renderer: r, scene: s, camera: cam, avatar: null, raf: 0 };
+  setPreviewAvatar(cfg);
+  const tick = (t) => {
+    if (!preview) return;
+    preview.avatar.rotation.y = Math.sin(t / 1600) * 0.55;
+    animateAvatar(preview.avatar, t / 130, true, 0.016, t / 1000);
+    preview.renderer.render(preview.scene, preview.camera);
+    preview.raf = requestAnimationFrame(tick);
+  };
+  preview.raf = requestAnimationFrame(tick);
+}
+function setPreviewAvatar(cfg) {
+  if (!preview) return;
+  if (preview.avatar) { preview.scene.remove(preview.avatar); disposeGroup(preview.avatar); }
+  preview.avatar = buildAvatar(cfg);
+  preview.scene.add(preview.avatar);
+}
+
+const AVATAR_OPTIONS = {
+  gender: [['female', '女性 (大きな目・まつ毛・ほっぺ)'], ['male', '男性 (眉・小さめの目)']],
+  hairStyle: [['short', 'ショート'], ['bob', 'ボブ'], ['long', 'ロング'], ['twin', 'ツインテール'],
+    ['ponytail', 'ポニーテール'], ['mohawk', 'モヒカン']],
+  topStyle: [['tshirt', 'Tシャツ'], ['hoodie', 'パーカー'], ['sailor', 'セーラー'], ['dress', 'ワンピース上身'],
+    ['suit', 'スーツ'], ['leather', '革ジャン'], ['kimono', '着物']],
+  bottomType: [['longPants', '長ズボン'], ['shorts', '半ズボン'], ['miniSkirt', 'ミニスカート'], ['longSkirt', 'ロングスカート']],
+  accessory: [['none', 'なし'], ['bunnyWhite', 'うさみみカチューシャ (白)'], ['bunnyPink', 'うさみみカチューシャ (ピンク)'],
+    ['catEars', '猫耳'], ['crown', '王冠']]
+};
+function facePatternOptions(cfg) {
+  const list = FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female'];
+  const current = Math.trunc(Number(cfg.facePattern)) || 1;
+  return list.map((f, i) =>
+    '<option value="' + (i + 1) + '"' + (current === i + 1 ? ' selected' : '') + '>' +
+    (i + 1) + '. ' + f.label + '</option>').join('');
+}
+function openAvatarSettings() {
+  const cfg = Object.assign({}, state.avatar);
+  const sel = (name, label) =>
+    '<label>' + label + '<select name="' + name + '">' +
+    AVATAR_OPTIONS[name].map(([v, t]) =>
+      '<option value="' + v + '"' + (cfg[name] === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+    '</select></label>';
+  const col = (name, label) =>
+    '<label>' + label + '<input type="color" name="' + name + '" value="' + escapeHtml(cfg[name]) + '"></label>';
+  openModal('アバター設定',
+    '<div class="avatar-layout"><canvas id="avatarPreview" width="220" height="260"></canvas>' +
+    '<form class="avatar-controls" id="avatarForm">' +
+    '<label>名前 (頭上に表示・初期はゲスト名、空欄でゲスト名に戻ります)' +
+    '<input type="text" name="name" maxlength="16" placeholder="' + escapeHtml(guestName()) +
+    '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
+    sel('gender', '性別 (顔部品が変わります)') +
+    '<label>顔パターン (男女10種ずつ)<select name="facePattern" id="facePatternSel">' +
+    facePatternOptions(cfg) + '</select></label>' +
+    sel('hairStyle', '髪型') +
+    '<div class="grid2">' + col('hairColor', '髪色') + col('skin', '肌色') + '</div>' +
+    sel('topStyle', '上半身') + col('topColor', '上半身の色') +
+    sel('bottomType', '下半身') + col('bottomColor', '下半身の色') +
+    sel('accessory', '頭アクセサリ') +
+    '<div class="btn-row"><button type="submit" class="btn primary">保存する</button></div>' +
+    '</form></div>');
+  startAvatarPreview($('avatarPreview'), cfg);
+  const form = $('avatarForm');
+  form.addEventListener('input', (e) => {
+    // 名前欄を触った場合だけ「各自が設定した名前」として保持する
+    if (e.target && e.target.name === 'name') cfg.nameCustom = true;
+    const fd = new FormData(form);
+    for (const k of Object.keys(cfg)) {
+      const v = fd.get(k);
+      cfg[k] = v === null ? cfg[k] : String(v);
+    }
+    cfg.facePattern = Math.trunc(Number(cfg.facePattern)) || 1;
+    if (e.target && e.target.name === 'gender') {
+      $('facePatternSel').innerHTML = facePatternOptions(cfg);
+    }
+    setPreviewAvatar(cfg);
+    state.avatar = Object.assign({}, cfg);
+    refreshPlayerAvatar();
+  });
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    cfg.name = String(cfg.name || '').trim().slice(0, 16);
+    if (!cfg.name) { cfg.name = guestName(); cfg.nameCustom = false; }
+    state.avatar = Object.assign({}, cfg);
+    refreshPlayerAvatar();
+    saveState(true);
+    closeModal();
+    toast('アバターを保存しました');
+  });
+}
+$('btnAvatar').addEventListener('click', openAvatarSettings);
+
+// 名前が未設定 (ゲスト名のまま) の訪問者には、開いたときに入力画面を
+// 出して設定を促す。ゲスト名のまま使うこともできるが、その場合は
+// 次に開いたときにもまた促す (設定済みにはしない)。
+function openNamePrompt() {
+  openModal('名前を設定してください',
+    '<p class="muted">頭上とチャットに表示される名前です。' +
+    '設定していない間は「' + escapeHtml(guestName()) + '」と表示されます。</p>' +
+    '<form class="edit" id="namePromptForm">' +
+    '<label>名前<input type="text" name="name" maxlength="16" autocomplete="nickname" ' +
+    'placeholder="' + escapeHtml(guestName()) + '"></label>' +
+    '<div class="btn-row">' +
+    '<button type="submit" class="btn primary">この名前で始める</button>' +
+    '<button type="button" class="btn" id="namePromptGuest">ゲスト名のまま使う</button>' +
+    '</div></form>');
+  const form = $('namePromptForm');
+  const input = form.querySelector('input[name="name"]');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = String(input.value || '').trim().slice(0, 16);
+    if (!name) { toast('名前を入力してください'); input.focus(); return; }
+    state.avatar.name = name;
+    state.avatar.nameCustom = true;
+    refreshPlayerAvatar();
+    saveState(true);
+    closeModal();
+    toast('名前を設定しました');
+  });
+  $('namePromptGuest').addEventListener('click', closeModal);
+  setTimeout(() => input.focus(), 60);
+}
+
+/* ---------------- マルチユーザー (Neon + ポーリング) ----------------
+   約1.5秒間隔で自分の位置・アバターを /api/multi へ送り、同じフロアの
+   他ユーザーと半径8m以内のチャットを受け取る。外部サービスは使わない。 */
+const multiSessionId = (() => {
+  try {
+    let id = sessionStorage.getItem('gallery-session-id');
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID()
+        : 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+      sessionStorage.setItem('gallery-session-id', id);
+    }
+    return id;
+  } catch (e) {
+    return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+})();
+const remoteUsers = new Map(); // sessionId -> {avatar,pos,targetPos,yaw,targetYaw,...}
+let multiLastChatId = -1;
+let multiInFlight = false;
+let multiTimer = null;
+let multiFailures = 0;
+let multiOnline = 0;
+const multiChatQueue = [];
+
+function multiPayload(extra) {
+  const name = String(state.avatar.name || '').trim() || guestName();
+  return Object.assign({
+    sessionId: multiSessionId,
+    name,
+    avatar: Object.assign({}, state.avatar, { name }),
+    floor: currentFloor,
+    x: player.pos.x, z: player.pos.z, yaw: player.yaw,
+    moving: player.moving,
+    lastChatId: multiLastChatId,
+  }, extra || {});
+}
+function upsertRemoteUser(peer) {
+  const cfgJson = JSON.stringify(peer.avatar || {});
+  let u = remoteUsers.get(peer.sessionId);
+  if (!u) {
+    u = {
+      sessionId: peer.sessionId, name: peer.name || 'ゲスト',
+      avatar: null, cfgJson: '',
+      pos: new THREE.Vector3(peer.x, 0, peer.z),
+      targetPos: new THREE.Vector3(peer.x, 0, peer.z),
+      yaw: peer.yaw || 0, targetYaw: peer.yaw || 0,
+      phase: Math.random() * 6, moving: false, floor: peer.floor,
+      bubbleUntil: 0, lastSeenAt: performance.now(),
+    };
+    remoteUsers.set(peer.sessionId, u);
+  }
+  u.name = peer.name || u.name;
+  u.floor = peer.floor;
+  u.targetPos.set(peer.x, 0, peer.z);
+  u.targetYaw = peer.yaw || 0;
+  u.moving = peer.moving === true;
+  u.lastSeenAt = performance.now();
+  if (u.cfgJson !== cfgJson) {
+    u.cfgJson = cfgJson;
+    if (u.avatar) { scene.remove(u.avatar); disposeGroup(u.avatar); }
+    u.avatar = buildAvatar(Object.assign({}, peer.avatar, { name: u.name }));
+    u.avatar.position.copy(u.pos);
+    u.avatar.rotation.y = u.yaw;
+    scene.add(u.avatar);
+  }
+  return u;
+}
+function removeRemoteUser(u) {
+  if (u.avatar) { scene.remove(u.avatar); disposeGroup(u.avatar); }
+  const el = bubbleEls.get(u);
+  if (el) { el.remove(); bubbleEls.delete(u); }
+  remoteUsers.delete(u.sessionId);
+}
+function updateRemoteUsers(dt, t) {
+  const now = performance.now();
+  for (const u of [...remoteUsers.values()]) {
+    // ポーリングの一時的な欠落で消さないよう、7秒見えなくなったら消す
+    if (now - u.lastSeenAt > 7000) { removeRemoteUser(u); continue; }
+    if (!u.avatar) continue;
+    u.avatar.visible = u.floor === currentFloor;
+    const dist = u.pos.distanceTo(u.targetPos);
+    if (dist > 6) u.pos.copy(u.targetPos); // 階移動・ジャンプは補間しない
+    else u.pos.lerp(u.targetPos, Math.min(1, dt * 7));
+    let dy = u.targetYaw - u.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    u.yaw += dy * Math.min(1, dt * 10);
+    const moving = u.moving || dist > 0.06;
+    if (moving) u.phase += dt * 7.5;
+    u.avatar.position.copy(u.pos);
+    u.avatar.rotation.y = u.yaw;
+    animateAvatar(u.avatar, u.phase, moving, dt, t);
+  }
+}
+async function pollMulti() {
+  if (multiInFlight) return;
+  multiInFlight = true;
+  const chatText = multiChatQueue.length ? multiChatQueue.shift() : '';
+  try {
+    const resp = await fetch('/api/multi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(multiPayload(chatText ? { chatText } : {})),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || !data.ok) throw new Error((data && data.reason) || ('http-' + resp.status));
+    multiFailures = 0;
+    multiOnline = data.online || 0;
+    const title = $('chatPanelTitle');
+    if (title) title.textContent = '近距離チャット（8m）・オンライン ' + multiOnline + '人';
+    const seen = new Set();
+    for (const peer of data.peers || []) {
+      seen.add(peer.sessionId);
+      upsertRemoteUser(peer);
+    }
+    // 同じフロアの相手一覧に居ない人は、階移動したか切断した人。
+    // すぐ消すとポーリングの揺れで点滅するので、猶予は updateRemoteUsers 側。
+    if (typeof data.latestChatId === 'number') {
+      multiLastChatId = Math.max(multiLastChatId, data.latestChatId);
+    }
+    for (const chat of data.chats || []) {
+      chatLog(chat.name || 'ゲスト', chat.text, 'peer');
+      const sender = remoteUsers.get(chat.sessionId);
+      if (sender && sender.floor === currentFloor) showBubble(sender, chat.text, 5200);
+    }
+    if (chatText && data.chatRejected === 'rate-limit') {
+      chatLog('', '連投制限のため送信できませんでした。少し待ってから送ってください。');
+    }
+  } catch (e) {
+    multiFailures++;
+    if (chatText) multiChatQueue.unshift(chatText); // 送信できなかった分は次回へ
+    if (multiFailures === 3) {
+      chatLog('', 'マルチユーザー接続が不安定です。再接続を試みています。');
+    }
+  } finally {
+    multiInFlight = false;
+    const base = document.hidden ? 5000 : 1000;
+    const delay = multiChatQueue.length ? 300
+      : Math.min(base * Math.pow(1.6, multiFailures), 10000);
+    clearTimeout(multiTimer);
+    multiTimer = setTimeout(pollMulti, delay);
+  }
+}
+function queueMultiChat(text) {
+  multiChatQueue.push(text);
+  clearTimeout(multiTimer);
+  pollMulti();
+}
+function startMulti() {
+  pollMulti();
+  addEventListener('pagehide', () => {
+    try {
+      const body = JSON.stringify(multiPayload({ leave: true }));
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/multi', new Blob([body], { type: 'application/json' }));
+      }
+    } catch (e) { /* presence は期限切れでも消える */ }
+  });
+}
+
+/* ---------------- 近距離チャット (半径8m) + 吹き出し ---------------- */
+function chatLog(name, text, cls) {
+  const log = $('chatLog');
+  const div = document.createElement('div');
+  div.className = 'chat-msg' + (cls ? ' ' + cls : '');
+  div.innerHTML = name ? '<b>' + escapeHtml(name) + '</b> ' + escapeHtml(text) : escapeHtml(text);
+  if (!name) div.classList.add('sys');
+  log.appendChild(div);
+  while (log.children.length > 60) log.firstChild.remove();
+  log.scrollTop = log.scrollHeight;
+}
+const bubbleEls = new Map();
+function showBubble(who, text, ms) {
+  let el = bubbleEls.get(who);
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'bubble';
+    $('bubbles').appendChild(el);
+    bubbleEls.set(who, el);
+  }
+  el.textContent = text;
+  el.classList.remove('hidden');
+  who.bubbleUntil = performance.now() + (ms || 4200);
+}
+const playerBubble = { pos: player.pos, bubbleUntil: 0, isPlayer: true };
+function updateBubbles() {
+  const now = performance.now();
+  const all = [playerBubble, ...npcs, ...remoteUsers.values()];
+  for (const who of all) {
+    const el = bubbleEls.get(who);
+    if (!el) continue;
+    if (now > who.bubbleUntil) { el.classList.add('hidden'); continue; }
+    const v = new THREE.Vector3(who.pos.x, 2.25, who.pos.z).project(camera);
+    if (v.z > 1) { el.classList.add('hidden'); continue; }
+    el.classList.remove('hidden');
+    el.style.left = ((v.x * 0.5 + 0.5) * innerWidth) + 'px';
+    el.style.top = ((-v.y * 0.5 + 0.5) * innerHeight) + 'px';
+  }
+}
+function npcReply(text) {
+  const t = text.toLowerCase();
+  if (/こんにちは|こんばんは|やあ|hello|hi/.test(t))
+    return 'こんにちは！案内役は会話ではなく、展示室の使い方を説明します。移動・巡回・チャット・保存などの言葉で説明しますね。';
+  if (/移動|歩|wasd|ジョイスティック|スティック|キー/.test(t))
+    return '移動はWASDキーか左のジョイスティックです。左の周りのW・A・S・Dが前・左・後・右です。視点はドラッグか右のジョイスティックです。';
+  if (/巡回|自動|眺め|一人称|視点|カメラ/.test(t))
+    return '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
+  if (/チャット|話|届|半径/.test(t))
+    return 'チャットは左下のボタンから送れます。同じフロアで半径8m以内にいるユーザーに届きます。案内役は説明専用です。';
+  if (/保存|ログイン|アカウント|名前|色|ランダム/.test(t))
+    return '名前・髪や服の色・表示情報は、未ログインならこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。保存が無ければ髪や服の色はランダムに決まります。';
+  if (/アバター|着せ替え|顔|うさみみ|猫耳|王冠|髪型/.test(t))
+    return '上部のアバターボタンで名前・性別・顔パターン（男女10種ずつ）・髪型・色・服・頭アクセサリを設定できます。';
+  if (/部屋|room|へろん|直リンク|リンク/.test(t))
+    return '01番が「へろんの部屋」です。エレベーターから直接行けます。入居部屋の直リンクを開くと、その部屋の中に直接入ります。';
+  if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
+    return '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。曲名バーの「この部屋へ」でその部屋へ飛べます。音量とミュートは上部で調整できます。';
+  if (/展示|作品|額縁|クリック/.test(t))
+    return '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。';
+  if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))
+    return '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホールです。階の移動は上部のエレベーターボタンから。ブースはイベントホール各階8基、1Fホールに4基あります。';
+  if (/ありがとう|thanks/.test(t))
+    return 'どういたしまして。近づくと案内役が使い方を順番に説明します。';
+  return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「部屋」のような言葉で説明します。';
+}
+let lastChatSentAt = 0;
+function sendChat() {
+  const input = $('chatInput');
+  const text = input.value.trim().slice(0, 120);
+  if (!text) return;
+  // 連投制限 (サーバー側でも同じ制限をかける)
+  if (performance.now() - lastChatSentAt < 1500) {
+    chatLog('', '連投制限中です。少し待ってから送ってください。');
+    return;
+  }
+  lastChatSentAt = performance.now();
+  input.value = '';
+  chatLog(String(state.avatar.name || '').trim() || guestName(), text, 'me');
+  playerBubble.pos = player.pos;
+  showBubble(playerBubble, text, 4200);
+  // 周りのユーザーへ配送する (同じフロア・半径8m以内だけに届く)
+  queueMultiChat(text);
+  const nearUsers = [...remoteUsers.values()].filter((u) =>
+    u.floor === currentFloor && u.pos.distanceTo(player.pos) <= CHAT_RADIUS);
+  const near = npcs.filter((n) => n.pos.distanceTo(player.pos) <= CHAT_RADIUS);
+  if (nearUsers.length === 0 && near.length === 0) {
+    chatLog('', '半径8m以内にユーザーも案内役もいないため、届きませんでした。近づいてから話しかけてください。');
+    return;
+  }
+  if (near.length === 0) return;
+  const npc = near.sort((a, b) => a.pos.distanceTo(player.pos) - b.pos.distanceTo(player.pos))[0];
+  setTimeout(() => {
+    const reply = npcReply(text);
+    showBubble(npc, reply, 5200);
+    chatLog(npc.def.name, reply, 'npc');
+    npc.yaw = Math.atan2(player.pos.x - npc.pos.x, player.pos.z - npc.pos.z);
+  }, 650);
+}
+$('chatSend').addEventListener('click', sendChat);
+$('chatInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
+$('btnChatFab').addEventListener('click', () => {
+  const p = $('chatPanel');
+  p.classList.toggle('hidden');
+  $('btnChatFab').classList.toggle('active', !p.classList.contains('hidden'));
+  if (!p.classList.contains('hidden')) {
+    $('roomPanel').classList.add('collapsed');
+    if (!$('chatLog').children.length) chatLog('', '同じフロアで半径8m以内にいるユーザーと案内役に届きます。');
+  }
+});
+$('chatPanelHead').addEventListener('click', () => $('chatPanel').classList.toggle('collapsed'));
+
+/* ---------------- ポインタ操作 (視点ドラッグ/クリック/ジョイスティック) ---------------- */
+const raycaster = new THREE.Raycaster();
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY, moved: 0, id: e.pointerId };
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.moved += Math.abs(dx) + Math.abs(dy);
+  camYaw -= dx * 0.0052;
+  camPitch = clamp(camPitch + dy * 0.004, -0.15, 1.15);
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!drag) return;
+  const wasClick = drag.moved < 7;
+  drag = null;
+  if (!wasClick) return;
+  const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(clickables, false);
+  if (hits.length && hits[0].distance < 14) openExhibit(hits[0].object.userData.exhibitRef);
+});
+renderer.domElement.addEventListener('wheel', (e) => {
+  camDist = clamp(camDist + Math.sign(e.deltaY) * 0.7, 2.6, 11);
+}, { passive: true });
+
+const joy = { active: false, x: 0, y: 0, id: null };       // 左: 移動
+const viewJoy = { active: false, x: 0, y: 0, id: null };   // 右: 視点
+function bindJoystick(elId, stickId, state, onStart) {
+  const el = $(elId), stick = $(stickId);
+  const update = (e) => {
+    const rect = el.getBoundingClientRect();
+    let dx = e.clientX - (rect.left + rect.width / 2);
+    let dy = e.clientY - (rect.top + rect.height / 2);
+    const len = Math.hypot(dx, dy), max = rect.width / 2 - 8;
+    if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+    state.x = dx / max; state.y = dy / max;
+    stick.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+  };
+  el.addEventListener('pointerdown', (e) => {
+    state.active = true; state.id = e.pointerId;
+    el.setPointerCapture(e.pointerId); update(e);
+    if (onStart) onStart();
+  });
+  el.addEventListener('pointermove', (e) => { if (state.active && e.pointerId === state.id) update(e); });
+  const end = () => {
+    state.active = false; state.x = 0; state.y = 0;
+    stick.style.transform = 'translate(-50%,-50%)';
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}
+bindJoystick('joystick', 'stick', joy, () => {
+  if (tour.active) stopTour('手動操作のため自動巡回を止めました');
+});
+bindJoystick('viewJoystick', 'viewStick', viewJoy, null);
+
+/* ---------------- ミニマップ ---------------- */
+const mm = $('minimap').getContext('2d');
+let mmAt = 0;
+function drawMinimap(t) {
+  if (t - mmAt < 180) return;
+  mmAt = t;
+  const S = 132, c = S / 2, scale = (S / 2 - 6) / 25;
+  mm.clearRect(0, 0, S, S);
+  mm.fillStyle = 'rgba(255,251,243,.92)';
+  mm.beginPath(); mm.arc(c, c, S / 2 - 2, 0, 7); mm.fill();
+  if (currentFloor <= 5) {
+    mm.fillStyle = '#cbb8e8';
+    mm.beginPath(); mm.arc(c, c, 8 * scale, 0, 7); mm.fill(); // 吹き抜け
+    for (let i = 0; i < ROOMS_PER_FLOOR; i++) {
+      const num = (currentFloor - 1) * ROOMS_PER_FLOOR + i + 1;
+      const a = roomAngle(num);
+      mm.fillStyle = state.rooms[pad2(num)].occupied ? '#e07856' : '#b9c2d4';
+      mm.beginPath();
+      mm.arc(c + Math.sin(a) * 20 * scale, c + Math.cos(a) * 20 * scale, 4.4, 0, 7);
+      mm.fill();
+    }
+  } else {
+    mm.fillStyle = '#7a5a8a';
+    mm.fillRect(c - 7.5 * scale, c - 22.5 * scale, 15 * scale, 7 * scale); // ステージ
+  }
+  mm.fillStyle = '#4a7a9e';
+  for (const def of BOOTH_DEFS) {
+    if (def.floor !== currentFloor) continue;
+    mm.fillRect(c + Math.sin(def.angle) * def.radius * scale - 3,
+      c + Math.cos(def.angle) * def.radius * scale - 3, 6, 6);
+  }
+  mm.fillStyle = '#7a5ac8';
+  for (const u of remoteUsers.values()) {
+    if (u.floor !== currentFloor) continue;
+    mm.beginPath(); mm.arc(c + u.pos.x * scale, c + u.pos.z * scale, 3.4, 0, 7); mm.fill();
+  }
+  mm.fillStyle = '#5a9e7a';
+  for (const npc of npcs) {
+    mm.beginPath(); mm.arc(c + npc.pos.x * scale, c + npc.pos.z * scale, 3, 0, 7); mm.fill();
+  }
+  // プレイヤー (向き付き)
+  const px = c + player.pos.x * scale, py = c + player.pos.z * scale;
+  mm.save(); mm.translate(px, py); mm.rotate(Math.atan2(Math.sin(player.yaw), Math.cos(player.yaw)) + Math.PI);
+  mm.fillStyle = '#c0392b';
+  mm.beginPath(); mm.moveTo(0, -7); mm.lineTo(4.5, 5); mm.lineTo(-4.5, 5); mm.closePath(); mm.fill();
+  mm.restore();
+  mm.fillStyle = '#2b2438'; mm.font = 'bold 11px sans-serif'; mm.textAlign = 'center';
+  mm.fillText(currentFloor + 'F', c, 15);
+}
+
+/* ---------------- メインループ ---------------- */
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (viewJoy.active) {
+    camYaw -= viewJoy.x * dt * 2.4;
+    camPitch = clamp(camPitch + viewJoy.y * dt * 1.6, -0.15, 1.15);
+  }
+  const t = clock.elapsedTime;
+
+  // 入力ベクトル (カメラ基準)
+  let ix = 0, iz = 0;
+  if (keys.w || keys.arrowup) iz += 1;
+  if (keys.s || keys.arrowdown) iz -= 1;
+  if (keys.a || keys.arrowleft) ix -= 1;
+  if (keys.d || keys.arrowright) ix += 1;
+  if (joy.active) { ix += joy.x; iz += -joy.y; }
+  const fwd = new THREE.Vector3(Math.sin(camYaw), 0, Math.cos(camYaw));
+  const right = new THREE.Vector3(fwd.z, 0, -fwd.x).multiplyScalar(-1);
+  let moveDir = null;
+  if (ix !== 0 || iz !== 0) {
+    moveDir = fwd.clone().multiplyScalar(iz).addScaledVector(right, ix);
+    if (moveDir.lengthSq() > 0) moveDir.normalize(); else moveDir = null;
+  } else if (tour.active) {
+    moveDir = updateTour(dt);
+  }
+  player.moving = false;
+  if (moveDir) {
+    const speed = (keys.shift ? 8 : 4.6) * (tour.active && ix === 0 && iz === 0 ? tour.speedFactor : 1);
+    const before = player.pos.clone();
+    tryMove(moveDir.clone().multiplyScalar(speed * dt));
+    if (player.pos.distanceTo(before) > 0.0001) {
+      player.moving = true;
+      player.phase += dt * speed * 2.1;
+      const targetYaw = Math.atan2(moveDir.x, moveDir.z);
+      let dy = targetYaw - player.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      player.yaw += dy * Math.min(1, dt * 12);
+    }
+  }
+  if (player.avatar) {
+    player.avatar.position.copy(player.pos);
+    player.avatar.rotation.y = player.yaw;
+    animateAvatar(player.avatar, player.phase, player.moving, dt, t);
+  }
+  updateNpcs(dt, t);
+  updateRemoteUsers(dt, t);
+
+  // 現在地の変化を検知
+  const loc = detectLocation();
+  if (loc.kind !== locationInfo.kind || loc.id !== locationInfo.id || loc.label !== locationInfo.label) {
+    locationInfo = loc;
+    renderRoomPanel();
+    updateBgmForLocation();
+  }
+
+  // カメラ
+  const headPos = player.pos.clone().add(new THREE.Vector3(0, 1.55, 0));
+  if (player.firstPerson) {
+    camera.position.copy(headPos);
+    camera.lookAt(headPos.clone().add(new THREE.Vector3(
+      Math.sin(camYaw) * Math.cos(camPitch), -Math.sin(camPitch) + 0.12, Math.cos(camYaw) * Math.cos(camPitch))));
+    player.yaw = camYaw;
+  } else {
+    const back = new THREE.Vector3(
+      Math.sin(camYaw) * Math.cos(camPitch), Math.sin(camPitch), Math.cos(camYaw) * Math.cos(camPitch));
+    camera.position.copy(headPos).addScaledVector(back, -camDist);
+    if (camera.position.y < 0.45) camera.position.y = 0.45;
+    camera.lookAt(headPos.clone().add(new THREE.Vector3(0, 0.15, 0)));
+  }
+  updateBubbles();
+  drawMinimap(performance.now());
+  renderer.render(scene, camera);
+}
+
+
+/* ---------------- ログイン (任意。未ログインでも閲覧可) ----------------
+   未ログイン: 名前・色・表示情報はローカル保存。
+   ログイン中: DB (/api/profile) の個人設定が優先される。 */
+let authUser = readJsonKey(AUTH_KEY);
+if (authUser && authUser.email) { delete authUser.email; writeJsonKey(AUTH_KEY, authUser); }
+let authSessionExpired = false;
+let pendingAppleCredential = '';
+function setAuthUser(u) {
+  authUser = u;
+  writeJsonKey(AUTH_KEY, u);
+  $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
+  $('btnLogin').title = u ? ('ログイン中: ' + (u.name || '') + (u.superuser ? '（スーパーユーザー）' : '')) : 'ログイン（任意）';
+}
+function decodeJwtPayload(token) {
+  try {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(decodeURIComponent(escape(atob(part))));
+  } catch (e) { return null; }
+}
+// ログイン完了: IDトークンをサーバーで検証してセッションを受け取り、
+// DB の個人設定があればそれを優先、無ければ今の姿を DB へ移す。
+async function completeLogin(provider, credential) {
+  const claims = decodeJwtPayload(credential);
+  if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
+  let data = {};
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', provider, credential }),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (e) { data = {}; }
+  if (data.ok && data.sessionToken) {
+    setAuthUser(Object.assign({}, data.user, { sessionToken: data.sessionToken }));
+    authSessionExpired = false;
+    if (data.profile) {
+      const fromDb = normalizePersonal(data.profile);
+      applyPersonal(fromDb.profile);
+      saveAccountCache(authUser, fromDb.profile);
+      if (fromDb.filled) await putDbProfile(fromDb.profile);
+    } else {
+      const current = personalFromState();
+      saveAccountCache(authUser, current);
+      await putDbProfile(current);
+    }
+  } else {
+    // DB が使えない環境ではログイン表示だけ行い、個人設定はローカル保存のまま
+    setAuthUser({
+      provider,
+      name: claims.name || (provider + 'ユーザー'),
+      sub: claims.sub,
+    });
+    authSessionExpired = true;
+  }
+  applyVolume();
+  refreshPlayerAvatar();
+  return true;
+}
+// Googleログアウト: セッション破棄に加え、Googleの自動選択を無効化して
+// 次回ログイン時にアカウント選択が出るようにする (勝手に再ログインしない)。
+function disableGoogleAutoSelect() {
+  const disable = () => {
+    try { window.google.accounts.id.disableAutoSelect(); } catch (e) { /* 未初期化時は無視 */ }
+  };
+  if (window.google && window.google.accounts) { disable(); return; }
+  const sc = document.createElement('script');
+  sc.src = 'https://accounts.google.com/gsi/client';
+  sc.async = true; sc.onload = disable;
+  document.head.appendChild(sc);
+}
+async function logout() {
+  const provider = authUser && authUser.provider;
+  const token = authUser && authUser.sessionToken;
+  if (token) {
+    try {
+      await fetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ action: 'logout' }),
+      });
+    } catch (e) { /* 届かなくても端末側はログアウトする */ }
+  }
+  setAuthUser(null);
+  if (provider === 'Google') disableGoogleAutoSelect();
+  authSessionExpired = false;
+  // ログアウト後は未ログイン用のローカル個人設定に戻す
+  const localPersonal = readLocalPersonal(readJsonKey(LS_KEY));
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  applyPersonal(guest.profile);
+  applyVolume();
+  refreshPlayerAvatar();
+}
+async function openLogin() {
+  if (authUser) {
+    openModal('ログイン中',
+      '<p>' + escapeHtml(authUser.name || '') +
+      (authUser.superuser ? '（スーパーユーザー）' : '') + '</p>' +
+      '<p class="muted">' + escapeHtml(authUser.provider || '') + 'でログイン中' +
+      (authUser.superuser ? '。全ての部屋・ブースを編集できます。' : '') + '</p>' +
+      (authSessionExpired
+        ? '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>' +
+          '<div class="btn-row"><button class="btn primary" id="btnRelogin">再ログイン</button>' +
+          '<button class="btn" id="btnLogout">' + escapeHtml(authUser.provider || '') +
+          'からログアウト</button></div>'
+        : '<p class="muted">名前やアバターはアカウントに保存されます。</p>' +
+          '<div class="btn-row"><button class="btn" id="btnLogout">' +
+          escapeHtml(authUser.provider || '') + 'からログアウト</button></div>'));
+    $('btnLogout').addEventListener('click', async () => {
+      await logout(); closeModal(); toast('ログアウトしました');
+    });
+    const relogin = $('btnRelogin');
+    if (relogin) relogin.addEventListener('click', async () => {
+      await logout(); openLogin();
+    });
+    return;
+  }
+  let cfg = {};
+  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
+  openModal('ログイン（任意）',
+    '<p class="muted">ログインしなくても展示室は閲覧できます。' +
+    'ログインすると名前やアバターがアカウントに保存されます。</p>' +
+    (cfg.googleClientId ? '<div id="googleBtn" style="margin:10px 0"></div>' : '') +
+    (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
+  if (cfg.googleClientId) {
+    const load = () => {
+      window.google.accounts.id.initialize({
+        client_id: cfg.googleClientId,
+        callback: async (resp) => {
+          if (await completeLogin('Google', resp.credential)) {
+            closeModal(); toast('Googleでログインしました');
+            if (!state.avatar.nameCustom) openNamePrompt();
+          }
+        }
+      });
+      window.google.accounts.id.renderButton($('googleBtn'), { theme: 'outline', size: 'large', text: 'signin_with' });
+    };
+    if (window.google && window.google.accounts) load();
+    else {
+      const sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = load;
+      document.head.appendChild(sc);
+    }
+  }
+  if (cfg.appleClientId) $('appleBtn').addEventListener('click', () => {
+    const redirect = cfg.appleRedirectUri || (location.origin + location.pathname);
+    const url = 'https://appleid.apple.com/auth/authorize?response_type=code%20id_token' +
+      '&response_mode=fragment&scope=name%20email&client_id=' + encodeURIComponent(cfg.appleClientId) +
+      '&redirect_uri=' + encodeURIComponent(redirect);
+    location.href = url;
+  });
+}
+$('btnLogin').addEventListener('click', openLogin);
+// Appleログイン戻り (fragment の id_token)。初期化後にサーバー検証する。
+(function handleAppleReturn() {
+  if (!location.hash.includes('id_token=')) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  pendingAppleCredential = params.get('id_token') || '';
+  history.replaceState(null, '', location.pathname + location.search);
+})();
+setAuthUser(authUser);
+
+/* ---------------- 初期化 ---------------- */
+(async function init() {
+  await loadState();
+  if (pendingAppleCredential) {
+    const credential = pendingAppleCredential;
+    pendingAppleCredential = '';
+    if (await completeLogin('Apple', credential)) {
+      setTimeout(() => toast('Appleでログインしました'), 800);
+    }
+  }
+  applyVolume();
+  refreshPlayerAvatar();
+  const params = new URLSearchParams(location.search);
+  const roomParam = params.get('room');
+  const floorParam = Number(params.get('floor'));
+  if (roomParam && /^\d{1,2}$/.test(roomParam)) {
+    const num = clamp(parseInt(roomParam, 10), 1, 75);
+    showFloor(roomFloor(num));
+    teleportToRoom(num);
+    if (!state.rooms[pad2(num)].occupied) toast('部屋' + pad2(num) + ' は空室です (直リンクは入居部屋のみ発行)');
+  } else {
+    spawnHall(floorParam >= 1 && floorParam <= 10 ? floorParam : 1);
+  }
+  renderRoomPanel();
+  updateBgmForLocation();
+  animate();
+  startMulti();
+  if (!state.avatar.nameCustom) {
+    // 名前未設定なら、開いたときに入力画面を出して設定を促す
+    openNamePrompt();
+  } else if (authSessionExpired) {
+    setTimeout(() => toast('名前やアバターを保存するため、もう一度ログインしてください', 4600), 600);
+  } else {
+    setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
+  }
+})();

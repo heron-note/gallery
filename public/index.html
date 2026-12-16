@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>展示室 | YuruWorks@Tokyo</title>
+<meta name="description" content="歩き回れる3D展示室。1〜5Fは円形ホールと75部屋、6〜10Fはイベントホール。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23e07856'/%3E%3Crect x='24' y='24' width='52' height='52' rx='8' fill='none' stroke='white' stroke-width='8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css?v=20261216-2122">
+<script type="importmap">
+{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+</head>
+<body>
+<div id="scene" aria-label="3D展示室"></div>
+<div id="bubbles"></div>
+
+<header id="topbar">
+  <div class="brand"><span class="brand-text">展示室</span></div>
+  <span id="floorBadge" class="badge">1F</span>
+  <div class="spacer"></div>
+  <button class="icon-btn" id="btnElevator" title="エレベーター（階移動・部屋ジャンプ）" aria-label="エレベーター"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20V6"/><path d="m4 10 4-4 4 4"/><path d="M16 4v14"/><path d="m12 14 4 4 4-4"/></svg></button>
+  <button class="icon-btn" id="btnAvatar" title="アバター設定" aria-label="アバター設定"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" fill="currentColor" stroke="none"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5" fill="currentColor" stroke="none"/></svg></button>
+  <button class="icon-btn" id="btnCamera" title="視点切替（三人称／一人称）" aria-label="視点切替"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+  <button class="icon-btn" id="btnTour" title="自動巡回" aria-label="自動巡回"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l13-7.5Z" fill="currentColor" stroke="none"/></svg></button>
+  <button class="icon-btn" id="btnMute" title="BGMミュート" aria-label="ミュート"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v11"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></svg></button>
+  <input id="volume" type="range" min="0" max="100" step="1" value="60" title="BGM音量" aria-label="BGM音量">
+  <button class="icon-btn" id="btnLogin" title="ログイン（任意）" aria-label="ログイン"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg></button>
+  <button class="icon-btn" id="btnHelp" title="操作説明" aria-label="操作説明"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.3A2.6 2.6 0 1 1 12 12.6V14"/><path d="M12 17.2h.01" stroke-width="3"/></svg></button>
+</header>
+
+<canvas id="minimap" width="132" height="132" title="ミニマップ"></canvas>
+
+<div id="nowPlaying" class="hidden">
+  <button id="npPlay" class="np-btn" title="再生／一時停止"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l13-7.5Z" fill="currentColor" stroke="none"/></svg></button>
+  <div class="np-text"><span id="npTitle">—</span><span id="npOwner"></span></div>
+  <button id="npJump" class="np-btn np-jump hidden">この部屋へ</button>
+</div>
+
+<section id="roomPanel" class="panel collapsed">
+  <button id="roomPanelHead" class="panel-head" aria-expanded="false">
+    <span id="roomPanelTitle">セントラルホール</span><span class="chev">▾</span>
+  </button>
+  <div id="roomPanelBody" class="panel-body"></div>
+</section>
+
+<button id="btnChatFab" title="近距離チャット（半径8m）" aria-label="チャット"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01" stroke-width="3"/></svg><span>チャット</span></button>
+<section id="chatPanel" class="panel hidden">
+  <button id="chatPanelHead" class="panel-head" aria-expanded="true">
+    <span id="chatPanelTitle">近距離チャット（8m）</span><span class="chev">▾</span>
+  </button>
+  <div class="panel-body">
+    <div id="chatLog"></div>
+    <div class="chat-row">
+      <input id="chatInput" type="text" maxlength="120" placeholder="近くにいるユーザーに話しかける…">
+      <button id="chatSend">送信</button>
+    </div>
+  </div>
+</section>
+
+<div id="joystick" class="joystick" aria-hidden="true"><span class="joy-key joy-key-w" data-key="w">W</span><span class="joy-key joy-key-a" data-key="a">A</span><span class="joy-key joy-key-s" data-key="s">S</span><span class="joy-key joy-key-d" data-key="d">D</span><div id="stick" class="stick"></div><span class="joy-label">移動</span></div>
+<div id="viewJoystick" class="joystick" aria-hidden="true"><div id="viewStick" class="stick"></div><span class="joy-label">視点</span></div>
+<div id="toast" class="hidden"></div>
+
+<div id="modalOverlay" class="hidden">
+  <div id="modalCard" role="dialog" aria-modal="true">
+    <div id="modalHead"><span id="modalTitle"></span><button id="modalClose" aria-label="閉じる">×</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<audio id="bgmAudio" preload="auto"></audio>
+<script type="module" src="/app.js?v=20261216-2122"></script>
+</body>
+</html>
