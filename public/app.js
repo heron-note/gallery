@@ -1926,7 +1926,7 @@ async function pollMulti() {
     }
   } finally {
     multiInFlight = false;
-    const base = document.hidden ? 5000 : 1500;
+    const base = document.hidden ? 5000 : 1000;
     const delay = multiChatQueue.length ? 300
       : Math.min(base * Math.pow(1.6, multiFailures), 10000);
     clearTimeout(multiTimer);
