@@ -413,6 +413,8 @@ function buildAvatar(cfg) {
   // 腕
   const armL = new THREE.Group(), armR = new THREE.Group();
   armL.position.set(-0.27, 0.99, 0); armR.position.set(0.27, 0.99, 0);
+  // 手の標準位置は少し外側に広げる。まっすぐ下ろすとスカートの中に入る。
+  armL.rotation.z = -0.32; armR.rotation.z = 0.32;
   for (const arm of [armL, armR]) {
     // 肩の球は小さく潰して胴へ半分埋める。付け根の段差なく、膨らみも出さない
     const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 14), mat(cfg.topColor));
