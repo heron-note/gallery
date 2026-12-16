@@ -178,3 +178,22 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   #chatPanel{bottom:calc(156px + env(safe-area-inset-bottom))}
   #modalCard{max-height:calc(100dvh - 12px)}
 }
+
+/* 追従・録画モード */
+#followBar{position:fixed;right:10px;bottom:10px;z-index:60;display:flex;gap:6px;align-items:center;
+  background:rgba(20,24,36,.55);color:#fff;border-radius:999px;padding:5px 8px;font-size:12px}
+#followBar.hidden{display:none}
+#followBar button{border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;
+  border-radius:999px;padding:4px 9px;cursor:pointer;font:inherit;font-size:12px}
+body.recording-hide #topbar,body.recording-hide #minimap,body.recording-hide #roomPanel,
+body.recording-hide #btnChatFab,body.recording-hide #chatPanel,body.recording-hide .joystick,
+body.recording-hide #nowPlaying,body.recording-hide #toast{display:none !important}
+body.recording-hide #followBar{opacity:.35}
+body.recording-hide #followBar:hover{opacity:1}
+.account-list{display:grid;gap:8px;margin-top:10px}
+.account-card{border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
+.account-card .btn-row{margin-top:6px}
+.credential-box{border:2px solid var(--accent);border-radius:12px;padding:12px;background:#fff8f2;
+  font-family:ui-monospace,monospace;word-break:break-all}
+form.edit input[type=password],form.edit textarea{padding:8px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;font-weight:400;background:#fff}

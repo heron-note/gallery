@@ -20,6 +20,13 @@ const GUEST_NAME_KEY = 'gallery-guest-name-v1';
 const PERSONAL_KEY = 'gallery-personal-v1';
 const ACCOUNT_CACHE_KEY = 'gallery-account-profile-v1';
 const AUTH_KEY = 'gallery-user';
+// 追従・録画モード (後勝ちで置き換えられた旧端末が操作側を追う)
+const followMode = {
+  active: false, token: '', hideUi: false,
+  target: null, targetPos: null, targetYaw: 0, targetCamYaw: 0, targetPitch: 0.32,
+  targetCamDist: 6.2, touring: false, waiting: false,
+};
+let pendingFollowToken = '';
 // 未ログイン・名前未設定の訪問者は全員同じ名前にせず、端末ごとに
 // 固有のゲスト名 (ゲスト1234) を割り当てる。名前はアバター設定で
 // 各自が変更でき、変更した名前は nameCustom=true として区別する。
@@ -128,6 +135,7 @@ function readLocalPersonal(legacyState) {
 }
 function saveLocalPersonal(profile) { writeJsonKey(PERSONAL_KEY, profile); }
 function accountCacheKeyOf(user) {
+  if (user && user.accountId) return 'account:' + user.accountId;
   return user && user.provider && user.sub ? user.provider + ':' + user.sub : '';
 }
 function readAccountCache(user) {
@@ -264,12 +272,17 @@ async function fetchDbProfile() {
   try {
     const res = await fetch('/api/profile', {
       cache: 'no-store',
-      headers: { Authorization: 'Bearer ' + authUser.sessionToken },
+      headers: {
+        Authorization: 'Bearer ' + authUser.sessionToken,
+        'x-gallery-presence-session': multiSessionId,
+      },
     });
-    if (res.status === 401) return { status: 'unauthorized', profile: null };
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      return { status: 'unauthorized', reason: data.reason || '', followToken: data.followToken || null, profile: null };
+    }
     if (!data.ok) return { status: 'unavailable', profile: null };
-    return { status: 'ok', profile: data.profile || null };
+    return { status: 'ok', profile: data.profile || null, user: data.user || null };
   } catch (e) {
     return { status: 'unavailable', profile: null };
   }
@@ -282,10 +295,15 @@ async function putDbProfile(profile) {
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + authUser.sessionToken,
+        'x-gallery-presence-session': multiSessionId,
       },
       body: JSON.stringify({ profile }),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+      return false;
+    }
     return !!data.ok;
   } catch (e) {
     return false;
@@ -343,10 +361,17 @@ async function loadState() {
       saveAccountCache(authUser, guest.profile);
       await putDbProfile(guest.profile);
     } else if (db.status === 'unauthorized') {
-      // セッション期限切れ。再ログインで DB 保存に戻れる。
-      authSessionExpired = true;
-      const cache = readAccountCache(authUser);
-      if (cache) applyPersonal(normalizePersonal(cache).profile);
+      if (db.reason === 'session-replaced' && db.followToken) {
+        // 後勝ちで置き換えられた: 初期化後に追従・録画モードへ入る
+        pendingFollowToken = db.followToken;
+        const cache = readAccountCache(authUser);
+        if (cache) applyPersonal(normalizePersonal(cache).profile);
+        setAuthUser(null);
+      } else {
+        authSessionExpired = true;
+        const cache = readAccountCache(authUser);
+        if (cache) applyPersonal(normalizePersonal(cache).profile);
+      }
     } else {
       // DB に届かない間はアカウント用キャッシュ、それも無ければローカル
       const cache = readAccountCache(authUser);
@@ -361,50 +386,58 @@ async function loadState() {
 }
 
 let saveTimer = null;
-// shared=true は部屋/ブース編集 (Neon 共有状態)。編集パスワードが要る。
-// 音量・アバター等の個人設定は共有状態に入れず、未ログインはローカル、
-// ログイン中は DB へ保存する (訪問者が触っても共有状態を上書きしない)。
-function saveState(immediate, shared) {
+// 個人設定の保存と、部屋/ブースのローカル退避 (個人設定は含めない)。
+// 共有状態の編集は saveSharedSpace で1件ずつサーバーへ送る。
+function saveState(immediate) {
   const run = async () => {
-    await savePersonalSettings();
-    // 部屋/ブースのローカル退避 (DB 無い環境用)。個人設定は含めない。
+    if (!followMode.active) await savePersonalSettings();
     try {
       const cache = Object.assign({}, state);
       delete cache.avatar; delete cache.volume; delete cache.muted;
       localStorage.setItem(LS_KEY, JSON.stringify(cache));
     } catch (e) { /* 容量超過時は無視 */ }
-    if (!shared) { return; }
-    const put = (pw) => fetch('/api/state', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'x-gallery-edit-password': pw || '' },
-      body: JSON.stringify({ state })
-    });
-    try {
-      let pw = '';
-      try { pw = sessionStorage.getItem('gallery-edit-password') || ''; } catch (e) { pw = ''; }
-      let res = await put(pw);
-      let data = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        pw = window.prompt('編集パスワードを入力してください') || '';
-        if (!pw) { toast('保存していません'); return; }
-        res = await put(pw);
-        data = await res.json().catch(() => ({}));
-        if (data.ok) { try { sessionStorage.setItem('gallery-edit-password', pw); } catch (e) {} }
-      }
-      if (data.ok) { storageMode = 'neon'; }
-      else if (data.reason === 'no-database') { storageMode = 'local'; }
-      else if (data.reason === 'edit-password-not-configured') {
-        toast('現在、編集内容を保存できません');
-      }
-      else if (res.status === 401) { toast('編集パスワードが違います'); }
-      else { toast('保存に失敗しました'); }
-    } catch (e) {
-      storageMode = 'local';
-    }
   };
   if (immediate) { clearTimeout(saveTimer); run(); return; }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(run, 600);
+}
+function canEditSpace(kind, id) {
+  if (followMode.active || !authUser || !authUser.sessionToken) return false;
+  if (authUser.superuser) return true;
+  return kind === 'room' && !!authUser.accountId && authUser.roomId === id;
+}
+async function saveSharedSpace(kind, id, draft) {
+  if (!canEditSpace(kind, id)) { toast('この部屋を編集する権限がありません'); return false; }
+  try {
+    const res = await fetch('/api/state', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + authUser.sessionToken,
+        'x-gallery-presence-session': multiSessionId,
+      },
+      body: JSON.stringify({ edit: { kind, id, space: draft } }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+      return false;
+    }
+    if (!data.ok) {
+      toast(data.reason === 'forbidden' ? 'この部屋を編集する権限がありません' : '保存に失敗しました');
+      return false;
+    }
+    if (data.state) {
+      const normalized = normalizeState(data.state);
+      state.rooms = normalized.rooms;
+      state.booths = normalized.booths;
+      storageMode = 'neon';
+    }
+    return true;
+  } catch (e) {
+    toast('保存に失敗しました');
+    return false;
+  }
 }
 
 let toastTimer = null;
@@ -2065,7 +2098,7 @@ function updateTour(dt) {
   tour.lastPos.copy(player.pos);
   return to.normalize();
 }
-$('btnTour').addEventListener('click', () => { tour.active ? stopTour('自動巡回を止めました') : startTour(); });
+$('btnTour').addEventListener('click', () => { if (followMode.active) { toast('追従中は操作できません'); return; } tour.active ? stopTour('自動巡回を止めました') : startTour(); });
 
 /* ---------------- 部屋コントロール (開閉式) ---------------- */
 function renderRoomPanel() {
@@ -2088,7 +2121,7 @@ function renderRoomPanel() {
     const items = data.exhibits.map((ex, i) => ({ ex, i })).filter(({ ex }) => ex.title || ex.url);
     body.innerHTML =
       (data.owner ? '<p class="muted">オーナー: ' + escapeHtml(data.owner) + (data.occupied ? '' : ' (空室)') + '</p>'
-                  : '<p class="muted">' + (data.occupied ? '' : '空室です。編集から入居できます。') + '</p>') +
+                  : '<p class="muted">' + (data.occupied ? '' : '空室です。') + '</p>') +
       (data.bgm.title ? '<p>♪ ' + escapeHtml(data.bgm.title) + '</p>' : '') +
       (items.length
         ? '<ul class="exhibit-list">' + items.map(({ ex, i }) =>
@@ -2096,7 +2129,11 @@ function renderRoomPanel() {
             (ex.url ? ' ↗' : '') + '</button></li>').join('') + '</ul>'
         : '<p class="muted">展示はまだありません。</p>') +
       '<div class="btn-row">' +
-      '<button class="btn primary" id="panelEdit">展示・BGM・看板を編集</button>' +
+      (canEditSpace(loc.kind, loc.id)
+        ? '<button class="btn primary" id="panelEdit">展示・BGM・看板を編集</button>'
+        : '<span class="muted">' + (authUser && authUser.accountId
+            ? '自分の部屋（部屋' + escapeHtml(authUser.roomId || '') + '）だけ編集できます'
+            : '部屋の編集はID・パスワードでログインした入居者だけです') + '</span>') +
       (loc.kind === 'room' && data.occupied
         ? '<button class="btn" id="panelCopyLink">部屋直リンクをコピー</button>' : '') +
       '</div>';
@@ -2145,6 +2182,7 @@ $('modalOverlay').addEventListener('click', (e) => { if (e.target === $('modalOv
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 
 function openElevator() {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
   let html = '<div class="floor-grid">';
   for (let f = 1; f <= 10; f++) {
     html += '<button data-floor="' + f + '"' + (f === currentFloor ? ' class="current"' : '') + '>' +
@@ -2203,12 +2241,13 @@ function openHelp() {
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
      '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーに届きます。案内役は会話ではなく、近づくとシステムの使い方を説明します。</p>' +
-    '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンクを発行できます。</p>');
+    '<p><b>編集</b>: ID・パスワードでログインした入居者は、自分の部屋に入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンクを発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
 $('btnCamera').addEventListener('click', toggleCamera);
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'v') toggleCamera(); });
 function toggleCamera() {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
   setFirstPerson(!player.firstPerson);
   toast(player.firstPerson ? '一人称視点' : '三人称視点');
 }
@@ -2231,6 +2270,11 @@ function readFileAsDataUrl(file, maxBytes, label) {
 function openEdit(kind, id) {
   const data = spaceData(kind, id);
   if (!data) return;
+  if (!canEditSpace(kind, id)) {
+    toast('この部屋を編集する権限がありません');
+    if (!authUser) openLogin();
+    return;
+  }
   // アップロード結果を保持する作業コピー
   const draft = JSON.parse(JSON.stringify(data));
   const isRoom = kind === 'room';
@@ -2239,10 +2283,12 @@ function openEdit(kind, id) {
   let html = '<form class="edit" id="editForm">' +
     '<div class="grid2">' +
     '<label>名前<input type="text" name="name" value="' + escapeHtml(data.name) + '"></label>' +
-    '<label>オーナー名<input type="text" name="owner" value="' + escapeHtml(data.owner) + '"></label>' +
+    '<label>オーナー名<input type="text" name="owner" value="' + escapeHtml(data.owner) + '"' +
+    (authUser && authUser.superuser ? '' : ' disabled') + '></label>' +
     '</div>' +
     '<label style="display:flex;gap:8px;align-items:center;font-weight:700">' +
-    '<input type="checkbox" name="occupied"' + (data.occupied ? ' checked' : '') + '> 入居中にする' +
+    '<input type="checkbox" name="occupied"' + (data.occupied ? ' checked' : '') +
+    (authUser && authUser.superuser ? '' : ' disabled') + '> 入居中にする' +
     '<span class="muted">(看板表示・直リンク発行・ホールBGMの対象になります)</span></label>' +
     '<div class="grid2">' +
     '<label>看板テキスト<input type="text" name="sign" value="' + escapeHtml(data.sign) + '" placeholder="空なら名前を表示"></label>' +
@@ -2304,7 +2350,7 @@ function openEdit(kind, id) {
   const cl = $('editCopyLink');
   if (cl) cl.addEventListener('click', () => copyText(roomDirectLink(id), '部屋直リンクをコピーしました'));
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
     draft.name = String(fd.get('name') || '').trim() || data.name;
@@ -2322,8 +2368,8 @@ function openEdit(kind, id) {
         (/^\/api\//.test(data.exhibits[i].imageUrl || '') && ex.title ? data.exhibits[i].imageUrl : '');
       ex.color = String(fd.get('exColor' + i) || '#c9d6e8');
     });
-    if (kind === 'room') state.rooms[id] = draft; else state.booths[id] = draft;
-    saveState(true, true);
+    const saved = await saveSharedSpace(kind, id, draft);
+    if (!saved) return;
     showFloor(currentFloor);
     locationInfo = detectLocation();
     renderRoomPanel();
@@ -2391,6 +2437,7 @@ function facePatternOptions(cfg) {
     (i + 1) + '. ' + f.label + '</option>').join('');
 }
 function openAvatarSettings() {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
   const cfg = Object.assign({}, state.avatar);
   const sel = (name, label) =>
     '<label>' + label + '<select name="' + name + '">' +
@@ -2510,6 +2557,9 @@ function multiPayload(extra) {
     floor: currentFloor,
     x: player.pos.x, z: player.pos.z, yaw: player.yaw,
     moving: player.moving,
+    pitch: camPitch, camYaw, camDist,
+    firstPerson: player.firstPerson,
+    touring: tour.active,
     lastChatId: multiLastChatId,
   }, extra || {});
 }
@@ -2570,29 +2620,46 @@ function updateRemoteUsers(dt, t) {
     animateAvatar(u.avatar, u.phase, moving, dt, t);
   }
 }
+let multiFollowers = 0;
 async function pollMulti() {
   if (multiInFlight) return;
   multiInFlight = true;
-  const chatText = multiChatQueue.length ? multiChatQueue.shift() : '';
+  const chatText = followMode.active ? '' : (multiChatQueue.length ? multiChatQueue.shift() : '');
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (!followMode.active && authUser && authUser.sessionToken) {
+      headers.Authorization = 'Bearer ' + authUser.sessionToken;
+    }
     const resp = await fetch('/api/multi', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(multiPayload(chatText ? { chatText } : {})),
+      headers,
+      body: JSON.stringify(multiPayload(Object.assign(
+        chatText ? { chatText } : {},
+        followMode.active ? { followToken: followMode.token } : {}))),
     });
     const data = await resp.json().catch(() => null);
     if (!resp.ok || !data || !data.ok) throw new Error((data && data.reason) || ('http-' + resp.status));
     multiFailures = 0;
+    if (data.auth && data.auth.status) {
+      // 後勝ちで置き換えられた等。追従トークンがあれば追従へ移る。
+      handleAuthInvalid(data.auth.status, data.followToken || null);
+      return;
+    }
+    if (followMode.active && data.follow) {
+      if (data.follow.status === 'ended' || data.follow.status === 'invalid') {
+        exitFollowMode(data.follow.status === 'ended'
+          ? '操作側がログアウトしたため追従を終了しました' : '追従を終了しました');
+        return;
+      }
+      followMode.waiting = data.follow.status === 'waiting';
+      if (data.follow.target) applyFollowTarget(data.follow.target);
+      updateFollowBar();
+    }
+    multiFollowers = data.followers || 0;
     multiOnline = data.online || 0;
     const title = $('chatPanelTitle');
     if (title) title.textContent = '近距離チャット（8m）・オンライン ' + multiOnline + '人';
-    const seen = new Set();
-    for (const peer of data.peers || []) {
-      seen.add(peer.sessionId);
-      upsertRemoteUser(peer);
-    }
-    // 同じフロアの相手一覧に居ない人は、階移動したか切断した人。
-    // すぐ消すとポーリングの揺れで点滅するので、猶予は updateRemoteUsers 側。
+    for (const peer of data.peers || []) upsertRemoteUser(peer);
     if (typeof data.latestChatId === 'number') {
       multiLastChatId = Math.max(multiLastChatId, data.latestChatId);
     }
@@ -2606,20 +2673,23 @@ async function pollMulti() {
     }
   } catch (e) {
     multiFailures++;
-    if (chatText) multiChatQueue.unshift(chatText); // 送信できなかった分は次回へ
+    if (chatText) multiChatQueue.unshift(chatText);
     if (multiFailures === 3) {
       chatLog('', 'マルチユーザー接続が不安定です。再接続を試みています。');
     }
   } finally {
     multiInFlight = false;
-    const base = document.hidden ? 5000 : 1000;
-    const delay = multiChatQueue.length ? 300
+    // 追従中・追従者がいる間だけ約250msへ上げる。通常時は約1秒。
+    const fast = followMode.active || multiFollowers > 0;
+    const base = document.hidden && !fast ? 5000 : fast ? 250 : 1000;
+    const delay = multiChatQueue.length && !followMode.active ? 300
       : Math.min(base * Math.pow(1.6, multiFailures), 10000);
     clearTimeout(multiTimer);
     multiTimer = setTimeout(pollMulti, delay);
   }
 }
 function queueMultiChat(text) {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
   multiChatQueue.push(text);
   clearTimeout(multiTimer);
   pollMulti();
@@ -2628,12 +2698,148 @@ function startMulti() {
   pollMulti();
   addEventListener('pagehide', () => {
     try {
-      const body = JSON.stringify(multiPayload({ leave: true }));
+      const body = JSON.stringify(multiPayload(followMode.active
+        ? { followToken: followMode.token, followLeave: true }
+        : Object.assign({ leave: true },
+            authUser && authUser.sessionToken ? { authToken: authUser.sessionToken } : {})));
       if (navigator.sendBeacon) {
         navigator.sendBeacon('/api/multi', new Blob([body], { type: 'application/json' }));
       }
     } catch (e) { /* presence は期限切れでも消える */ }
   });
+}
+
+
+/* ---------------- 追従・録画モード ----------------
+   後勝ちで置き換えられた旧端末は操作できず、操作側の視点と動きを追う。
+   在室はしないため同一アカウントのアバターは2体にならない。 */
+function updateFollowBar() {
+  const bar = $('followBar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', !followMode.active);
+  document.body.classList.toggle('follow-mode', followMode.active);
+  document.body.classList.toggle('recording-hide', followMode.active && followMode.hideUi);
+  const label = $('followLabel');
+  if (label) {
+    label.textContent = followMode.waiting ? '追従中（操作側を待っています）'
+      : '追従中' + (followMode.touring ? '・自動巡回' : '');
+  }
+  const toggle = $('btnFollowUi');
+  if (toggle) toggle.textContent = followMode.hideUi ? 'UI表示' : 'UIを隠す';
+}
+function enterFollowMode(token) {
+  if (!token) return;
+  followMode.active = true;
+  followMode.token = token;
+  followMode.hideUi = false;
+  followMode.waiting = true;
+  followMode.target = null;
+  followMode.targetPos = player.pos.clone();
+  followMode.targetYaw = player.yaw;
+  followMode.targetCamYaw = camYaw;
+  followMode.targetPitch = camPitch;
+  followMode.targetCamDist = camDist;
+  if (tour.active) stopTour('');
+  Object.keys(keys).forEach((k) => { keys[k] = false; });
+  multiChatQueue.length = 0;
+  setAuthUser(null);
+  authSessionExpired = false;
+  closeModal();
+  updateFollowBar();
+  renderRoomPanel();
+  toast('別の端末でログインしたためログアウトしました。追従・録画モードに入ります', 5200);
+  clearTimeout(multiTimer);
+  pollMulti();
+}
+async function exitFollowMode(message) {
+  const token = followMode.token;
+  followMode.active = false;
+  followMode.token = '';
+  followMode.hideUi = false;
+  followMode.target = null;
+  updateFollowBar();
+  if (token) {
+    try {
+      await fetch('/api/multi', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(multiPayload({ followToken: token, followLeave: true })),
+      });
+    } catch (e) { /* 期限切れでも失効する */ }
+  }
+  applyLocalGuestProfile();
+  renderRoomPanel();
+  if (message) toast(message, 5200);
+  clearTimeout(multiTimer);
+  pollMulti();
+}
+function applyFollowTarget(target) {
+  followMode.target = target;
+  followMode.touring = target.touring === true;
+  if (target.floor !== currentFloor) {
+    showFloor(target.floor);
+    placeNpcs();
+    player.pos.set(target.x, 0, target.z);
+    bgmMode = 'none'; bgmKey = '';
+  }
+  if (!followMode.targetPos) followMode.targetPos = new THREE.Vector3(target.x, 0, target.z);
+  else followMode.targetPos.set(target.x, 0, target.z);
+  if (player.pos.distanceTo(followMode.targetPos) > 8) player.pos.copy(followMode.targetPos);
+  followMode.targetYaw = target.yaw || 0;
+  followMode.targetCamYaw = typeof target.camYaw === 'number' ? target.camYaw : target.yaw || 0;
+  followMode.targetPitch = typeof target.pitch === 'number' ? target.pitch : 0.32;
+  followMode.targetCamDist = typeof target.camDist === 'number' ? target.camDist : 6.2;
+  player.moving = target.moving === true;
+  if (player.firstPerson !== (target.firstPerson === true)) {
+    setFirstPerson(target.firstPerson === true);
+  }
+  const avatarJson = JSON.stringify(target.avatar || {});
+  if (followMode.avatarJson !== avatarJson && target.avatar) {
+    followMode.avatarJson = avatarJson;
+    state.avatar = Object.assign({}, state.avatar, target.avatar);
+    refreshPlayerAvatar();
+  }
+  locationInfo = detectLocation();
+  renderRoomPanel();
+  updateBgmForLocation();
+}
+function angleLerp(current, target, t) {
+  let d = target - current;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  return current + d * t;
+}
+function updateFollowInterpolation(dt) {
+  if (!followMode.active || !followMode.targetPos) return;
+  const t = Math.min(1, dt * 10);
+  player.pos.lerp(followMode.targetPos, t);
+  player.yaw = angleLerp(player.yaw, followMode.targetYaw, t);
+  camYaw = angleLerp(camYaw, followMode.targetCamYaw, t);
+  camPitch += (followMode.targetPitch - camPitch) * t;
+  camDist += (followMode.targetCamDist - camDist) * t;
+  if (player.moving) player.phase += dt * 9;
+}
+function handleAuthInvalid(reason, followToken) {
+  if (reason === 'session-replaced' && followToken) {
+    enterFollowMode(followToken);
+    return;
+  }
+  if (reason === 'session-replaced' || reason === 'credentials-changed' ||
+      reason === 'account-suspended') {
+    setAuthUser(null);
+    authSessionExpired = false;
+    applyLocalGuestProfile();
+    renderRoomPanel();
+    const message = reason === 'session-replaced'
+      ? '別の端末でログインしたためログアウトしました'
+      : reason === 'credentials-changed'
+        ? 'パスワードが変更されたためログアウトしました'
+        : 'アカウントが停止されたためログアウトしました';
+    openModal('ログアウトしました',
+      '<p>' + message + '。</p>' +
+      '<div class="btn-row"><button class="btn primary" id="btnAuthRelogin">再ログイン</button></div>');
+    $('btnAuthRelogin').addEventListener('click', openLogin);
+    return;
+  }
+  authSessionExpired = true;
 }
 
 /* ---------------- 近距離チャット (半径8m) + 吹き出し ---------------- */
@@ -2703,6 +2909,7 @@ function npcReply(text) {
 }
 let lastChatSentAt = 0;
 function sendChat() {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
   const input = $('chatInput');
   const text = input.value.trim().slice(0, 120);
   if (!text) return;
@@ -2755,7 +2962,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   renderer.domElement.setPointerCapture(e.pointerId);
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
-  if (!drag || e.pointerId !== drag.id) return;
+  if (followMode.active || !drag || e.pointerId !== drag.id) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   drag.moved += Math.abs(dx) + Math.abs(dy);
   camYaw -= dx * 0.0052;
@@ -2766,13 +2973,14 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (!drag) return;
   const wasClick = drag.moved < 7;
   drag = null;
-  if (!wasClick) return;
+  if (followMode.active || !wasClick) return;
   const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   const hits = raycaster.intersectObjects(clickables, false);
   if (hits.length && hits[0].distance < 14) openExhibit(hits[0].object.userData.exhibitRef);
 });
 renderer.domElement.addEventListener('wheel', (e) => {
+  if (followMode.active) return;
   camDist = clamp(camDist + Math.sign(e.deltaY) * 0.7, 2.6, 11);
 }, { passive: true });
 
@@ -2790,6 +2998,7 @@ function bindJoystick(elId, stickId, state, onStart) {
     stick.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
   };
   el.addEventListener('pointerdown', (e) => {
+    if (followMode.active) return;
     state.active = true; state.id = e.pointerId;
     el.setPointerCapture(e.pointerId); update(e);
     if (onStart) onStart();
@@ -2862,7 +3071,8 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (viewJoy.active) {
+  if (followMode.active) updateFollowInterpolation(dt);
+  if (!followMode.active && viewJoy.active) {
     camYaw -= viewJoy.x * dt * 2.4;
     camPitch = clamp(camPitch + viewJoy.y * dt * 1.6, -0.15, 1.15);
   }
@@ -2870,21 +3080,21 @@ function animate() {
 
   // 入力ベクトル (カメラ基準)
   let ix = 0, iz = 0;
-  if (keys.w || keys.arrowup) iz += 1;
-  if (keys.s || keys.arrowdown) iz -= 1;
-  if (keys.a || keys.arrowleft) ix -= 1;
-  if (keys.d || keys.arrowright) ix += 1;
-  if (joy.active) { ix += joy.x; iz += -joy.y; }
+  if (!followMode.active && (keys.w || keys.arrowup)) iz += 1;
+  if (!followMode.active && (keys.s || keys.arrowdown)) iz -= 1;
+  if (!followMode.active && (keys.a || keys.arrowleft)) ix -= 1;
+  if (!followMode.active && (keys.d || keys.arrowright)) ix += 1;
+  if (!followMode.active && joy.active) { ix += joy.x; iz += -joy.y; }
   const fwd = new THREE.Vector3(Math.sin(camYaw), 0, Math.cos(camYaw));
   const right = new THREE.Vector3(fwd.z, 0, -fwd.x).multiplyScalar(-1);
   let moveDir = null;
   if (ix !== 0 || iz !== 0) {
     moveDir = fwd.clone().multiplyScalar(iz).addScaledVector(right, ix);
     if (moveDir.lengthSq() > 0) moveDir.normalize(); else moveDir = null;
-  } else if (tour.active) {
+  } else if (!followMode.active && tour.active) {
     moveDir = updateTour(dt);
   }
-  player.moving = false;
+  if (!followMode.active) player.moving = false;
   if (moveDir) {
     const speed = (keys.shift ? 8 : 4.6) * (tour.active && ix === 0 && iz === 0 ? tour.speedFactor : 1);
     const before = player.pos.clone();
@@ -2955,6 +3165,38 @@ function decodeJwtPayload(token) {
 }
 // ログイン完了: IDトークンをサーバーで検証してセッションを受け取り、
 // DB の個人設定があればそれを優先、無ければ今の姿を DB へ移す。
+function applyLocalGuestProfile() {
+  const localPersonal = readLocalPersonal(readJsonKey(LS_KEY));
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  applyPersonal(guest.profile);
+  applyVolume();
+  refreshPlayerAvatar();
+}
+async function handleAuthSuccess(data) {
+  setAuthUser(Object.assign({}, data.user, { sessionToken: data.sessionToken }));
+  authSessionExpired = false;
+  if (data.profile) {
+    const fromDb = normalizePersonal(data.profile);
+    applyPersonal(fromDb.profile);
+    saveAccountCache(authUser, fromDb.profile);
+    if (fromDb.filled) await putDbProfile(fromDb.profile);
+  } else {
+    const current = personalFromState();
+    if (authUser.displayName && !current.avatar.nameCustom) {
+      current.avatar.name = authUser.displayName.slice(0, 16);
+      current.avatar.nameCustom = true;
+      applyPersonal(current);
+    }
+    saveAccountCache(authUser, current);
+    await putDbProfile(current);
+  }
+  applyVolume();
+  refreshPlayerAvatar();
+  renderRoomPanel();
+  clearTimeout(multiTimer);
+  pollMulti();
+}
 async function completeLogin(provider, credential) {
   const claims = decodeJwtPayload(credential);
   if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
@@ -2968,33 +3210,38 @@ async function completeLogin(provider, credential) {
     data = await res.json().catch(() => ({}));
   } catch (e) { data = {}; }
   if (data.ok && data.sessionToken) {
-    setAuthUser(Object.assign({}, data.user, { sessionToken: data.sessionToken }));
-    authSessionExpired = false;
-    if (data.profile) {
-      const fromDb = normalizePersonal(data.profile);
-      applyPersonal(fromDb.profile);
-      saveAccountCache(authUser, fromDb.profile);
-      if (fromDb.filled) await putDbProfile(fromDb.profile);
-    } else {
-      const current = personalFromState();
-      saveAccountCache(authUser, current);
-      await putDbProfile(current);
-    }
-  } else {
-    // DB が使えない環境ではログイン表示だけ行い、個人設定はローカル保存のまま
-    setAuthUser({
-      provider,
-      name: claims.name || (provider + 'ユーザー'),
-      sub: claims.sub,
-    });
+    await handleAuthSuccess(data);
+  } else if (data.reason === 'no-database') {
+    setAuthUser({ provider, name: claims.name || (provider + 'ユーザー'), sub: claims.sub });
     authSessionExpired = true;
+    applyVolume();
+    refreshPlayerAvatar();
+  } else {
+    toast(provider + 'ログインに失敗しました');
+    return false;
   }
-  applyVolume();
-  refreshPlayerAvatar();
   return true;
 }
-// Googleログアウト: セッション破棄に加え、Googleの自動選択を無効化して
-// 次回ログイン時にアカウント選択が出るようにする (勝手に再ログインしない)。
+async function completePasswordLogin(loginId, password) {
+  let data = {};
+  let status = 0;
+  try {
+    const res = await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login-password', loginId, password }),
+    });
+    status = res.status;
+    data = await res.json().catch(() => ({}));
+  } catch (e) { data = {}; }
+  if (data.ok && data.sessionToken) {
+    await handleAuthSuccess(data);
+    return true;
+  }
+  toast(status === 429 ? 'ログイン試行が多すぎます。しばらく待ってください'
+    : 'IDまたはパスワードが違います');
+  return false;
+}
 function disableGoogleAutoSelect() {
   const disable = () => {
     try { window.google.accounts.id.disableAutoSelect(); } catch (e) { /* 未初期化時は無視 */ }
@@ -3020,29 +3267,221 @@ async function logout() {
   setAuthUser(null);
   if (provider === 'Google') disableGoogleAutoSelect();
   authSessionExpired = false;
-  // ログアウト後は未ログイン用のローカル個人設定に戻す
-  const localPersonal = readLocalPersonal(readJsonKey(LS_KEY));
-  const guest = normalizePersonal(localPersonal.raw);
-  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
-  applyPersonal(guest.profile);
-  applyVolume();
-  refreshPlayerAvatar();
+  applyLocalGuestProfile();
+  renderRoomPanel();
+  clearTimeout(multiTimer);
+  pollMulti();
 }
+function renderGoogleButton(el, callback) {
+  const load = async () => {
+    let cfg = {};
+    try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
+    if (!cfg.googleClientId || !el.isConnected) return;
+    window.google.accounts.id.initialize({ client_id: cfg.googleClientId, callback });
+    window.google.accounts.id.renderButton(el, { theme: 'outline', size: 'large', text: 'signin_with' });
+  };
+  if (window.google && window.google.accounts) load();
+  else {
+    const sc = document.createElement('script');
+    sc.src = 'https://accounts.google.com/gsi/client';
+    sc.async = true; sc.onload = load;
+    document.head.appendChild(sc);
+  }
+}
+async function authApi(path, body) {
+  const res = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: Object.assign(
+      { Authorization: 'Bearer ' + (authUser && authUser.sessionToken || '') },
+      body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+  return { status: res.status, data };
+}
+
+/* ---- スーパーユーザー: ID/pass発行・管理 ---- */
+async function openAccountAdmin() {
+  if (!authUser || !authUser.superuser) { toast('スーパーユーザーだけが使えます'); return; }
+  openModal('ID・パスワード発行／アカウント管理',
+    '<form class="edit" id="issueForm">' +
+    '<label>表示名（誰のアカウントか分かる名前）<input type="text" name="displayName" required maxlength="40"></label>' +
+    '<label>メモ（任意。note URLなど）<textarea name="memo" rows="2" maxlength="500"></textarea></label>' +
+    '<p class="muted">発行すると空いている部屋を自動で1つ割り当てます。IDと初期パスワードは発行時に1回だけ表示されます。</p>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">ID・パスワードを発行して部屋を割り当てる</button></div>' +
+    '</form><div id="issueResult"></div><h3>発行済みアカウント</h3><div id="accountList">読み込み中…</div>');
+  $('issueForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const { data } = await authApi('/api/accounts', {
+      action: 'issue',
+      displayName: String(fd.get('displayName') || '').trim(),
+      memo: String(fd.get('memo') || '').trim(),
+    });
+    if (!data.ok) {
+      toast(data.reason === 'no-vacancy' ? '空き部屋がありません。発行できませんでした' : '発行に失敗しました');
+      return;
+    }
+    showIssuedCredential(data);
+    e.target.reset();
+    loadAccountList();
+  });
+  loadAccountList();
+}
+function showIssuedCredential(data) {
+  const el = $('issueResult');
+  if (!el) return;
+  const text = 'ID: ' + data.loginId + '\nパスワード: ' + data.password +
+    '\n部屋: 部屋' + data.account.roomId;
+  el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
+    '表示名: ' + escapeHtml(data.account.displayName) + '<br>' +
+    'ID: ' + escapeHtml(data.loginId) + '<br>パスワード: ' + escapeHtml(data.password) + '<br>' +
+    '割り当て部屋: 部屋' + escapeHtml(data.account.roomId || '') +
+    '<div class="btn-row"><button class="btn primary" id="btnCopyCredential">ID・パスワード・部屋をコピー</button></div></div>';
+  $('btnCopyCredential').addEventListener('click', () => copyText(text, 'コピーしました'));
+}
+async function loadAccountList() {
+  const el = $('accountList');
+  if (!el) return;
+  const { data } = await authApi('/api/accounts', null);
+  if (!data.ok) { el.textContent = '一覧を取得できませんでした'; return; }
+  if (!data.accounts.length) { el.innerHTML = '<p class="muted">まだ発行されていません。</p>'; return; }
+  el.innerHTML = '<div class="account-list">' + data.accounts.map((a) =>
+    '<div class="account-card"><b>' + escapeHtml(a.displayName) + '</b> ' +
+    '<span class="muted">' + escapeHtml(a.loginId) + ' / ' +
+    (a.status === 'released' ? '解放済み（元・部屋' + escapeHtml(a.releasedRoomId || '') + '）'
+      : '部屋' + escapeHtml(a.roomId || '')) +
+    ' / ' + (a.status === 'active' ? '有効' : a.status === 'suspended' ? '停止中' : '解放済み') +
+    ' / Google連携: ' + (a.googleLinked ? 'あり' : 'なし') +
+    (a.lastLoginAt ? ' / 最終ログイン: ' + escapeHtml(String(a.lastLoginAt).slice(0, 16).replace('T', ' ')) : ' / 未ログイン') +
+    '</span>' +
+    (a.memo ? '<div class="muted">' + escapeHtml(a.memo) + '</div>' : '') +
+    (a.status !== 'released'
+      ? '<div class="btn-row">' +
+        '<button class="btn" data-acct="reissue" data-id="' + escapeHtml(a.accountId) + '">パスワード再発行</button>' +
+        (a.status === 'active'
+          ? '<button class="btn danger" data-acct="suspend" data-id="' + escapeHtml(a.accountId) + '">権限停止</button>'
+          : '<button class="btn" data-acct="resume" data-id="' + escapeHtml(a.accountId) + '">再開</button>') +
+        '<button class="btn danger" data-acct="release" data-id="' + escapeHtml(a.accountId) + '">部屋解放</button>' +
+        '</div>' : '') +
+    '</div>').join('') + '</div>';
+  el.querySelectorAll('[data-acct]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const action = btn.dataset.acct;
+      const account = data.accounts.find((a) => a.accountId === btn.dataset.id);
+      const label = account ? account.displayName : '';
+      if (action === 'suspend' && !window.confirm(label + ' の権限を停止しますか。ログインできなくなります。')) return;
+      if (action === 'release' && !window.confirm(
+        label + ' の部屋を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
+      if (action === 'reissue' && !window.confirm(
+        label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
+      const result = await authApi('/api/accounts', { action, accountId: btn.dataset.id });
+      if (!result.data.ok) { toast('処理に失敗しました'); return; }
+      if (action === 'reissue') showIssuedCredential(result.data);
+      else toast('処理しました');
+      loadAccountList();
+    });
+  });
+}
+
+/* ---- ログイン画面 ---- */
 async function openLogin() {
+  if (followMode.active) {
+    openModal('追従中',
+      '<p>別の端末でログインしたため、この端末は追従・録画モードです。</p>' +
+      '<div class="btn-row"><button class="btn primary" id="btnFollowRelogin">追従を終了してログイン</button></div>');
+    $('btnFollowRelogin').addEventListener('click', async () => {
+      await exitFollowMode('');
+      openLogin();
+    });
+    return;
+  }
   if (authUser) {
-    openModal('ログイン中',
-      '<p>' + escapeHtml(authUser.name || '') +
+    const isAccount = !!authUser.accountId;
+    let html = '<p>' + escapeHtml(authUser.displayName || authUser.name || '') +
       (authUser.superuser ? '（スーパーユーザー）' : '') + '</p>' +
       '<p class="muted">' + escapeHtml(authUser.provider || '') + 'でログイン中' +
-      (authUser.superuser ? '。全ての部屋・ブースを編集できます。' : '') + '</p>' +
-      (authSessionExpired
-        ? '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>' +
-          '<div class="btn-row"><button class="btn primary" id="btnRelogin">再ログイン</button>' +
-          '<button class="btn" id="btnLogout">' + escapeHtml(authUser.provider || '') +
-          'からログアウト</button></div>'
-        : '<p class="muted">名前やアバターはアカウントに保存されます。</p>' +
-          '<div class="btn-row"><button class="btn" id="btnLogout">' +
-          escapeHtml(authUser.provider || '') + 'からログアウト</button></div>'));
+      (authUser.superuser ? '。全ての部屋・ブースを編集できます。' : '') + '</p>';
+    if (isAccount) {
+      html += '<p>割り当て部屋: <b>部屋' + escapeHtml(authUser.roomId || '') + '</b>' +
+        '（ID: ' + escapeHtml(authUser.loginId || '') + '）</p>' +
+        '<p class="muted">Google連携: ' + (authUser.googleLinked ? '連携済み' : '未連携') + '</p>';
+    } else if (!authUser.superuser) {
+      html += '<p class="muted">Googleログインだけでは部屋の使用権限にはなりません。' +
+        '発行されたID・パスワードがある場合は下から連携してください。</p>';
+    }
+    if (authSessionExpired) {
+      html += '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>';
+    }
+    html += '<div class="btn-row">';
+    if (authUser.superuser) {
+      html += '<button class="btn primary" id="btnAccountAdmin">ID・パスワード発行／アカウント管理</button>';
+    }
+    if (isAccount) {
+      html += '<button class="btn" id="btnChangePassword">パスワード変更</button>';
+      html += authUser.googleLinked
+        ? '<button class="btn" id="btnUnlinkGoogle">Google連携を解除</button>'
+        : '<span id="linkGoogleBtn"></span>';
+    }
+    if (authSessionExpired) html += '<button class="btn primary" id="btnRelogin">再ログイン</button>';
+    html += '<button class="btn" id="btnLogout">ログアウト</button></div>';
+    if (!isAccount && !authUser.superuser && authUser.sessionToken) {
+      html += '<h3>ID・パスワードを連携</h3>' +
+        '<form class="edit" id="linkPasswordForm">' +
+        '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
+        '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
+        '<div class="btn-row"><button type="submit" class="btn primary">連携して部屋権限を使う</button></div></form>';
+    }
+    openModal('ログイン中', html);
+    const admin = $('btnAccountAdmin');
+    if (admin) admin.addEventListener('click', openAccountAdmin);
+    const change = $('btnChangePassword');
+    if (change) change.addEventListener('click', openChangePassword);
+    const unlink = $('btnUnlinkGoogle');
+    if (unlink) unlink.addEventListener('click', async () => {
+      if (!window.confirm('Google連携を解除しますか。ID・パスワードでは入り続けられます。')) return;
+      const { data } = await authApi('/api/profile', { action: 'unlink-google' });
+      if (data.ok) {
+        setAuthUser(Object.assign({}, authUser, data.user));
+        toast('Google連携を解除しました');
+        openLogin();
+      } else toast('解除に失敗しました');
+    });
+    const linkBtn = $('linkGoogleBtn');
+    if (linkBtn) {
+      renderGoogleButton(linkBtn, async (resp) => {
+        const { data } = await authApi('/api/profile', {
+          action: 'link-google', credential: resp.credential,
+        });
+        if (data.ok) {
+          setAuthUser(Object.assign({}, authUser, data.user));
+          toast('Googleアカウントを連携しました');
+          openLogin();
+        } else {
+          toast(data.reason === 'identity-already-linked'
+            ? 'そのGoogleアカウントは別のアカウントに連携済みです' : '連携に失敗しました');
+        }
+      });
+    }
+    const linkForm = $('linkPasswordForm');
+    if (linkForm) linkForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(linkForm);
+      const { data } = await authApi('/api/profile', {
+        action: 'link-password',
+        loginId: String(fd.get('loginId') || '').trim(),
+        password: String(fd.get('password') || ''),
+      });
+      if (data.ok && data.sessionToken) {
+        await handleAuthSuccess(data);
+        closeModal();
+        toast('ID・パスワードを連携しました');
+      } else {
+        toast(data.reason === 'identity-already-linked'
+          ? 'そのGoogleアカウントは別のアカウントに連携済みです' : 'IDまたはパスワードが違います');
+      }
+    });
     $('btnLogout').addEventListener('click', async () => {
       await logout(); closeModal(); toast('ログアウトしました');
     });
@@ -3054,30 +3493,34 @@ async function openLogin() {
   }
   let cfg = {};
   try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
-  openModal('ログイン（任意）',
+  openModal('ログイン',
     '<p class="muted">ログインしなくても展示室は閲覧できます。' +
-    'ログインすると名前やアバターがアカウントに保存されます。</p>' +
-    (cfg.googleClientId ? '<div id="googleBtn" style="margin:10px 0"></div>' : '') +
+    '部屋の編集は、発行されたID・パスワードでログインした入居者だけです。</p>' +
+    '<h3>ID・パスワードでログイン</h3>' +
+    '<form class="edit" id="passwordLoginForm">' +
+    '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
+    '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
+    (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
+      '<p class="muted">Googleログインだけでは部屋の使用権限にはなりません。ID・パスワードと連携済みの場合だけ権限が使えます。</p>' : '') +
     (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
-  if (cfg.googleClientId) {
-    const load = () => {
-      window.google.accounts.id.initialize({
-        client_id: cfg.googleClientId,
-        callback: async (resp) => {
-          if (await completeLogin('Google', resp.credential)) {
-            closeModal(); toast('Googleでログインしました');
-            if (!state.avatar.nameCustom) openNamePrompt();
-          }
-        }
-      });
-      window.google.accounts.id.renderButton($('googleBtn'), { theme: 'outline', size: 'large', text: 'signin_with' });
-    };
-    if (window.google && window.google.accounts) load();
-    else {
-      const sc = document.createElement('script');
-      sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = load;
-      document.head.appendChild(sc);
+  $('passwordLoginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (await completePasswordLogin(
+      String(fd.get('loginId') || '').trim(), String(fd.get('password') || ''))) {
+      closeModal();
+      toast('ログインしました');
+      if (!state.avatar.nameCustom) openNamePrompt();
     }
+  });
+  if (cfg.googleClientId) {
+    renderGoogleButton($('googleBtn'), async (resp) => {
+      if (await completeLogin('Google', resp.credential)) {
+        closeModal(); toast('Googleでログインしました');
+        if (!state.avatar.nameCustom) openNamePrompt();
+      }
+    });
   }
   if (cfg.appleClientId) $('appleBtn').addEventListener('click', () => {
     const redirect = cfg.appleRedirectUri || (location.origin + location.pathname);
@@ -3087,7 +3530,40 @@ async function openLogin() {
     location.href = url;
   });
 }
+function openChangePassword() {
+  openModal('パスワード変更',
+    '<form class="edit" id="changePasswordForm">' +
+    '<label>現在のパスワード<input type="password" name="current" required autocomplete="current-password"></label>' +
+    '<label>新しいパスワード（10文字以上）<input type="password" name="next" required minlength="10" autocomplete="new-password"></label>' +
+    '<label>新しいパスワード（確認）<input type="password" name="confirm" required minlength="10" autocomplete="new-password"></label>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">変更する</button></div></form>');
+  $('changePasswordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (String(fd.get('next')) !== String(fd.get('confirm'))) {
+      toast('新しいパスワードが一致しません');
+      return;
+    }
+    const { data } = await authApi('/api/profile', {
+      action: 'change-password',
+      currentPassword: String(fd.get('current') || ''),
+      newPassword: String(fd.get('next') || ''),
+    });
+    if (data.ok) { closeModal(); toast('パスワードを変更しました'); }
+    else toast(data.reason === 'weak-password' ? 'パスワードは10文字以上にしてください'
+      : '現在のパスワードが違います');
+  });
+}
 $('btnLogin').addEventListener('click', openLogin);
+$('btnFollowUi').addEventListener('click', () => {
+  followMode.hideUi = !followMode.hideUi;
+  updateFollowBar();
+});
+$('btnFollowExit').addEventListener('click', () => exitFollowMode('追従を終了しました'));
+$('btnFollowLogin').addEventListener('click', async () => {
+  await exitFollowMode('');
+  openLogin();
+});
 // Appleログイン戻り (fragment の id_token)。初期化後にサーバー検証する。
 (function handleAppleReturn() {
   if (!location.hash.includes('id_token=')) return;
@@ -3124,7 +3600,11 @@ setAuthUser(authUser);
   updateBgmForLocation();
   animate();
   startMulti();
-  if (!state.avatar.nameCustom) {
+  if (pendingFollowToken) {
+    const token = pendingFollowToken;
+    pendingFollowToken = '';
+    enterFollowMode(token);
+  } else if (!state.avatar.nameCustom) {
     // 名前未設定なら、開いたときに入力画面を出して設定を促す
     openNamePrompt();
   } else if (authSessionExpired) {
