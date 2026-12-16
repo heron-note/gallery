@@ -162,24 +162,28 @@ async function handleNeon(sql, input) {
     await sql`DELETE FROM presence WHERE session_id = ${input.sessionId}`;
     return { ok: true, source: 'neon', peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
   }
-  await sql`INSERT INTO presence (session_id, name, avatar, floor, x, z, yaw, moving, updated_at)
+  // Neon への往復を減らすため、1回のポーリング分をまとめて送る
+  const queries = [];
+  queries.push(sql`INSERT INTO presence (session_id, name, avatar, floor, x, z, yaw, moving, updated_at)
             VALUES (${input.sessionId}, ${input.name}, ${JSON.stringify(input.avatar)}::jsonb,
                     ${input.floor}, ${input.x}, ${input.z}, ${input.yaw}, ${input.moving}, now())
             ON CONFLICT (session_id) DO UPDATE SET
               name = EXCLUDED.name, avatar = EXCLUDED.avatar, floor = EXCLUDED.floor,
               x = EXCLUDED.x, z = EXCLUDED.z, yaw = EXCLUDED.yaw,
-              moving = EXCLUDED.moving, updated_at = now()`;
-  // 切断したまま残った presence と古いチャットを掃除する
-  await sql`DELETE FROM presence
-            WHERE updated_at < now() - (${PRESENCE_DELETE_SEC} * interval '1 second')`;
-  await sql`DELETE FROM chat_messages WHERE created_at < now() - interval '1 hour'`;
-
-  let chatAccepted = false;
-  let chatRejected = '';
+              moving = EXCLUDED.moving, updated_at = now()`);
+  // 切断したまま残った presence と古いチャットの掃除は時々でよい
+  // (表示側は更新時刻で絞るので、残っていても見えない)
+  if (Math.random() < 0.1) {
+    queries.push(sql`DELETE FROM presence
+              WHERE updated_at < now() - (${PRESENCE_DELETE_SEC} * interval '1 second')`);
+    queries.push(sql`DELETE FROM chat_messages WHERE created_at < now() - interval '1 hour'`);
+  }
+  let chatIndex = -1;
   if (input.chatText) {
     // 連投制限: 直前送信から1.5秒未満、または60秒に8通以上は受け付けない。
     // 判定と挿入を1クエリにして、同時送信でもすり抜けにくくする。
-    const inserted = await sql`
+    chatIndex = queries.length;
+    queries.push(sql`
       INSERT INTO chat_messages (session_id, name, text, floor, x, z)
       SELECT ${input.sessionId}, ${input.name}, ${input.chatText},
              ${input.floor}, ${input.x}, ${input.z}
@@ -192,34 +196,38 @@ async function handleNeon(sql, input) {
         WHERE session_id = ${input.sessionId}
           AND created_at > now() - interval '60 seconds'
       ) < ${CHAT_MAX_PER_MINUTE}
-      RETURNING id`;
-    chatAccepted = inserted.length > 0;
-    if (!chatAccepted) chatRejected = 'rate-limit';
+      RETURNING id`);
   }
-
-  const peers = await sql`
+  const peersIndex = queries.length;
+  queries.push(sql`
     SELECT session_id, name, avatar, floor, x, z, yaw, moving FROM presence
     WHERE session_id <> ${input.sessionId} AND floor = ${input.floor}
       AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
-    ORDER BY updated_at DESC LIMIT 100`;
-  const onlineRows = await sql`
+    ORDER BY updated_at DESC LIMIT 100`);
+  const onlineIndex = queries.length;
+  queries.push(sql`
     SELECT count(*)::int AS n FROM presence
-    WHERE updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')`;
-  const latestRows = await sql`SELECT COALESCE(max(id), 0)::bigint AS id FROM chat_messages`;
-  const latestChatId = Number(latestRows[0].id);
-
+    WHERE updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')`);
+  const latestIndex = queries.length;
+  queries.push(sql`SELECT COALESCE(max(id), 0)::bigint AS id FROM chat_messages`);
   // 初回 (lastChatId < 0) は過去ログを配らず、最新IDだけ返す
-  let chats = [];
+  let chatsIndex = -1;
   if (input.lastChatId >= 0) {
-    chats = await sql`
+    chatsIndex = queries.length;
+    queries.push(sql`
       SELECT id, session_id, name, text FROM chat_messages
       WHERE id > ${input.lastChatId} AND session_id <> ${input.sessionId}
         AND floor = ${input.floor}
         AND (x - ${input.x}) * (x - ${input.x}) + (z - ${input.z}) * (z - ${input.z})
             <= ${CHAT_RADIUS * CHAT_RADIUS}
         AND created_at > now() - interval '20 seconds'
-      ORDER BY id ASC LIMIT 50`;
+      ORDER BY id ASC LIMIT 50`);
   }
+
+  const results = await sql.transaction(queries);
+  const chatAccepted = chatIndex >= 0 && results[chatIndex].length > 0;
+  const peers = results[peersIndex];
+  const chats = chatsIndex >= 0 ? results[chatsIndex] : [];
 
   return {
     ok: true, source: 'neon',
@@ -230,9 +238,10 @@ async function handleNeon(sql, input) {
     chats: chats.map((c) => ({
       id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
     })),
-    latestChatId,
-    online: onlineRows[0].n,
-    chatAccepted, chatRejected,
+    latestChatId: Number(results[latestIndex][0].id),
+    online: results[onlineIndex][0].n,
+    chatAccepted,
+    chatRejected: input.chatText && !chatAccepted ? 'rate-limit' : '',
   };
 }
 
