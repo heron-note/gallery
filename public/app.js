@@ -501,7 +501,7 @@ function buildAvatar(cfg) {
     return x * x * x * (x * (x * 6 - 15) + 10); };
   // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
   // 前髪はへろんの参考画どおり横一線で、顔の上半分を覆う高さにする。
-  // 毛束の山を付けると前髪らしく見えなくなるので、前面はまっすぐにする。
+  // 毛先の山(ギザギザ)は残すが、山の先は横一線にそろえ、谷だけ浅く上げる。
   const tipY = {
     short:    { front: 0.15, side: -0.02, back: -0.10 },
     bob:      { front: 0.125, side: -0.46, back: -0.54 },
@@ -512,47 +512,51 @@ function buildAvatar(cfg) {
     mohawk:   { front: 0.18, side: 0.10, back: 0.02 },
   }[hs] || { front: 0.125, side: -0.46, back: -0.54 };
   const hairShell = () => {
-    const NA = 144, NV = 28, pos = [], idx = [];
-    // 断面プロファイル: [半径倍率, 頭頂→毛先の進み具合]
-    // ベースはヘルメット状の丸みでよいが、途中で膨らませない。
-    const prof = [[0.02, 0], [0.40, 0.05], [0.70, 0.13], [0.90, 0.24],
-      [0.985, 0.38], [1.0, 0.58], [0.99, 0.80], [0.965, 0.94], [0.93, 1.0]];
-    const profAt = (v) => {
-      for (let i = 1; i < prof.length; i++) {
-        if (v <= prof[i][1]) {
-          const t = (v - prof[i - 1][1]) / (prof[i][1] - prof[i - 1][1]);
-          return prof[i - 1][0] + (prof[i][0] - prof[i - 1][0]) * smooth01(t);
-        }
-      }
-      return prof[prof.length - 1][0];
+    const NA = 216, NV = 40, pos = [], idx = [];
+    // 髪の上部は頭と同じ楕円を少しだけ大きくした形にする。
+    // 頭 (半径 0.42 / 0.395 / 0.403) に対して各方向 +0.035 程度。
+    // 途中で半径を膨らませると、円にならず変に出っ張って見える。
+    const hairR = { x: 0.455, y: 0.43, z: 0.44 };
+    // 高さ y での水平方向の倍率。上部は楕円そのもの、
+    // 頭より下では毛先へ向けてわずかに細く落ちる。
+    const scaleAtY = (y) => {
+      if (y >= 0) return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
+      return 1 - 0.07 * smooth01(-y / 0.55);
     };
     for (let i = 0; i <= NA; i++) {
       const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
-      const a = Math.abs(Math.atan2(Math.sin(th), Math.cos(th)));
+      const signed = Math.atan2(Math.sin(th), Math.cos(th));
+      const a = Math.abs(signed);
       // 前髪の横一線から横髪へは、耳の後ろへ回り込む角度までかけて
       // なめらかにつなぐ。急に落とすと2段でガタガタして見える。
       // 耳の前では毛先を下げすぎず、耳が髪の前に出る形を保つ。
       let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.12) / 0.62);
       tip += (tipY.back - tipY.side) * smoother01((a - 1.85) / 0.9);
+      // 前髪のギザギザ: 山の先は横一線(tipY.front)にそろえたまま、
+      // 山と山の谷だけを浅く上げる。前に突き出す張り出しは付けない。
+      // 横髪へ移る角度では徐々に消し、耳の前・横髪の形は変えない。
+      const bangFade = 1 - smoother01((a - 0.98) / 0.24);
+      if (bangFade > 0) {
+        const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
+        tip += 0.06 * notch * bangFade;
+      }
       if (a >= 1.68) {
-        // 横〜後ろだけ毛先に緩い波を付ける。前髪には山を付けない。
+        // 横〜後ろの毛先には緩い波を付ける。
         const lock = 0.5 + 0.5 * Math.cos(th * 9);
         tip -= 0.03 * lock * smooth01((a - 1.68) / 0.3);
       }
-      const topY = 0.455;
+      const topY = hairR.y;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
-        // 上部は頭のドーム、下部は毛先へまっすぐ落ちる
-        const drop = v < 0.38 ? smooth01(v / 0.38) * 0.38 : v;
-        const y = topY + (tip - topY) * drop;
+        const y = topY + (tip - topY) * v;
         // 縦の毛束の溝は浅くする。深いと変に盛り上がって見える。
         const groove = 1 - 0.015 * (0.5 + 0.5 * Math.cos(th * 12))
-          * smooth01((v - 0.30) / 0.45);
-        const r = profAt(v) * groove;
-        // 前髪は前に突き出させず、頭の表面に沿わせる。
-        pos.push(Math.sin(th) * 0.455 * r,
+          * smooth01((0.12 - y) / 0.3);
+        const r = scaleAtY(y) * groove;
+        // 前髪も含め、上部は頭の表面に沿わせて前に突き出させない。
+        pos.push(Math.sin(th) * hairR.x * r,
           y,
-          Math.cos(th) * 0.445 * r - 0.01);
+          Math.cos(th) * hairR.z * r - 0.01);
       }
     }
     for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
@@ -565,6 +569,19 @@ function buildAvatar(cfg) {
     head.add(new THREE.Mesh(geo, hairMat));
   };
   hairShell();
+  // もみあげ: ボブ・ショート・ロングは耳の前に少しだけあると自然。
+  // 耳の前 (z が耳より前) に、先の細い毛束を垂らす。多くしない。
+  if (hs === 'bob' || hs === 'short' || hs === 'long') {
+    const len = hs === 'short' ? 0.30 : 0.38;
+    for (const sx of [-1, 1]) {
+      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.07, len, 12), hairMat);
+      burn.scale.set(0.62, 1, 0.42);
+      burn.rotation.x = Math.PI; // 先を下へ
+      burn.rotation.z = sx * 0.06;
+      burn.position.set(sx * 0.43, 0.16 - len / 2, 0.16);
+      head.add(burn);
+    }
+  }
   // 毛束: 結び目から毛先へ細くなる一続きの管。ツインテール/ポニーテール用。
   const hairTail = (points, r0, rootFrac = 0.55) => {
     const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
