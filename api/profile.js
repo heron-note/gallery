@@ -1,272 +1,272 @@
 // Vercel Function: /api/profile
-// ログインしたユーザーの個人設定 (名前・アバターの色/表示・音量) を
-// Neon に保存する。未ログイン時はクライアントが localStorage に保存する。
+// ログインと個人設定。ログイン方法は ID/pass (発行制・部屋権限付き) と
+// Google / Apple。どちらもアカウント単位で、後勝ち1セッション。
+// Googleログインだけでは部屋使用権限にならない。ID/passアカウントへ
+// Googleを連携すると、権限・プロフィールごとGoogleでも入れる。
 //
-// 認証: Google / Apple の ID トークンをサーバー側で検証 (JWKS 署名・
-// aud・iss・exp) してから、ランダムなセッショントークンを発行する。
-// DB にはセッショントークンの SHA-256 ハッシュだけを保存する。
-// クライアントが申告する sub / email は信用しない (なりすまし防止)。
-//
-//   POST {action:'login', provider:'Google'|'Apple', credential:'<id_token>'}
-//     -> {ok, sessionToken, user:{provider,name,sub,superuser}, profile|null}
-// メールアドレスは返さない・表示しない。スーパーユーザー判定は
-// 環境変数 GALLERY_SUPERUSER_EMAIL_SHA256 (小文字メールアドレスの
-// SHA-256) と検証済みIDトークンのメールをサーバー側で照合する。
-//   GET  Authorization: Bearer <sessionToken> -> {ok, profile|null}
-//   PUT  Authorization: Bearer <sessionToken> {profile} -> {ok, profile}
-//   POST {action:'logout'} Authorization: Bearer <sessionToken> -> {ok}
+//   POST {action:'login', provider:'Google'|'Apple', credential}
+//   POST {action:'login-password', loginId, password}
+//   POST {action:'change-password', currentPassword, newPassword} (要ログイン)
+//   POST {action:'link-google', credential}   (ID/passログイン中にGoogle連携)
+//   POST {action:'link-password', loginId, password} (Googleログイン中に連携)
+//   POST {action:'unlink-google'}             (要アカウントログイン)
+//   POST {action:'logout'}                    (要ログイン)
+//   GET / PUT 個人設定 (要ログイン、DB優先)
+import { createHash } from 'node:crypto';
+import { getStore, sanitizeDbError } from './_store.js';
+import {
+  accountUserKey, authFailureReason, bearerToken, clientIp, dummyPasswordHash,
+  followTokenForReplaced, hashPassword, isSuperuserClaims, issueSession,
+  linkIdentity, normalizeLoginId, publicUser, readBody, requireSession,
+  resolveIdentityAccount, sanitizeProfile, send, verifyIdToken, verifyPassword,
+} from './_auth.js';
 
-import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
+async function loginSuccess(store, res, { userKey, superuser, account, provider, name, sub }) {
+  const sessionToken = await issueSession(store, {
+    userKey, superuser, accountId: account ? account.accountId : null,
+  });
+  if (account) await store.touchLastLogin(account.accountId);
+  send(res, 200, {
+    ok: true, sessionToken,
+    user: publicUser({ provider, name, sub, superuser, account }),
+    profile: sanitizeProfile(await store.getProfile(userKey)),
+  });
+}
 
-const MAX_BODY_BYTES = 64 * 1024;
-const SESSION_DAYS = 30;
-
-const PROVIDERS = {
-  Google: {
-    jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
-    issuers: ['https://accounts.google.com', 'accounts.google.com'],
-    audience: () => process.env.GOOGLE_CLIENT_ID || '',
-  },
-  Apple: {
-    jwksUrl: 'https://appleid.apple.com/auth/keys',
-    issuers: ['https://appleid.apple.com'],
-    audience: () => process.env.APPLE_CLIENT_ID || '',
-  },
-};
-
-function send(res, status, obj) {
-  if (typeof res.status === 'function' && typeof res.json === 'function') {
-    res.status(status).json(obj);
-    return;
+async function passwordLogin(store, req, res, body) {
+  const loginId = normalizeLoginId(body.loginId);
+  const password = String(body.password || '');
+  const ipHash = createHash('sha256').update(clientIp(req)).digest('hex');
+  const idHash = createHash('sha256').update(loginId).digest('hex');
+  const entries = [
+    { key: 'idip:' + createHash('sha256').update(loginId + '|' + ipHash).digest('hex'), limit: 8 },
+    { key: 'id:' + idHash, limit: 25 },
+  ];
+  const keys = entries.map((e) => e.key);
+  if (await store.loginLocked(keys)) {
+    send(res, 429, { ok: false, reason: 'too-many-attempts' });
+    return null;
   }
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(obj));
-}
-
-async function readBody(req) {
-  if (req.body !== undefined && req.body !== null && req.body !== '') {
-    return typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
+  const account = loginId ? await store.getAccountByLoginId(loginId) : null;
+  const hash = account ? account.passwordHash : await dummyPasswordHash();
+  const passwordOk = password.length > 0 && password.length <= 256 &&
+    await verifyPassword(password, hash);
+  if (!account || account.status !== 'active' || !passwordOk) {
+    await store.recordLoginFailure(entries);
+    // IDの存在有無・停止中かどうかが分かる応答にしない
+    send(res, 401, { ok: false, reason: 'invalid-credentials' });
+    return null;
   }
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new Error('payload-too-large');
-    chunks.push(chunk);
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  return text ? JSON.parse(text) : {};
-}
-
-function normalizeDatabaseUrl(raw) {
-  let url = String(raw || '').trim();
-  url = url.replace(/^psql\s+/, '').replace(/^['"]|['"]$/g, '').trim();
-  try {
-    const u = new URL(url);
-    u.searchParams.delete('channel_binding');
-    if (!u.searchParams.get('sslmode')) u.searchParams.set('sslmode', 'require');
-    return u.toString();
-  } catch { return url; }
-}
-async function getSql() {
-  const url = normalizeDatabaseUrl(process.env.DATABASE_URL);
-  if (!url) return null;
-  const { neon } = await import('@neondatabase/serverless');
-  return neon(url);
-}
-async function ensureTables(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS user_profiles (
-    user_key text PRIMARY KEY, profile jsonb NOT NULL,
-    updated_at timestamptz NOT NULL DEFAULT now())`;
-  await sql`CREATE TABLE IF NOT EXISTS user_sessions (
-    token_hash text PRIMARY KEY, user_key text NOT NULL,
-    expires_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now())`;
-  await sql`ALTER TABLE user_sessions
-    ADD COLUMN IF NOT EXISTS is_superuser boolean NOT NULL DEFAULT false`;
-}
-
-/* ---------------- ID トークン検証 ---------------- */
-const jwksCache = new Map(); // url -> {keys, fetchedAt}
-async function fetchJwks(url, force) {
-  const cached = jwksCache.get(url);
-  if (!force && cached && Date.now() - cached.fetchedAt < 60 * 60 * 1000) return cached.keys;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('jwks-fetch-failed');
-  const data = await res.json();
-  const keys = Array.isArray(data.keys) ? data.keys : [];
-  jwksCache.set(url, { keys, fetchedAt: Date.now() });
-  return keys;
-}
-function b64urlJson(part) {
-  return JSON.parse(Buffer.from(part.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-}
-async function verifyIdToken(provider, credential) {
-  const cfg = PROVIDERS[provider];
-  if (!cfg) throw new Error('unknown-provider');
-  const audience = cfg.audience();
-  if (!audience) throw new Error('provider-not-configured');
-  const parts = String(credential || '').split('.');
-  if (parts.length !== 3) throw new Error('invalid-token');
-  const header = b64urlJson(parts[0]);
-  const claims = b64urlJson(parts[1]);
-  if (header.alg !== 'RS256' || !header.kid) throw new Error('invalid-token');
-  if (!cfg.issuers.includes(claims.iss)) throw new Error('invalid-issuer');
-  const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!auds.includes(audience)) throw new Error('invalid-audience');
-  const now = Math.floor(Date.now() / 1000);
-  if (!claims.exp || claims.exp <= now) throw new Error('token-expired');
-  if (!claims.sub) throw new Error('invalid-token');
-  let keys = await fetchJwks(cfg.jwksUrl, false);
-  let jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) {
-    keys = await fetchJwks(cfg.jwksUrl, true);
-    jwk = keys.find((k) => k.kid === header.kid);
-  }
-  if (!jwk) throw new Error('unknown-key');
-  const key = createPublicKey({ key: jwk, format: 'jwk' });
-  const signed = Buffer.from(parts[0] + '.' + parts[1]);
-  const signature = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-  if (!cryptoVerify('RSA-SHA256', signed, key, signature)) throw new Error('invalid-signature');
-  return claims;
-}
-
-/* ---------------- 個人設定の検証 ---------------- */
-const ENUMS = {
-  gender: ['female', 'male'],
-  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
-  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
-  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
-};
-const COLOR_FIELDS = ['skin', 'hairColor', 'topColor', 'bottomColor'];
-function sanitizeProfile(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const a = (raw.avatar && typeof raw.avatar === 'object' && !Array.isArray(raw.avatar)) ? raw.avatar : {};
-  const avatar = {
-    name: String(a.name == null ? '' : a.name).trim().slice(0, 16),
-    nameCustom: a.nameCustom === true,
-  };
-  for (const [field, allowed] of Object.entries(ENUMS)) {
-    avatar[field] = allowed.includes(a[field]) ? a[field] : allowed[0];
-  }
-  const fp = Math.trunc(Number(a.facePattern));
-  avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
-  for (const field of COLOR_FIELDS) {
-    avatar[field] = /^#[0-9a-fA-F]{6}$/.test(a[field] || '') ? a[field].toLowerCase() : null;
-  }
-  const volume = typeof raw.volume === 'number' && Number.isFinite(raw.volume)
-    ? Math.min(1, Math.max(0, raw.volume)) : 0.6;
-  return { avatar, volume, muted: raw.muted === true };
-}
-
-/* ---------------- セッション ---------------- */
-const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
-function bearerToken(req) {
-  const header = String((req.headers && req.headers.authorization) || '');
-  const m = header.match(/^Bearer\s+(.+)$/i);
-  return m ? m[1].trim() : '';
-}
-async function sessionInfo(sql, req) {
-  const token = bearerToken(req);
-  if (!token) return null;
-  const rows = await sql`SELECT user_key, is_superuser FROM user_sessions
-    WHERE token_hash = ${hashToken(token)} AND expires_at > now()`;
-  return rows.length
-    ? { userKey: rows[0].user_key, superuser: rows[0].is_superuser === true } : null;
-}
-// スーパーユーザー: 指定Googleアカウントのみ。メールアドレス自体は
-// コード・DB・画面のどこにも置かず、環境変数のハッシュと照合する。
-function isSuperuserClaims(provider, claims) {
-  const expected = String(process.env.GALLERY_SUPERUSER_EMAIL_SHA256 || 'a3b41c9458d5fd5c027ccf0b12538908e5faee277ba6e99188ce863c4b984c01').trim().toLowerCase();
-  if (provider !== 'Google' || !expected) return false;
-  if (!(claims.email_verified === true || claims.email_verified === 'true')) return false;
-  const email = String(claims.email || '').trim().toLowerCase();
-  if (!email) return false;
-  const actual = createHash('sha256').update(email).digest('hex');
-  if (actual.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
-}
-async function loadProfile(sql, userKey) {
-  const rows = await sql`SELECT profile FROM user_profiles WHERE user_key = ${userKey}`;
-  return rows.length ? sanitizeProfile(rows[0].profile) : null;
+  await store.clearLoginFailures(keys);
+  return account;
 }
 
 export default async function handler(req, res) {
   try {
-    const sql = await getSql();
-    if (!sql) { send(res, 200, { ok: false, reason: 'no-database' }); return; }
-    await ensureTables(sql);
+    const store = await getStore();
+    if (store.kind === 'none') { send(res, 200, { ok: false, reason: 'no-database' }); return; }
 
-    if (req.method === 'GET') {
-      const session = await sessionInfo(sql, req);
-      if (!session) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
-      send(res, 200, { ok: true, superuser: session.superuser,
-        profile: await loadProfile(sql, session.userKey) });
-      return;
-    }
-
-    if (req.method === 'PUT') {
-      const session = await sessionInfo(sql, req);
-      if (!session) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
-      const userKey = session.userKey;
+    if (req.method === 'GET' || req.method === 'PUT') {
+      const { session } = await requireSession(store, req);
+      if (session.status !== 'valid') {
+        const followToken = await followTokenForReplaced(store, req, session);
+        send(res, 401, {
+          ok: false, reason: authFailureReason(session),
+          ...(followToken ? { followToken } : {}),
+        });
+        return;
+      }
+      if (req.method === 'GET') {
+        send(res, 200, {
+          ok: true, superuser: session.superuser,
+          user: publicUser({
+            provider: session.account ? 'ID/pass' : session.userKey.split(':')[0],
+            name: '', sub: '', superuser: session.superuser, account: session.account,
+          }),
+          profile: sanitizeProfile(await store.getProfile(session.userKey)),
+        });
+        return;
+      }
       const body = await readBody(req);
       const profile = sanitizeProfile(body && body.profile ? body.profile : body);
       if (!profile) { send(res, 400, { ok: false, reason: 'invalid-profile' }); return; }
-      await sql`INSERT INTO user_profiles (user_key, profile, updated_at)
-        VALUES (${userKey}, ${JSON.stringify(profile)}::jsonb, now())
-        ON CONFLICT (user_key) DO UPDATE
-          SET profile = EXCLUDED.profile, updated_at = now()`;
+      await store.putProfile(session.userKey, profile);
       send(res, 200, { ok: true, profile });
       return;
     }
 
-    if (req.method === 'POST') {
-      const body = await readBody(req);
-      if (body && body.action === 'logout') {
-        const token = bearerToken(req);
-        if (token) await sql`DELETE FROM user_sessions WHERE token_hash = ${hashToken(token)}`;
-        send(res, 200, { ok: true });
-        return;
+    if (req.method !== 'POST') {
+      res.setHeader?.('Allow', 'GET, PUT, POST');
+      send(res, 405, { ok: false, reason: 'method-not-allowed' });
+      return;
+    }
+    const body = await readBody(req);
+    const action = String((body && body.action) || '');
+
+    if (action === 'logout') {
+      const token = bearerToken(req);
+      const session = await store.getSession(token);
+      if (session && session.status === 'valid') await store.revokeSession(token);
+      if (session && session.status === 'valid' && session.userKey) {
+        // 追従側へ即座に終了を伝えるため在室表示も消す
+        await store.revokeUserSessions(session.userKey, { reason: 'replaced' })
+          .catch(() => {});
       }
-      if (body && body.action === 'login') {
-        const provider = String(body.provider || '');
-        let claims;
-        try {
-          claims = await verifyIdToken(provider, body.credential);
-        } catch (e) {
-          const reason = e && e.message === 'provider-not-configured'
-            ? 'provider-not-configured' : 'invalid-credential';
-          send(res, 401, { ok: false, reason });
-          return;
-        }
-        const userKey = provider + ':' + claims.sub;
-        const sessionToken = randomBytes(32).toString('base64url');
-        const expires = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
-        await sql`DELETE FROM user_sessions WHERE expires_at <= now()`;
-        const superuser = isSuperuserClaims(provider, claims);
-        await sql`INSERT INTO user_sessions (token_hash, user_key, expires_at, is_superuser)
-          VALUES (${hashToken(sessionToken)}, ${userKey}, ${expires}::timestamptz, ${superuser})`;
-        send(res, 200, {
-          ok: true,
-          sessionToken,
-          user: {
-            provider,
-            name: String(claims.name || ''),
-            sub: String(claims.sub),
-            superuser,
-          },
-          profile: await loadProfile(sql, userKey),
-        });
-        return;
-      }
-      send(res, 400, { ok: false, reason: 'invalid-action' });
+      send(res, 200, { ok: true });
       return;
     }
 
-    res.setHeader?.('Allow', 'GET, PUT, POST');
-    send(res, 405, { ok: false, reason: 'method-not-allowed' });
+    if (action === 'login-password') {
+      const account = await passwordLogin(store, req, res, body);
+      if (!account) return;
+      await loginSuccess(store, res, {
+        userKey: accountUserKey(account.accountId), superuser: false,
+        account, provider: 'ID/pass', name: account.displayName, sub: '',
+      });
+      return;
+    }
+
+    if (action === 'login') {
+      const provider = String(body.provider || '');
+      let claims;
+      try {
+        claims = await verifyIdToken(provider, body.credential);
+      } catch (e) {
+        send(res, 401, {
+          ok: false,
+          reason: e && e.message === 'provider-not-configured'
+            ? 'provider-not-configured' : 'invalid-credential',
+        });
+        return;
+      }
+      const superuser = isSuperuserClaims(provider, claims);
+      const linked = await resolveIdentityAccount(store, provider, String(claims.sub));
+      if (linked && linked.status === 'active') {
+        await loginSuccess(store, res, {
+          userKey: accountUserKey(linked.accountId), superuser,
+          account: linked, provider, name: claims.name || '', sub: String(claims.sub),
+        });
+        return;
+      }
+      if (linked && linked.status !== 'active' && !superuser) {
+        send(res, 401, { ok: false, reason: 'invalid-credential' });
+        return;
+      }
+      // 未連携Google: プロフィール保存のみ。部屋使用権限は付かない。
+      await loginSuccess(store, res, {
+        userKey: provider + ':' + claims.sub, superuser,
+        account: null, provider, name: claims.name || '', sub: String(claims.sub),
+      });
+      return;
+    }
+
+    // 以降はログイン必須
+    const { token, session } = await requireSession(store, req);
+    if (session.status !== 'valid') {
+      const followToken = await followTokenForReplaced(store, req, session);
+      send(res, 401, {
+        ok: false, reason: authFailureReason(session),
+        ...(followToken ? { followToken } : {}),
+      });
+      return;
+    }
+
+    if (action === 'change-password') {
+      if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
+      const current = String(body.currentPassword || '');
+      const next = String(body.newPassword || '');
+      if (next.length < 10 || next.length > 256) {
+        send(res, 400, { ok: false, reason: 'weak-password' });
+        return;
+      }
+      const account = await store.getAccountById(session.account.accountId);
+      if (!account || !(await verifyPassword(current, account.passwordHash))) {
+        send(res, 401, { ok: false, reason: 'invalid-credentials' });
+        return;
+      }
+      await store.updateAccountPassword(account.accountId, await hashPassword(next));
+      // 他セッションを無効化する (現在のセッションだけ残す)
+      await store.revokeUserSessions(session.userKey, {
+        exceptToken: token, reason: 'credentials-changed',
+      });
+      send(res, 200, { ok: true });
+      return;
+    }
+
+    if (action === 'link-google') {
+      if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
+      let claims;
+      try {
+        claims = await verifyIdToken('Google', body.credential);
+      } catch (e) {
+        send(res, 401, { ok: false, reason: 'invalid-credential' });
+        return;
+      }
+      const result = await linkIdentity(
+        store, session.account.accountId, 'Google', String(claims.sub));
+      if (!result.ok) {
+        send(res, 409, { ok: false, reason: 'identity-already-linked' });
+        return;
+      }
+      const account = await store.getAccountById(session.account.accountId);
+      send(res, 200, {
+        ok: true,
+        user: publicUser({
+          provider: 'ID/pass', name: account.displayName, sub: '',
+          superuser: session.superuser, account,
+        }),
+      });
+      return;
+    }
+
+    if (action === 'link-password') {
+      // Googleログイン中 (未連携) にID/passを入力して連携する経路
+      if (session.account) { send(res, 409, { ok: false, reason: 'already-linked' }); return; }
+      const sep = session.userKey.indexOf(':');
+      const provider = session.userKey.slice(0, sep);
+      const subject = session.userKey.slice(sep + 1);
+      if (!['Google', 'Apple'].includes(provider) || !subject) {
+        send(res, 403, { ok: false, reason: 'no-account' });
+        return;
+      }
+      const account = await passwordLogin(store, req, res, body);
+      if (!account) return;
+      const result = await linkIdentity(store, account.accountId, provider, subject);
+      if (!result.ok) {
+        send(res, 409, { ok: false, reason: 'identity-already-linked' });
+        return;
+      }
+      // プロフィールはアカウント側を正とし、無ければGoogle側を引き継ぐ
+      const accountKey = accountUserKey(account.accountId);
+      if (!(await store.getProfile(accountKey))) {
+        const googleProfile = await store.getProfile(session.userKey);
+        if (googleProfile) await store.putProfile(accountKey, googleProfile);
+      }
+      const fresh = await store.getAccountById(account.accountId);
+      await loginSuccess(store, res, {
+        userKey: accountKey, superuser: session.superuser,
+        account: fresh, provider, name: fresh.displayName, sub: subject,
+      });
+      return;
+    }
+
+    if (action === 'unlink-google') {
+      if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
+      await store.unlinkIdentity(session.account.accountId, 'Google');
+      const account = await store.getAccountById(session.account.accountId);
+      send(res, 200, {
+        ok: true,
+        user: publicUser({
+          provider: 'ID/pass', name: account.displayName, sub: '',
+          superuser: session.superuser, account,
+        }),
+      });
+      return;
+    }
+
+    send(res, 400, { ok: false, reason: 'invalid-action' });
   } catch (err) {
+    console.error('gallery profile error:', sanitizeDbError(err));
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';
     send(res, reason === 'payload-too-large' ? 413 : 500, { ok: false, reason });
   }

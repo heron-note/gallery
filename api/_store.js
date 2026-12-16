@@ -1,0 +1,1043 @@
+// データ保存層: Neon (本番) とメモリ (ローカル確認・テスト) で同じ操作を提供する。
+// アカウント・セッション・部屋割り当て・共有状態・presence をここに集約し、
+// ハンドラ側はログイン方法 (ID/pass・Google) に依存しないアカウント単位で扱う。
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+
+export const STATE_KEY = 'gallery-state-v1';
+export const CHAT_RADIUS = 8;
+export const CHAT_MAX_CHARS = 120;
+const CHAT_MIN_INTERVAL_MS = 1500;
+const CHAT_MAX_PER_MINUTE = 8;
+const PRESENCE_VISIBLE_SEC = 12;
+const PRESENCE_DELETE_SEC = 20;
+export const SESSION_DAYS = 30;
+
+export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
+export const accountHashOf = (userKey) => createHash('sha256').update(String(userKey)).digest('hex');
+const pad2 = (n) => String(n).padStart(2, '0');
+const clone = (v) => JSON.parse(JSON.stringify(v));
+
+export function emptyExhibits() {
+  const colors = ['#7fb3d5', '#f2b880', '#a3b8e8', '#b8e0c8', '#e8b8d0', '#f7dc6f', '#f5b7b1', '#aed6f1'];
+  return colors.map((color) => ({ title: '', url: '', imageUrl: '', dataUrl: '', color }));
+}
+export function defaultSpace(name, owner, occupied) {
+  return {
+    name: name || '', owner: owner || '', occupied: occupied === true,
+    sign: occupied ? (name || '') : '', wallColor: '#efe6d8',
+    bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits(),
+  };
+}
+export function seedState() {
+  const room = defaultSpace('へろんの部屋', 'へろん', true);
+  room.wallColor = '#f3e2c7';
+  room.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
+  room.exhibits = [
+    { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
+    { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '/api/asset?name=lore-ep01.jpg', dataUrl: '', color: '#f2b880' },
+    { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '/api/asset?name=lore-ep02.jpg', dataUrl: '', color: '#a3b8e8' },
+    { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '/api/asset?name=note-voicechanger.jpg', dataUrl: '', color: '#b8e0c8' },
+    { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '/api/asset?name=note-voice.jpg', dataUrl: '', color: '#e8b8d0' },
+    { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '/api/asset?name=factory-20261215-1.jpg', dataUrl: '', color: '#f7dc6f' },
+    { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '/api/asset?name=factory-20261215-2.jpg', dataUrl: '', color: '#f5b7b1' },
+    { title: '工場画像 2026-12-16', url: '', imageUrl: '/api/asset?name=factory-20261216.jpg', dataUrl: '', color: '#aed6f1' },
+  ];
+  return { version: 1, rooms: { '01': room }, booths: {} };
+}
+export function stripPersonal(state) {
+  if (state && typeof state === 'object' && !Array.isArray(state)) {
+    delete state.avatar; delete state.volume; delete state.muted;
+  }
+  return state;
+}
+
+function cleanText(v, max) {
+  return String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max);
+}
+function cleanUrl(v, max) {
+  const url = cleanText(v, max || 2048);
+  if (!url) return '';
+  if (/^https?:\/\/[^\s]+$/i.test(url)) return url;
+  if (/^\/api\/asset\?[A-Za-z0-9_=&%.-]+$/.test(url)) return url;
+  return '';
+}
+function cleanDataUrl(v, kinds, max) {
+  const url = String(v || '');
+  if (!url || url.length > max) return '';
+  const m = url.match(/^data:([a-z]+\/[a-z0-9.+-]+);base64,[A-Za-z0-9+/=]+$/i);
+  return m && kinds.includes(m[1].toLowerCase().split('/')[0]) ? url : '';
+}
+const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLowerCase() : fallback);
+// 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
+// この形では受け付けないため、差分検証は構造的に行われる。
+export function sanitizeSpace(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const bgm = (raw.bgm && typeof raw.bgm === 'object') ? raw.bgm : {};
+  const exhibits = Array.isArray(raw.exhibits) ? raw.exhibits : [];
+  return {
+    name: cleanText(raw.name, 60),
+    owner: cleanText(raw.owner, 40),
+    occupied: raw.occupied === true,
+    sign: cleanText(raw.sign, 60),
+    wallColor: cleanColor(raw.wallColor, '#efe6d8'),
+    bgm: {
+      title: cleanText(bgm.title, 120),
+      url: cleanUrl(bgm.url),
+      dataUrl: cleanDataUrl(bgm.dataUrl, ['audio'], 9 * 1024 * 1024),
+    },
+    exhibits: emptyExhibits().map((d, i) => {
+      const ex = (exhibits[i] && typeof exhibits[i] === 'object') ? exhibits[i] : {};
+      return {
+        title: cleanText(ex.title, 160),
+        url: cleanUrl(ex.url),
+        imageUrl: cleanUrl(ex.imageUrl),
+        dataUrl: cleanDataUrl(ex.dataUrl, ['image'], 4 * 1024 * 1024),
+        color: cleanColor(ex.color, d.color),
+      };
+    }),
+  };
+}
+
+function accountFromRow(r, includeHash) {
+  if (!r) return null;
+  const out = {
+    accountId: r.account_id, loginId: r.login_id, displayName: r.display_name,
+    memo: r.memo || '', roomId: r.room_id || null,
+    releasedRoomId: r.released_room_id || null, status: r.status,
+    googleLinked: r.google_linked === true,
+    createdAt: r.created_at || null, lastLoginAt: r.last_login_at || null,
+    passwordChangedAt: r.password_changed_at || null,
+  };
+  if (includeHash) out.passwordHash = r.password_hash;
+  return out;
+}
+function normalizeDatabaseUrl(raw) {
+  let url = String(raw || '').trim();
+  url = url.replace(/^psql\s+/, '').replace(/^['"]|['"]$/g, '').trim();
+  try {
+    const u = new URL(url);
+    u.searchParams.delete('channel_binding');
+    if (!u.searchParams.get('sslmode')) u.searchParams.set('sslmode', 'require');
+    return u.toString();
+  } catch { return url; }
+}
+export function sanitizeDbError(err) {
+  let msg = String((err && err.message) || err || 'unknown');
+  msg = msg.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[database-url]');
+  msg = msg.replace(/password=[^\s&]+/gi, 'password=[redacted]');
+  return msg.slice(0, 300);
+}
+
+/* ---------------- Neon 実装 ---------------- */
+class NeonStore {
+  constructor(sql) { this.sql = sql; this.kind = 'neon'; this.ready = null; }
+  async ensure() {
+    if (!this.ready) {
+      this.ready = (async () => {
+        const sql = this.sql;
+        await sql`CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value jsonb NOT NULL)`;
+        await sql`CREATE TABLE IF NOT EXISTS user_profiles (
+          user_key text PRIMARY KEY, profile jsonb NOT NULL,
+          updated_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE TABLE IF NOT EXISTS user_sessions (
+          token_hash text PRIMARY KEY, user_key text NOT NULL,
+          expires_at timestamptz NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`ALTER TABLE user_sessions
+          ADD COLUMN IF NOT EXISTS is_superuser boolean NOT NULL DEFAULT false`;
+        await sql`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS account_id text`;
+        await sql`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoked_at timestamptz`;
+        await sql`ALTER TABLE user_sessions ADD COLUMN IF NOT EXISTS revoke_reason text`;
+        await sql`CREATE INDEX IF NOT EXISTS user_sessions_user_idx
+          ON user_sessions (user_key) WHERE revoked_at IS NULL`;
+        await sql`CREATE TABLE IF NOT EXISTS accounts (
+          account_id text PRIMARY KEY,
+          login_id text NOT NULL UNIQUE,
+          display_name text NOT NULL,
+          memo text NOT NULL DEFAULT '',
+          password_hash text NOT NULL,
+          room_id text UNIQUE,
+          released_room_id text,
+          status text NOT NULL DEFAULT 'active',
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          last_login_at timestamptz,
+          password_changed_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE TABLE IF NOT EXISTS account_identities (
+          provider text NOT NULL, subject text NOT NULL,
+          account_id text NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (provider, subject),
+          UNIQUE (account_id, provider))`;
+        await sql`CREATE TABLE IF NOT EXISTS login_attempts (
+          attempt_key text PRIMARY KEY, failures int NOT NULL DEFAULT 0,
+          window_start timestamptz NOT NULL DEFAULT now(),
+          locked_until timestamptz, updated_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE TABLE IF NOT EXISTS presence (
+          session_id text PRIMARY KEY, name text NOT NULL, avatar jsonb NOT NULL,
+          floor int NOT NULL, x double precision NOT NULL, z double precision NOT NULL,
+          yaw double precision NOT NULL, moving boolean NOT NULL DEFAULT false,
+          updated_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS account_hash text`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS pitch double precision NOT NULL DEFAULT 0.32`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS cam_yaw double precision NOT NULL DEFAULT 0`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS cam_dist double precision NOT NULL DEFAULT 6.2`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS first_person boolean NOT NULL DEFAULT false`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS touring boolean NOT NULL DEFAULT false`;
+        await sql`CREATE TABLE IF NOT EXISTS follow_tokens (
+          token_hash text PRIMARY KEY, user_key text NOT NULL, account_id text,
+          presence_session_id text, expires_at timestamptz NOT NULL,
+          last_poll_at timestamptz, last_target_seen_at timestamptz,
+          revoked_at timestamptz, created_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE INDEX IF NOT EXISTS follow_tokens_user_idx
+          ON follow_tokens (user_key) WHERE revoked_at IS NULL`;
+        await sql`CREATE INDEX IF NOT EXISTS presence_account_idx ON presence (account_hash)`;
+        await sql`CREATE TABLE IF NOT EXISTS chat_messages (
+          id bigserial PRIMARY KEY, session_id text NOT NULL, name text NOT NULL,
+          text text NOT NULL, floor int NOT NULL,
+          x double precision NOT NULL, z double precision NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE INDEX IF NOT EXISTS chat_messages_created_idx
+          ON chat_messages (created_at)`;
+        await sql`CREATE INDEX IF NOT EXISTS chat_messages_session_idx
+          ON chat_messages (session_id, created_at)`;
+        await sql`INSERT INTO kv (key, value) VALUES (${STATE_KEY}, ${JSON.stringify(seedState())}::jsonb)
+          ON CONFLICT (key) DO NOTHING`;
+      })().catch((e) => { this.ready = null; throw e; });
+    }
+    return this.ready;
+  }
+
+  async getState() {
+    await this.ensure();
+    const rows = await this.sql`SELECT value FROM kv WHERE key = ${STATE_KEY}`;
+    if (!rows.length) return { state: seedState(), source: 'neon-seed', database: true };
+    return { state: stripPersonal(clone(rows[0].value)), source: 'neon', database: true };
+  }
+  async putSpace(kind, id, space) {
+    await this.ensure();
+    const section = kind === 'room' ? 'rooms' : 'booths';
+    const rows = await this.sql`
+      UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY[${section}], COALESCE(value -> ${section}, '{}'::jsonb), true),
+        ARRAY[${section}, ${id}], ${JSON.stringify(space)}::jsonb, true)
+      WHERE key = ${STATE_KEY} RETURNING value`;
+    return stripPersonal(clone(rows[0].value));
+  }
+  async getProfile(userKey) {
+    await this.ensure();
+    const rows = await this.sql`SELECT profile FROM user_profiles WHERE user_key = ${userKey}`;
+    return rows.length ? rows[0].profile : null;
+  }
+  async putProfile(userKey, profile) {
+    await this.ensure();
+    await this.sql`INSERT INTO user_profiles (user_key, profile, updated_at)
+      VALUES (${userKey}, ${JSON.stringify(profile)}::jsonb, now())
+      ON CONFLICT (user_key) DO UPDATE SET profile = EXCLUDED.profile, updated_at = now()`;
+  }
+
+  // 後勝ち1セッション: 同一アカウントの旧セッションを失効させてから新規を入れる。
+  // アカウント単位の advisory lock で同時ログインでも最終的に1つだけ残る。
+  async createSession({ userKey, superuser, accountId, token }) {
+    await this.ensure();
+    const sql = this.sql;
+    const expires = new Date(Date.now() + SESSION_DAYS * 24 * 3600 * 1000).toISOString();
+    await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext(${'session:' + userKey}))`,
+      sql`UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'replaced'
+          WHERE user_key = ${userKey} AND revoked_at IS NULL AND expires_at > now()`,
+      sql`DELETE FROM user_sessions
+          WHERE expires_at <= now() - interval '7 days'
+             OR revoked_at < now() - interval '7 days'`,
+      sql`INSERT INTO user_sessions (token_hash, user_key, account_id, expires_at, is_superuser)
+          VALUES (${hashToken(token)}, ${userKey}, ${accountId || null},
+                  ${expires}::timestamptz, ${superuser === true})`,
+      sql`DELETE FROM presence WHERE account_hash = ${accountHashOf(userKey)}`,
+    ]);
+    return token;
+  }
+  async getSession(token) {
+    if (!token) return { status: 'invalid' };
+    await this.ensure();
+    const rows = await this.sql`
+      SELECT s.user_key, s.is_superuser, s.expires_at, s.revoked_at, s.revoke_reason,
+             a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
+             a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
+             a.password_changed_at,
+             EXISTS (SELECT 1 FROM account_identities i
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+      FROM user_sessions s
+      LEFT JOIN accounts a ON a.account_id = s.account_id
+      WHERE s.token_hash = ${hashToken(token)}`;
+    if (!rows.length) return { status: 'invalid' };
+    const r = rows[0];
+    const base = {
+      userKey: r.user_key, superuser: r.is_superuser === true,
+      account: r.account_id ? accountFromRow(r, false) : null,
+    };
+    if (r.revoked_at) {
+      const reason = ['replaced', 'credentials-changed', 'account-suspended'].includes(r.revoke_reason)
+        ? r.revoke_reason : 'invalid';
+      return { status: reason, ...base };
+    }
+    if (new Date(r.expires_at).getTime() <= Date.now()) return { status: 'expired', ...base };
+    if (base.account && base.account.status !== 'active') {
+      return { status: 'account-suspended', ...base };
+    }
+    return { status: 'valid', ...base };
+  }
+  async revokeSession(token) {
+    await this.ensure();
+    if (token) await this.sql`DELETE FROM user_sessions WHERE token_hash = ${hashToken(token)}`;
+  }
+  async revokeUserSessions(userKey, { exceptToken, reason } = {}) {
+    await this.ensure();
+    const exceptHash = exceptToken ? hashToken(exceptToken) : '';
+    await this.sql`UPDATE user_sessions
+      SET revoked_at = now(), revoke_reason = ${reason || 'replaced'}
+      WHERE user_key = ${userKey} AND revoked_at IS NULL AND expires_at > now()
+        AND token_hash <> ${exceptHash}`;
+    if (!exceptToken) {
+      await this.sql`DELETE FROM presence WHERE account_hash = ${accountHashOf(userKey)}`;
+    }
+  }
+
+  async getAccountByLoginId(loginId) {
+    await this.ensure();
+    const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
+             a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
+             a.password_changed_at,
+             EXISTS (SELECT 1 FROM account_identities i
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+      FROM accounts a WHERE a.login_id = ${loginId}`;
+    return rows.length ? accountFromRow(rows[0], true) : null;
+  }
+  async getAccountById(accountId) {
+    await this.ensure();
+    const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
+             a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
+             a.password_changed_at,
+             EXISTS (SELECT 1 FROM account_identities i
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+      FROM accounts a WHERE a.account_id = ${accountId}`;
+    return rows.length ? accountFromRow(rows[0], true) : null;
+  }
+  async listAccounts() {
+    await this.ensure();
+    const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
+             a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
+             a.password_changed_at,
+             EXISTS (SELECT 1 FROM account_identities i
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+      FROM accounts a ORDER BY a.created_at ASC`;
+    return rows.map((r) => accountFromRow(r, false));
+  }
+  // 発行と空き部屋割り当てと共有状態への反映を1トランザクションで行う。
+  async issueAccount({ displayName, memo, loginId, passwordHash }) {
+    await this.ensure();
+    const sql = this.sql;
+    const accountId = randomUUID();
+    const room = defaultSpace(displayName + 'の部屋', displayName, true);
+    const results = await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+      sql`
+        WITH free AS (
+          SELECT lpad(n::text, 2, '0') AS room_id
+          FROM generate_series(1, 75) AS n
+          WHERE NOT EXISTS (
+              SELECT 1 FROM accounts a
+              WHERE a.room_id = lpad(n::text, 2, '0') AND a.status <> 'released')
+            AND COALESCE((
+              SELECT (kv.value -> 'rooms' -> lpad(n::text, 2, '0') ->> 'occupied')::boolean
+              FROM kv WHERE kv.key = ${STATE_KEY}), false) = false
+          ORDER BY n ASC LIMIT 1
+        ), ins AS (
+          INSERT INTO accounts (account_id, login_id, display_name, memo, password_hash, room_id)
+          SELECT ${accountId}, ${loginId}, ${displayName}, ${memo}, ${passwordHash}, room_id
+          FROM free RETURNING account_id, room_id
+        ), upd AS (
+          UPDATE kv SET value = jsonb_set(
+            jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+            ARRAY['rooms', (SELECT room_id FROM ins)], ${JSON.stringify(room)}::jsonb, true)
+          WHERE key = ${STATE_KEY} AND EXISTS (SELECT 1 FROM ins)
+          RETURNING value
+        )
+        SELECT account_id, room_id FROM ins`,
+    ]);
+    const rows = results[1];
+    if (!rows.length) return { error: 'no-vacancy' };
+    return { account: await this.getAccountById(rows[0].account_id) };
+  }
+  async updateAccountPassword(accountId, passwordHash) {
+    await this.ensure();
+    await this.sql`UPDATE accounts SET password_hash = ${passwordHash},
+      password_changed_at = now(), updated_at = now() WHERE account_id = ${accountId}`;
+  }
+  async touchLastLogin(accountId) {
+    await this.ensure();
+    await this.sql`UPDATE accounts SET last_login_at = now(), updated_at = now()
+      WHERE account_id = ${accountId}`;
+  }
+  async setAccountStatus(accountId, status) {
+    await this.ensure();
+    const sql = this.sql;
+    if (status === 'released') {
+      const account = await this.getAccountById(accountId);
+      if (!account) return null;
+      const roomId = account.roomId;
+      const cleared = roomId ? defaultSpace('部屋' + roomId, '', false) : null;
+      const queries = [
+        sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+        sql`UPDATE accounts SET status = 'released', released_room_id = ${roomId},
+            room_id = NULL, updated_at = now() WHERE account_id = ${accountId}`,
+        sql`DELETE FROM account_identities WHERE account_id = ${accountId}`,
+        sql`UPDATE user_sessions SET revoked_at = now(), revoke_reason = 'account-suspended'
+            WHERE account_id = ${accountId} AND revoked_at IS NULL AND expires_at > now()`,
+        sql`DELETE FROM presence WHERE account_hash = ${accountHashOf('account:' + accountId)}`,
+      ];
+      if (roomId) {
+        queries.push(sql`UPDATE kv SET value = jsonb_set(
+          jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+          ARRAY['rooms', ${roomId}], ${JSON.stringify(cleared)}::jsonb, true)
+          WHERE key = ${STATE_KEY}`);
+      }
+      await sql.transaction(queries);
+      return this.getAccountById(accountId);
+    }
+    await this.sql`UPDATE accounts SET status = ${status}, updated_at = now()
+      WHERE account_id = ${accountId}`;
+    if (status === 'suspended') {
+      await this.revokeUserSessions('account:' + accountId, { reason: 'account-suspended' });
+    }
+    return this.getAccountById(accountId);
+  }
+  async getIdentity(provider, subject) {
+    await this.ensure();
+    const rows = await this.sql`SELECT account_id, provider, subject
+      FROM account_identities WHERE provider = ${provider} AND subject = ${subject}`;
+    return rows.length
+      ? { accountId: rows[0].account_id, provider: rows[0].provider, subject: rows[0].subject }
+      : null;
+  }
+  async linkIdentity(accountId, provider, subject) {
+    await this.ensure();
+    try {
+      const rows = await this.sql`INSERT INTO account_identities (provider, subject, account_id)
+        VALUES (${provider}, ${subject}, ${accountId})
+        ON CONFLICT DO NOTHING RETURNING account_id`;
+      if (rows.length) return { ok: true };
+    } catch (e) { /* 競合は下の確認で判定する */ }
+    const existing = await this.getIdentity(provider, subject);
+    if (existing && existing.accountId === accountId) return { ok: true, already: true };
+    return { ok: false, error: 'identity-already-linked' };
+  }
+  async unlinkIdentity(accountId, provider) {
+    await this.ensure();
+    await this.sql`DELETE FROM account_identities
+      WHERE account_id = ${accountId} AND provider = ${provider}`;
+  }
+
+  async loginLocked(keys) {
+    await this.ensure();
+    const rows = await this.sql`SELECT attempt_key FROM login_attempts
+      WHERE attempt_key = ANY(${keys}) AND locked_until > now()`;
+    return rows.length > 0;
+  }
+  async recordLoginFailure(entries) {
+    await this.ensure();
+    const sql = this.sql;
+    const queries = [sql`SELECT pg_advisory_xact_lock(hashtext(${'login:' + entries[0].key}))`];
+    for (const e of entries) {
+      queries.push(sql`
+        INSERT INTO login_attempts (attempt_key, failures, window_start, locked_until, updated_at)
+        VALUES (${e.key}, 1, now(), NULL, now())
+        ON CONFLICT (attempt_key) DO UPDATE SET
+          failures = CASE WHEN login_attempts.window_start < now() - interval '15 minutes'
+                          THEN 1 ELSE login_attempts.failures + 1 END,
+          window_start = CASE WHEN login_attempts.window_start < now() - interval '15 minutes'
+                              THEN now() ELSE login_attempts.window_start END,
+          locked_until = CASE
+            WHEN (CASE WHEN login_attempts.window_start < now() - interval '15 minutes'
+                       THEN 1 ELSE login_attempts.failures + 1 END) >= ${e.limit}
+            THEN now() + interval '15 minutes' ELSE login_attempts.locked_until END,
+          updated_at = now()`);
+    }
+    await sql.transaction(queries);
+  }
+  async clearLoginFailures(keys) {
+    await this.ensure();
+    await this.sql`DELETE FROM login_attempts WHERE attempt_key = ANY(${keys})`;
+  }
+
+
+  // 追従トークン: 置き換えられた旧セッション本人だけに発行する読み取り専用権限。
+  // 操作・編集・プロフィール保存には使えない。期限12時間、同一アカウント最大3件。
+  async issueFollowToken(userKey, accountId, presenceSessionId) {
+    await this.ensure();
+    const sql = this.sql;
+    const token = randomBytes(32).toString('base64url');
+    const expires = new Date(Date.now() + 12 * 3600 * 1000).toISOString();
+    await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext(${'follow:' + userKey}))`,
+      sql`UPDATE follow_tokens SET revoked_at = now()
+          WHERE user_key = ${userKey} AND revoked_at IS NULL
+            AND presence_session_id = ${presenceSessionId || ''}`,
+      sql`UPDATE follow_tokens SET revoked_at = now()
+          WHERE token_hash IN (
+            SELECT token_hash FROM follow_tokens
+            WHERE user_key = ${userKey} AND revoked_at IS NULL AND expires_at > now()
+            ORDER BY created_at DESC OFFSET 2)`,
+      sql`INSERT INTO follow_tokens
+          (token_hash, user_key, account_id, presence_session_id, expires_at, last_target_seen_at)
+          VALUES (${hashToken(token)}, ${userKey}, ${accountId || null},
+                  ${presenceSessionId || null}, ${expires}::timestamptz, now())`,
+    ]);
+    return token;
+  }
+  async revokeFollowToken(token) {
+    await this.ensure();
+    if (token) {
+      await this.sql`UPDATE follow_tokens SET revoked_at = now()
+        WHERE token_hash = ${hashToken(token)} AND revoked_at IS NULL`;
+    }
+  }
+  async pollFollow(input, token) {
+    await this.ensure();
+    const sql = this.sql;
+    const rows = await sql`SELECT user_key, account_id, expires_at, revoked_at,
+        last_target_seen_at
+      FROM follow_tokens WHERE token_hash = ${hashToken(token || '')}`;
+    if (!rows.length || rows[0].revoked_at ||
+        new Date(rows[0].expires_at).getTime() <= Date.now()) {
+      return { ok: true, source: 'neon', follow: { status: 'invalid' },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    const userKey = rows[0].user_key;
+    const accountHash = accountHashOf(userKey);
+    const sessions = await sql`SELECT 1 AS ok FROM user_sessions
+      WHERE user_key = ${userKey} AND revoked_at IS NULL AND expires_at > now() LIMIT 1`;
+    const targets = await sql`
+      SELECT session_id, name, avatar, floor, x, z, yaw, moving,
+             pitch, cam_yaw, cam_dist, first_person, touring, updated_at
+      FROM presence WHERE account_hash = ${accountHash}
+        AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
+      ORDER BY updated_at DESC LIMIT 1`;
+    const targetRow = targets[0] || null;
+    if (!sessions.length || (!targetRow && rows[0].last_target_seen_at &&
+        Date.now() - new Date(rows[0].last_target_seen_at).getTime() > 20000)) {
+      await this.revokeFollowToken(token);
+      return { ok: true, source: 'neon',
+        follow: { status: 'ended', reason: sessions.length ? 'disconnected' : 'logged-out' },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    await sql`UPDATE follow_tokens SET last_poll_at = now(),
+        last_target_seen_at = CASE WHEN ${targetRow !== null} THEN now()
+                                   ELSE last_target_seen_at END
+      WHERE token_hash = ${hashToken(token)}`;
+    if (!targetRow) {
+      return { ok: true, source: 'neon', follow: { status: 'waiting', target: null },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    const target = {
+      sessionId: targetRow.session_id, name: targetRow.name, avatar: targetRow.avatar,
+      floor: targetRow.floor, x: targetRow.x, z: targetRow.z, yaw: targetRow.yaw,
+      moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.cam_yaw,
+      camDist: targetRow.cam_dist, firstPerson: targetRow.first_person,
+      touring: targetRow.touring,
+    };
+    const peers = await sql`
+      SELECT session_id, name, avatar, floor, x, z, yaw, moving FROM presence
+      WHERE session_id <> ${target.sessionId} AND floor = ${target.floor}
+        AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
+        AND account_hash IS DISTINCT FROM ${accountHash}
+      ORDER BY updated_at DESC LIMIT 100`;
+    const online = await sql`SELECT count(*)::int AS n FROM presence
+      WHERE updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')`;
+    const latest = await sql`SELECT COALESCE(max(id), 0)::bigint AS id FROM chat_messages`;
+    const chats = input.lastChatId < 0 ? [] : await sql`
+      SELECT id, session_id, name, text FROM chat_messages
+      WHERE id > ${input.lastChatId} AND session_id <> ${target.sessionId}
+        AND floor = ${target.floor}
+        AND (x - ${target.x}) * (x - ${target.x}) + (z - ${target.z}) * (z - ${target.z})
+            <= ${CHAT_RADIUS * CHAT_RADIUS}
+        AND created_at > now() - interval '20 seconds'
+      ORDER BY id ASC LIMIT 50`;
+    return {
+      ok: true, source: 'neon', follow: { status: 'active', target },
+      peers: peers.map((pp) => ({
+        sessionId: pp.session_id, name: pp.name, avatar: pp.avatar, floor: pp.floor,
+        x: pp.x, z: pp.z, yaw: pp.yaw, moving: pp.moving,
+      })),
+      chats: chats.map((c) => ({
+        id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
+      })),
+      latestChatId: Number(latest[0].id), online: online[0].n,
+      chatAccepted: false, chatRejected: input.chatText ? 'follow-readonly' : '',
+    };
+  }
+  async deletePresence(sessionId) {
+    await this.ensure();
+    await this.sql`DELETE FROM presence WHERE session_id = ${sessionId}`;
+  }
+  async pollPresence(input, auth) {
+    await this.ensure();
+    const accountHash = auth ? auth.accountHash : null;
+    const userKey = auth ? auth.userKey : null;
+    const sql = this.sql;
+    if (input.leave) {
+      await sql`DELETE FROM presence WHERE session_id = ${input.sessionId}`;
+      return { ok: true, source: 'neon', peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    const queries = [];
+    if (accountHash) {
+      // 同一アカウントの旧アバターを即消す (12秒残さない)
+      queries.push(sql`DELETE FROM presence
+        WHERE account_hash = ${accountHash} AND session_id <> ${input.sessionId}`);
+    }
+    queries.push(sql`INSERT INTO presence
+      (session_id, name, avatar, floor, x, z, yaw, moving, account_hash,
+       pitch, cam_yaw, cam_dist, first_person, touring, updated_at)
+      VALUES (${input.sessionId}, ${input.name}, ${JSON.stringify(input.avatar)}::jsonb,
+              ${input.floor}, ${input.x}, ${input.z}, ${input.yaw}, ${input.moving},
+              ${accountHash || null}, ${input.pitch}, ${input.camYaw}, ${input.camDist},
+              ${input.firstPerson}, ${input.touring}, now())
+      ON CONFLICT (session_id) DO UPDATE SET
+        name = EXCLUDED.name, avatar = EXCLUDED.avatar, floor = EXCLUDED.floor,
+        x = EXCLUDED.x, z = EXCLUDED.z, yaw = EXCLUDED.yaw,
+        moving = EXCLUDED.moving, account_hash = EXCLUDED.account_hash,
+        pitch = EXCLUDED.pitch, cam_yaw = EXCLUDED.cam_yaw, cam_dist = EXCLUDED.cam_dist,
+        first_person = EXCLUDED.first_person, touring = EXCLUDED.touring,
+        updated_at = now()`);
+    if (Math.random() < 0.1) {
+      queries.push(sql`DELETE FROM presence
+        WHERE updated_at < now() - (${PRESENCE_DELETE_SEC} * interval '1 second')`);
+      queries.push(sql`DELETE FROM chat_messages WHERE created_at < now() - interval '1 hour'`);
+    }
+    let chatIndex = -1;
+    if (input.chatText) {
+      chatIndex = queries.length;
+      queries.push(sql`
+        INSERT INTO chat_messages (session_id, name, text, floor, x, z)
+        SELECT ${input.sessionId}, ${input.name}, ${input.chatText},
+               ${input.floor}, ${input.x}, ${input.z}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM chat_messages WHERE session_id = ${input.sessionId}
+            AND created_at > now() - (${CHAT_MIN_INTERVAL_MS} * interval '1 millisecond'))
+          AND (SELECT count(*) FROM chat_messages WHERE session_id = ${input.sessionId}
+               AND created_at > now() - interval '60 seconds') < ${CHAT_MAX_PER_MINUTE}
+        RETURNING id`);
+    }
+    const peersIndex = queries.length;
+    queries.push(sql`
+      SELECT session_id, name, avatar, floor, x, z, yaw, moving FROM presence
+      WHERE session_id <> ${input.sessionId} AND floor = ${input.floor}
+        AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
+        AND (${accountHash || null}::text IS NULL OR account_hash IS DISTINCT FROM ${accountHash || null})
+      ORDER BY updated_at DESC LIMIT 100`);
+    const onlineIndex = queries.length;
+    queries.push(sql`SELECT count(*)::int AS n FROM presence
+      WHERE updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')`);
+    const latestIndex = queries.length;
+    queries.push(sql`SELECT COALESCE(max(id), 0)::bigint AS id FROM chat_messages`);
+    let chatsIndex = -1;
+    if (input.lastChatId >= 0) {
+      chatsIndex = queries.length;
+      queries.push(sql`
+        SELECT id, session_id, name, text FROM chat_messages
+        WHERE id > ${input.lastChatId} AND session_id <> ${input.sessionId}
+          AND floor = ${input.floor}
+          AND (x - ${input.x}) * (x - ${input.x}) + (z - ${input.z}) * (z - ${input.z})
+              <= ${CHAT_RADIUS * CHAT_RADIUS}
+          AND created_at > now() - interval '20 seconds'
+        ORDER BY id ASC LIMIT 50`);
+    }
+    const followersIndex = queries.length;
+    queries.push(sql`SELECT count(*)::int AS n FROM follow_tokens
+      WHERE ${userKey || null}::text IS NOT NULL AND user_key = ${userKey || ''}
+        AND revoked_at IS NULL AND expires_at > now()
+        AND last_poll_at > now() - interval '10 seconds'`);
+    const results = await sql.transaction(queries);
+    const chatAccepted = chatIndex >= 0 && results[chatIndex].length > 0;
+    return {
+      ok: true, source: 'neon',
+      followers: results[followersIndex][0].n,
+      peers: results[peersIndex].map((p) => ({
+        sessionId: p.session_id, name: p.name, avatar: p.avatar, floor: p.floor,
+        x: p.x, z: p.z, yaw: p.yaw, moving: p.moving,
+      })),
+      chats: (chatsIndex >= 0 ? results[chatsIndex] : []).map((c) => ({
+        id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
+      })),
+      latestChatId: Number(results[latestIndex][0].id),
+      online: results[onlineIndex][0].n,
+      chatAccepted,
+      chatRejected: input.chatText && !chatAccepted ? 'rate-limit' : '',
+    };
+  }
+}
+
+/* ---------------- メモリ実装 (ローカル確認・テスト専用) ---------------- */
+class MemoryStore {
+  constructor() {
+    this.kind = 'memory';
+    this.state = seedState();
+    this.profiles = new Map();
+    this.sessions = new Map(); // tokenHash -> session
+    this.accounts = new Map();
+    this.identities = new Map(); // provider:subject -> identity
+    this.attempts = new Map();
+    this.presence = new Map();
+    this.chats = [];
+    this.nextChatId = 1;
+    this.followTokens = new Map();
+  }
+  async ensure() {}
+  async getState() {
+    return { state: stripPersonal(clone(this.state)), source: 'memory', database: true };
+  }
+  async putSpace(kind, id, space) {
+    const section = kind === 'room' ? 'rooms' : 'booths';
+    if (!this.state[section]) this.state[section] = {};
+    this.state[section][id] = clone(space);
+    return stripPersonal(clone(this.state));
+  }
+  async getProfile(userKey) {
+    const p = this.profiles.get(userKey);
+    return p ? clone(p) : null;
+  }
+  async putProfile(userKey, profile) { this.profiles.set(userKey, clone(profile)); }
+
+  async createSession({ userKey, superuser, accountId, token }) {
+    const now = Date.now();
+    for (const s of this.sessions.values()) {
+      if (s.userKey === userKey && !s.revokedAt && s.expiresAt > now) {
+        s.revokedAt = now; s.revokeReason = 'replaced';
+      }
+    }
+    for (const [k, s] of this.sessions) {
+      if (s.expiresAt <= now - 7 * 24 * 3600 * 1000 ||
+          (s.revokedAt && s.revokedAt < now - 7 * 24 * 3600 * 1000)) this.sessions.delete(k);
+    }
+    this.sessions.set(hashToken(token), {
+      userKey, accountId: accountId || null, superuser: superuser === true,
+      expiresAt: now + SESSION_DAYS * 24 * 3600 * 1000, revokedAt: null, revokeReason: null,
+    });
+    const hash = accountHashOf(userKey);
+    for (const [id, p] of this.presence) if (p.accountHash === hash) this.presence.delete(id);
+    return token;
+  }
+  accountView(a, includeHash) {
+    if (!a) return null;
+    const out = {
+      accountId: a.accountId, loginId: a.loginId, displayName: a.displayName,
+      memo: a.memo, roomId: a.roomId, releasedRoomId: a.releasedRoomId,
+      status: a.status,
+      googleLinked: [...this.identities.values()]
+        .some((i) => i.accountId === a.accountId && i.provider === 'Google'),
+      createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
+      passwordChangedAt: a.passwordChangedAt,
+    };
+    if (includeHash) out.passwordHash = a.passwordHash;
+    return out;
+  }
+  async getSession(token) {
+    if (!token) return { status: 'invalid' };
+    // ローカル確認専用のスーパーユーザー入口 (Vercel上では無効)
+    if (!process.env.VERCEL && process.env.GALLERY_LOCAL_SUPERUSER_TOKEN &&
+        token === process.env.GALLERY_LOCAL_SUPERUSER_TOKEN) {
+      return { status: 'valid', userKey: 'local:superuser', superuser: true, account: null };
+    }
+    const s = this.sessions.get(hashToken(token));
+    if (!s) return { status: 'invalid' };
+    const account = s.accountId ? this.accountView(this.accounts.get(s.accountId), false) : null;
+    const base = { userKey: s.userKey, superuser: s.superuser, account };
+    if (s.revokedAt) {
+      const reason = ['replaced', 'credentials-changed', 'account-suspended'].includes(s.revokeReason)
+        ? s.revokeReason : 'invalid';
+      return { status: reason, ...base };
+    }
+    if (s.expiresAt <= Date.now()) return { status: 'expired', ...base };
+    if (account && account.status !== 'active') return { status: 'account-suspended', ...base };
+    return { status: 'valid', ...base };
+  }
+  async revokeSession(token) { if (token) this.sessions.delete(hashToken(token)); }
+  async revokeUserSessions(userKey, { exceptToken, reason } = {}) {
+    const now = Date.now();
+    const exceptHash = exceptToken ? hashToken(exceptToken) : '';
+    for (const [k, s] of this.sessions) {
+      if (s.userKey === userKey && !s.revokedAt && s.expiresAt > now && k !== exceptHash) {
+        s.revokedAt = now; s.revokeReason = reason || 'replaced';
+      }
+    }
+    if (!exceptToken) {
+      const hash = accountHashOf(userKey);
+      for (const [id, p] of this.presence) if (p.accountHash === hash) this.presence.delete(id);
+    }
+  }
+
+  async getAccountByLoginId(loginId) {
+    for (const a of this.accounts.values()) {
+      if (a.loginId === loginId) return this.accountView(a, true);
+    }
+    return null;
+  }
+  async getAccountById(accountId) {
+    return this.accountView(this.accounts.get(accountId), true);
+  }
+  async listAccounts() {
+    return [...this.accounts.values()].map((a) => this.accountView(a, false));
+  }
+  async issueAccount({ displayName, memo, loginId, passwordHash }) {
+    // await を挟まないため同時発行でも同じ部屋を二重割り当てしない
+    for (const a of this.accounts.values()) {
+      if (a.loginId === loginId) {
+        const e = new Error('login-id-taken'); e.code = '23505'; throw e;
+      }
+    }
+    let roomId = null;
+    for (let n = 1; n <= 75; n++) {
+      const id = pad2(n);
+      const taken = [...this.accounts.values()]
+        .some((a) => a.roomId === id && a.status !== 'released');
+      const occupied = this.state.rooms[id] && this.state.rooms[id].occupied;
+      if (!taken && !occupied) { roomId = id; break; }
+    }
+    if (!roomId) return { error: 'no-vacancy' };
+    const now = new Date().toISOString();
+    const account = {
+      accountId: randomUUID(), loginId, displayName, memo, passwordHash,
+      roomId, releasedRoomId: null, status: 'active',
+      createdAt: now, lastLoginAt: null, passwordChangedAt: now,
+    };
+    this.accounts.set(account.accountId, account);
+    this.state.rooms[roomId] = defaultSpace(displayName + 'の部屋', displayName, true);
+    return { account: this.accountView(account, false) };
+  }
+  async updateAccountPassword(accountId, passwordHash) {
+    const a = this.accounts.get(accountId);
+    if (a) { a.passwordHash = passwordHash; a.passwordChangedAt = new Date().toISOString(); }
+  }
+  async touchLastLogin(accountId) {
+    const a = this.accounts.get(accountId);
+    if (a) a.lastLoginAt = new Date().toISOString();
+  }
+  async setAccountStatus(accountId, status) {
+    const a = this.accounts.get(accountId);
+    if (!a) return null;
+    if (status === 'released') {
+      const roomId = a.roomId;
+      a.status = 'released'; a.releasedRoomId = roomId; a.roomId = null;
+      for (const [k, i] of this.identities) if (i.accountId === accountId) this.identities.delete(k);
+      await this.revokeUserSessions('account:' + accountId, { reason: 'account-suspended' });
+      if (roomId) this.state.rooms[roomId] = defaultSpace('部屋' + roomId, '', false);
+      return this.accountView(a, false);
+    }
+    a.status = status;
+    if (status === 'suspended') {
+      await this.revokeUserSessions('account:' + accountId, { reason: 'account-suspended' });
+    }
+    return this.accountView(a, false);
+  }
+  async getIdentity(provider, subject) {
+    return this.identities.get(provider + ':' + subject) || null;
+  }
+  async linkIdentity(accountId, provider, subject) {
+    const key = provider + ':' + subject;
+    const existing = this.identities.get(key);
+    if (existing) {
+      return existing.accountId === accountId
+        ? { ok: true, already: true } : { ok: false, error: 'identity-already-linked' };
+    }
+    for (const i of this.identities.values()) {
+      if (i.accountId === accountId && i.provider === provider) {
+        return { ok: false, error: 'identity-already-linked' };
+      }
+    }
+    this.identities.set(key, { accountId, provider, subject });
+    return { ok: true };
+  }
+  async unlinkIdentity(accountId, provider) {
+    for (const [k, i] of this.identities) {
+      if (i.accountId === accountId && i.provider === provider) this.identities.delete(k);
+    }
+  }
+
+  async loginLocked(keys) {
+    const now = Date.now();
+    return keys.some((k) => {
+      const a = this.attempts.get(k);
+      return a && a.lockedUntil && a.lockedUntil > now;
+    });
+  }
+  async recordLoginFailure(entries) {
+    const now = Date.now();
+    for (const e of entries) {
+      let a = this.attempts.get(e.key);
+      if (!a || a.windowStart < now - 15 * 60 * 1000) {
+        a = { failures: 0, windowStart: now, lockedUntil: null };
+      }
+      a.failures += 1;
+      if (a.failures >= e.limit) a.lockedUntil = now + 15 * 60 * 1000;
+      this.attempts.set(e.key, a);
+    }
+  }
+  async clearLoginFailures(keys) { keys.forEach((k) => this.attempts.delete(k)); }
+
+
+  async issueFollowToken(userKey, accountId, presenceSessionId) {
+    const now = Date.now();
+    for (const f of this.followTokens.values()) {
+      if (f.userKey === userKey && !f.revokedAt &&
+          f.presenceSessionId === (presenceSessionId || null)) f.revokedAt = now;
+    }
+    const active = [...this.followTokens.values()]
+      .filter((f) => f.userKey === userKey && !f.revokedAt && f.expiresAt > now)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    active.slice(2).forEach((f) => { f.revokedAt = now; });
+    const token = randomBytes(32).toString('base64url');
+    this.followTokens.set(hashToken(token), {
+      userKey, accountId: accountId || null,
+      presenceSessionId: presenceSessionId || null,
+      expiresAt: now + 12 * 3600 * 1000, lastPollAt: null,
+      lastTargetSeenAt: now, revokedAt: null, createdAt: now,
+    });
+    return token;
+  }
+  async revokeFollowToken(token) {
+    const f = token && this.followTokens.get(hashToken(token));
+    if (f && !f.revokedAt) f.revokedAt = Date.now();
+  }
+  async pollFollow(input, token) {
+    const now = Date.now();
+    const f = token && this.followTokens.get(hashToken(token));
+    if (!f || f.revokedAt || f.expiresAt <= now) {
+      return { ok: true, source: 'memory', follow: { status: 'invalid' },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    const accountHash = accountHashOf(f.userKey);
+    const hasSession = [...this.sessions.values()]
+      .some((x) => x.userKey === f.userKey && !x.revokedAt && x.expiresAt > now);
+    const targetRow = [...this.presence.values()]
+      .filter((pp) => pp.accountHash === accountHash &&
+        now - pp.updatedAt <= PRESENCE_VISIBLE_SEC * 1000)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
+    if (!hasSession || (!targetRow && f.lastTargetSeenAt && now - f.lastTargetSeenAt > 20000)) {
+      f.revokedAt = now;
+      return { ok: true, source: 'memory',
+        follow: { status: 'ended', reason: hasSession ? 'disconnected' : 'logged-out' },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    f.lastPollAt = now;
+    if (targetRow) f.lastTargetSeenAt = now;
+    if (!targetRow) {
+      return { ok: true, source: 'memory', follow: { status: 'waiting', target: null },
+        peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
+    }
+    const target = {
+      sessionId: targetRow.sessionId, name: targetRow.name, avatar: targetRow.avatar,
+      floor: targetRow.floor, x: targetRow.x, z: targetRow.z, yaw: targetRow.yaw,
+      moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.camYaw,
+      camDist: targetRow.camDist, firstPerson: targetRow.firstPerson,
+      touring: targetRow.touring,
+    };
+    const visible = [...this.presence.values()]
+      .filter((pp) => now - pp.updatedAt <= PRESENCE_VISIBLE_SEC * 1000);
+    const peers = visible
+      .filter((pp) => pp.sessionId !== target.sessionId && pp.floor === target.floor &&
+        pp.accountHash !== accountHash)
+      .slice(0, 100)
+      .map((pp) => ({
+        sessionId: pp.sessionId, name: pp.name, avatar: pp.avatar, floor: pp.floor,
+        x: pp.x, z: pp.z, yaw: pp.yaw, moving: pp.moving,
+      }));
+    const chats = input.lastChatId < 0 ? [] : this.chats
+      .filter((c) => c.id > input.lastChatId && c.sessionId !== target.sessionId &&
+        c.floor === target.floor && now - c.createdAt < 20 * 1000 &&
+        (c.x - target.x) ** 2 + (c.z - target.z) ** 2 <= CHAT_RADIUS * CHAT_RADIUS)
+      .slice(0, 50)
+      .map((c) => ({ id: c.id, sessionId: c.sessionId, name: c.name, text: c.text }));
+    return {
+      ok: true, source: 'memory', follow: { status: 'active', target },
+      peers, chats,
+      latestChatId: this.chats.length ? this.chats[this.chats.length - 1].id : 0,
+      online: visible.length,
+      chatAccepted: false, chatRejected: input.chatText ? 'follow-readonly' : '',
+    };
+  }
+  async deletePresence(sessionId) { this.presence.delete(sessionId); }
+  async pollPresence(input, auth) {
+    const accountHash = auth ? auth.accountHash : null;
+    const userKey = auth ? auth.userKey : null;
+    const now = Date.now();
+    if (input.leave) {
+      this.presence.delete(input.sessionId);
+      return { ok: true, source: 'memory', peers: [], chats: [], latestChatId: input.lastChatId, online: this.presence.size };
+    }
+    if (accountHash) {
+      for (const [id, p] of this.presence) {
+        if (p.accountHash === accountHash && id !== input.sessionId) this.presence.delete(id);
+      }
+    }
+    this.presence.set(input.sessionId, { ...input, accountHash: accountHash || null, updatedAt: now });
+    for (const [id, p] of this.presence) {
+      if (now - p.updatedAt > PRESENCE_DELETE_SEC * 1000) this.presence.delete(id);
+    }
+    this.chats = this.chats.filter((c) => now - c.createdAt < 3600 * 1000);
+    let chatAccepted = false;
+    if (input.chatText) {
+      const mine = this.chats.filter((c) => c.sessionId === input.sessionId);
+      const last = mine.length ? mine[mine.length - 1].createdAt : 0;
+      const recent = mine.filter((c) => now - c.createdAt < 60 * 1000).length;
+      if (now - last >= CHAT_MIN_INTERVAL_MS && recent < CHAT_MAX_PER_MINUTE) {
+        this.chats.push({
+          id: this.nextChatId++, sessionId: input.sessionId, name: input.name,
+          text: input.chatText, floor: input.floor, x: input.x, z: input.z, createdAt: now,
+        });
+        chatAccepted = true;
+      }
+    }
+    const visible = [...this.presence.values()]
+      .filter((p) => now - p.updatedAt <= PRESENCE_VISIBLE_SEC * 1000);
+    const peers = visible
+      .filter((p) => p.sessionId !== input.sessionId && p.floor === input.floor &&
+        (!accountHash || p.accountHash !== accountHash))
+      .slice(0, 100)
+      .map((p) => ({
+        sessionId: p.sessionId, name: p.name, avatar: p.avatar, floor: p.floor,
+        x: p.x, z: p.z, yaw: p.yaw, moving: p.moving,
+      }));
+    const latestChatId = this.chats.length ? this.chats[this.chats.length - 1].id : 0;
+    const chats = input.lastChatId < 0 ? [] : this.chats
+      .filter((c) => c.id > input.lastChatId && c.sessionId !== input.sessionId &&
+        c.floor === input.floor && now - c.createdAt < 20 * 1000 &&
+        (c.x - input.x) ** 2 + (c.z - input.z) ** 2 <= CHAT_RADIUS * CHAT_RADIUS)
+      .slice(0, 50)
+      .map((c) => ({ id: c.id, sessionId: c.sessionId, name: c.name, text: c.text }));
+    const followers = userKey ? [...this.followTokens.values()]
+      .filter((f) => f.userKey === userKey && !f.revokedAt && f.expiresAt > now &&
+        f.lastPollAt && f.lastPollAt > now - 10000).length : 0;
+    return {
+      ok: true, source: 'memory', followers, peers, chats, latestChatId,
+      online: visible.length, chatAccepted,
+      chatRejected: input.chatText && !chatAccepted ? 'rate-limit' : '',
+    };
+  }
+}
+
+/* ---------------- ストア選択 ---------------- */
+let cachedStore = null;
+export async function getStore() {
+  if (cachedStore) return cachedStore;
+  const url = normalizeDatabaseUrl(process.env.DATABASE_URL);
+  if (url) {
+    const { neon } = await import('@neondatabase/serverless');
+    cachedStore = new NeonStore(neon(url));
+  } else if (process.env.VERCEL) {
+    cachedStore = { kind: 'none' };
+  } else {
+    if (!globalThis.__galleryMemoryStore) globalThis.__galleryMemoryStore = new MemoryStore();
+    cachedStore = globalThis.__galleryMemoryStore;
+  }
+  return cachedStore;
+}
+export function createMemoryStore() { return new MemoryStore(); }
