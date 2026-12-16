@@ -488,22 +488,24 @@ function buildAvatar(cfg) {
   // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
   // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
   // なめらかに変わる一枚のシェル。部品を後頭部へくっつけない。
-  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide });
+  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide, flatShading: true });
   const hs = cfg.hairStyle || 'bob';
   const smooth01 = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
   // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
+  // 前髪は額をしっかり覆い、毛先の山が眉〜目の上まで来る高さにする。
+  // 高すぎると前髪が無いように見える。
   const tipY = {
-    short:    { front: 0.26, side: -0.02, back: -0.10 },
-    bob:      { front: 0.24, side: -0.46, back: -0.54 },
-    long:     { front: 0.24, side: -0.92, back: -1.08 },
-    twin:     { front: 0.24, side: -0.30, back: -0.38 },
-    ponytail: { front: 0.25, side: -0.10, back: 0.04 },
-    mohawk:   { front: 0.30, side: 0.10, back: 0.02 },
-  }[hs] || { front: 0.24, side: -0.46, back: -0.54 };
+    short:    { front: 0.17, side: -0.02, back: -0.10 },
+    bob:      { front: 0.15, side: -0.46, back: -0.54 },
+    long:     { front: 0.15, side: -0.92, back: -1.08 },
+    twin:     { front: 0.15, side: -0.30, back: -0.38 },
+    ponytail: { front: 0.16, side: -0.10, back: 0.04 },
+    mohawk:   { front: 0.20, side: 0.10, back: 0.02 },
+  }[hs] || { front: 0.17, side: -0.46, back: -0.54 };
   const hairShell = () => {
-    const NA = 72, NV = 28, pos = [], idx = [];
+    const NA = 144, NV = 28, pos = [], idx = [];
     // 断面プロファイル: [半径倍率, 頭頂→毛先の進み具合]
-    // 頭頂で閉じ、頭の丸みに沿って広がり、毛先で内側へ巻く。
+    // ベースはヘルメット状の丸みでよい。前髪と毛先の山で髪らしくする。
     const prof = [[0.02, 0], [0.42, 0.05], [0.72, 0.13], [0.92, 0.24],
       [1.0, 0.38], [1.015, 0.58], [0.995, 0.80], [0.95, 0.94], [0.86, 1.0]];
     const profAt = (v) => {
@@ -521,20 +523,33 @@ function buildAvatar(cfg) {
       // 前髪→横髪→後ろ髪へ毛先をなめらかにつなぐ
       let tip = tipY.front + (tipY.side - tipY.front) * smooth01((a - 0.55) / 0.85);
       tip += (tipY.back - tipY.side) * smooth01((a - 1.65) / 1.1);
-      // 前髪の毛先に緩い山形、横〜後ろの毛先に緩い波を付ける
-      tip += a < 0.9 ? Math.cos(th * 3) * 0.018 : Math.sin(th * 6) * 0.02;
+      // 前髪は漫画・アニメらしく、毛束の山が並ぶ形にする。
+      // 山の先は目の上まで下り、谷は少し上がる。横〜後ろは緩い波。
+      if (a < 0.95) {
+        const lock = 0.5 + 0.5 * Math.cos(th * (Math.PI * 2 / 0.45));
+        tip -= 0.06 * lock * (1 - smooth01((a - 0.72) / 0.23));
+      } else {
+        // 横〜後ろも毛束の山をはっきり付けて、毛先が分かる形にする
+        const lock = 0.5 + 0.5 * Math.cos(th * 9);
+        tip -= 0.075 * lock * smooth01((a - 0.95) / 0.35);
+      }
       const topY = 0.485;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         // 上部は頭のドーム、下部は毛先へまっすぐ落ちる
         const drop = v < 0.38 ? smooth01(v / 0.38) * 0.38 : v;
         const y = topY + (tip - topY) * drop;
-        const r = profAt(v);
-        // 顔の正面は少し引いて前髪の厚みだけにし、横・後ろは頭を包む
-        const frontPull = 1 - 0.10 * Math.max(0, Math.cos(th)) * smooth01((v - 0.2) / 0.5);
-        pos.push(Math.sin(th) * 0.472 * r,
+        // 縦の毛束の溝: 側面に筋を入れて、髪らしく見せる
+        const groove = 1 - 0.04 * (0.5 + 0.5 * Math.cos(th * 12))
+          * smooth01((v - 0.30) / 0.45);
+        const r = profAt(v) * groove;
+        // 前髪の毛先は額の表面より前に出す。引いてしまうと毛先が額へ
+        // 埋まって、前髪が無いように見える。
+        const frontness = Math.max(0, Math.cos(th));
+        const bangBulge = 1 + 0.14 * frontness * smooth01((v - 0.52) / 0.48);
+        pos.push(Math.sin(th) * 0.472 * r * bangBulge,
           y,
-          Math.cos(th) * 0.462 * r * frontPull - 0.015);
+          Math.cos(th) * 0.462 * r * bangBulge - 0.015);
       }
     }
     for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
