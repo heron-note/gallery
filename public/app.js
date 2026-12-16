@@ -1227,18 +1227,54 @@ function spaceData(kind, id) {
 
 /* ---------------- BGM ----------------
    部屋/ブース内: そのBGMをループ。ホール: 全入居部屋のBGMを順番再生。 */
-const audio = $('bgmAudio');
+// iOS Safari は audio.volume への代入を無視する (読み取り専用扱い) ため、
+// ミュートは audio.muted、音量は Web Audio の GainNode で制御する。
+// GainNode (MediaElementSource) 経由は CORS の無い外部URLだと無音になるので、
+// 同一オリジン/data: は Gain 経由の要素、外部URLは素の要素、と2要素を使い分ける。
+const audioGainEl = $('bgmAudio');
+audioGainEl.crossOrigin = 'anonymous';
+const audioPlainEl = new Audio();
+audioPlainEl.preload = 'auto';
+let audio = audioGainEl; // 現在再生に使う要素
 let bgmMode = 'none'; // 'room' | 'hall' | 'none'
 let bgmKey = '';
 let hallPlaylist = [];
 let hallIndex = 0;
 let audioUnlocked = false;
+let audioCtx = null;
+let gainNode = null;
 
+function ensureAudioGraph() {
+  // AudioContext の生成/resume はユーザー操作の中で行う (iOS の自動再生制限)
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      gainNode = audioCtx.createGain();
+      audioCtx.createMediaElementSource(audioGainEl).connect(gainNode);
+      gainNode.connect(audioCtx.destination);
+      audioGainEl.volume = 1; // 以後は GainNode で制御 (二重減衰を避ける)
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  } catch (e) { /* Gain が使えなくても muted/volume で最低限制御する */ }
+  applyVolume();
+}
+function isGainSrc(src) {
+  return src.startsWith('data:') || src.startsWith('blob:') ||
+    src.startsWith('/') || src.startsWith(location.origin + '/');
+}
 function applyVolume() {
-  // スライダー中間値がそのまま効く (0..1 の連続値)
-  audio.volume = state.muted ? 0 : clamp(state.volume, 0, 1);
+  const v = clamp(state.volume, 0, 1);
+  const silent = state.muted || v === 0;
+  // muted は iOS でも効く。両要素に常に反映する
+  audioGainEl.muted = silent;
+  audioPlainEl.muted = silent;
+  if (gainNode) gainNode.gain.value = state.muted ? 0 : v;
+  else { try { audioGainEl.volume = state.muted ? 0 : v; } catch (e) {} }
+  try { audioPlainEl.volume = state.muted ? 0 : v; } catch (e) {}
   $('volume').value = Math.round(state.volume * 100);
-  $('btnMute').innerHTML = state.muted || state.volume === 0 ? ICONS.musicOff : ICONS.music;
+  $('btnMute').innerHTML = silent ? ICONS.musicOff : ICONS.music;
   $('btnMute').classList.toggle('active', state.muted);
 }
 function buildHallPlaylist() {
@@ -1266,10 +1302,13 @@ function setNowPlaying(title, owner, roomId) {
   $('npPlay').innerHTML = audio.paused ? ICONS.play : ICONS.pause;
 }
 function playSrc(src, loop) {
+  const el = isGainSrc(src) ? audioGainEl : audioPlainEl;
+  if (el !== audio) { audio.pause(); audio = el; }
   if (audio.dataset.src !== src) { audio.src = src; audio.dataset.src = src; }
   audio.loop = !!loop;
   applyVolume();
   if (audioUnlocked) {
+    ensureAudioGraph();
     audio.play().then(() => setNowPlayingRefresh()).catch(() => setNowPlayingRefresh());
   }
 }
@@ -1310,18 +1349,22 @@ function updateBgmForLocation() {
     setNowPlayingRefresh();
   }
 }
-audio.addEventListener('ended', () => {
-  if (bgmMode !== 'hall' || hallPlaylist.length === 0) return;
-  hallIndex = (hallIndex + 1) % hallPlaylist.length;
-  const item = hallPlaylist[hallIndex];
-  npCurrent = { title: item.title, owner: item.owner, roomId: item.roomId };
-  playSrc(item.src, false);
-  setNowPlayingRefresh();
-});
-audio.addEventListener('play', setNowPlayingRefresh);
-audio.addEventListener('pause', setNowPlayingRefresh);
+for (const el of [audioGainEl, audioPlainEl]) {
+  el.addEventListener('ended', () => {
+    if (el !== audio) return;
+    if (bgmMode !== 'hall' || hallPlaylist.length === 0) return;
+    hallIndex = (hallIndex + 1) % hallPlaylist.length;
+    const item = hallPlaylist[hallIndex];
+    npCurrent = { title: item.title, owner: item.owner, roomId: item.roomId };
+    playSrc(item.src, false);
+    setNowPlayingRefresh();
+  });
+  el.addEventListener('play', () => { if (el === audio) setNowPlayingRefresh(); });
+  el.addEventListener('pause', () => { if (el === audio) setNowPlayingRefresh(); });
+}
 $('npPlay').addEventListener('click', () => {
   audioUnlocked = true;
+  ensureAudioGraph();
   if (audio.paused) audio.play().catch(() => toast('再生できませんでした (ファイル未配置の可能性)'));
   else audio.pause();
 });
@@ -1331,14 +1374,17 @@ $('npJump').addEventListener('click', (e) => {
 });
 $('btnMute').addEventListener('click', () => {
   state.muted = !state.muted;
+  ensureAudioGraph();
   applyVolume(); saveState();
 });
 $('volume').addEventListener('input', (e) => {
   state.volume = clamp(Number(e.target.value) / 100, 0, 1);
   if (state.volume > 0) state.muted = false;
+  ensureAudioGraph();
   applyVolume(); saveState();
 });
 addEventListener('pointerdown', () => {
+  ensureAudioGraph();
   if (!audioUnlocked) {
     audioUnlocked = true;
     if (bgmMode !== 'none' && audio.src) audio.play().catch(() => {});
