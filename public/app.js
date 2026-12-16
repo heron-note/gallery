@@ -1569,7 +1569,7 @@ function openHelp() {
     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
-    '<p><b>チャット</b>: 左下のチャットボタン。半径8m以内の案内役NPCに届きます。</p>' +
+    '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーと案内役NPCに届きます。他の訪問者のアバターも表示されます。</p>' +
     '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンク (?room=01) を発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
@@ -1791,6 +1791,165 @@ function openAvatarSettings() {
 }
 $('btnAvatar').addEventListener('click', openAvatarSettings);
 
+/* ---------------- マルチユーザー (Neon + ポーリング) ----------------
+   約1.5秒間隔で自分の位置・アバターを /api/multi へ送り、同じフロアの
+   他ユーザーと半径8m以内のチャットを受け取る。外部サービスは使わない。 */
+const multiSessionId = (() => {
+  try {
+    let id = sessionStorage.getItem('gallery-session-id');
+    if (!id) {
+      id = (crypto.randomUUID ? crypto.randomUUID()
+        : 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12));
+      sessionStorage.setItem('gallery-session-id', id);
+    }
+    return id;
+  } catch (e) {
+    return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+})();
+const remoteUsers = new Map(); // sessionId -> {avatar,pos,targetPos,yaw,targetYaw,...}
+let multiLastChatId = -1;
+let multiInFlight = false;
+let multiTimer = null;
+let multiFailures = 0;
+let multiOnline = 0;
+const multiChatQueue = [];
+
+function multiPayload(extra) {
+  const name = String(state.avatar.name || '').trim() || 'ゲスト';
+  return Object.assign({
+    sessionId: multiSessionId,
+    name,
+    avatar: Object.assign({}, state.avatar, { name }),
+    floor: currentFloor,
+    x: player.pos.x, z: player.pos.z, yaw: player.yaw,
+    moving: player.moving,
+    lastChatId: multiLastChatId,
+  }, extra || {});
+}
+function upsertRemoteUser(peer) {
+  const cfgJson = JSON.stringify(peer.avatar || {});
+  let u = remoteUsers.get(peer.sessionId);
+  if (!u) {
+    u = {
+      sessionId: peer.sessionId, name: peer.name || 'ゲスト',
+      avatar: null, cfgJson: '',
+      pos: new THREE.Vector3(peer.x, 0, peer.z),
+      targetPos: new THREE.Vector3(peer.x, 0, peer.z),
+      yaw: peer.yaw || 0, targetYaw: peer.yaw || 0,
+      phase: Math.random() * 6, moving: false, floor: peer.floor,
+      bubbleUntil: 0, lastSeenAt: performance.now(),
+    };
+    remoteUsers.set(peer.sessionId, u);
+  }
+  u.name = peer.name || u.name;
+  u.floor = peer.floor;
+  u.targetPos.set(peer.x, 0, peer.z);
+  u.targetYaw = peer.yaw || 0;
+  u.moving = peer.moving === true;
+  u.lastSeenAt = performance.now();
+  if (u.cfgJson !== cfgJson) {
+    u.cfgJson = cfgJson;
+    if (u.avatar) { scene.remove(u.avatar); disposeGroup(u.avatar); }
+    u.avatar = buildAvatar(Object.assign({}, peer.avatar, { name: u.name }));
+    u.avatar.position.copy(u.pos);
+    u.avatar.rotation.y = u.yaw;
+    scene.add(u.avatar);
+  }
+  return u;
+}
+function removeRemoteUser(u) {
+  if (u.avatar) { scene.remove(u.avatar); disposeGroup(u.avatar); }
+  const el = bubbleEls.get(u);
+  if (el) { el.remove(); bubbleEls.delete(u); }
+  remoteUsers.delete(u.sessionId);
+}
+function updateRemoteUsers(dt, t) {
+  const now = performance.now();
+  for (const u of [...remoteUsers.values()]) {
+    // ポーリングの一時的な欠落で消さないよう、7秒見えなくなったら消す
+    if (now - u.lastSeenAt > 7000) { removeRemoteUser(u); continue; }
+    if (!u.avatar) continue;
+    u.avatar.visible = u.floor === currentFloor;
+    const dist = u.pos.distanceTo(u.targetPos);
+    if (dist > 6) u.pos.copy(u.targetPos); // 階移動・ジャンプは補間しない
+    else u.pos.lerp(u.targetPos, Math.min(1, dt * 7));
+    let dy = u.targetYaw - u.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    u.yaw += dy * Math.min(1, dt * 10);
+    const moving = u.moving || dist > 0.06;
+    if (moving) u.phase += dt * 7.5;
+    u.avatar.position.copy(u.pos);
+    u.avatar.rotation.y = u.yaw;
+    animateAvatar(u.avatar, u.phase, moving, dt, t);
+  }
+}
+async function pollMulti() {
+  if (multiInFlight) return;
+  multiInFlight = true;
+  const chatText = multiChatQueue.length ? multiChatQueue.shift() : '';
+  try {
+    const resp = await fetch('/api/multi', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(multiPayload(chatText ? { chatText } : {})),
+    });
+    const data = await resp.json().catch(() => null);
+    if (!resp.ok || !data || !data.ok) throw new Error((data && data.reason) || ('http-' + resp.status));
+    multiFailures = 0;
+    multiOnline = data.online || 0;
+    const title = $('chatPanelTitle');
+    if (title) title.textContent = '近距離チャット（8m）・オンライン ' + multiOnline + '人';
+    const seen = new Set();
+    for (const peer of data.peers || []) {
+      seen.add(peer.sessionId);
+      upsertRemoteUser(peer);
+    }
+    // 同じフロアの相手一覧に居ない人は、階移動したか切断した人。
+    // すぐ消すとポーリングの揺れで点滅するので、猶予は updateRemoteUsers 側。
+    if (typeof data.latestChatId === 'number') {
+      multiLastChatId = Math.max(multiLastChatId, data.latestChatId);
+    }
+    for (const chat of data.chats || []) {
+      chatLog(chat.name || 'ゲスト', chat.text, 'peer');
+      const sender = remoteUsers.get(chat.sessionId);
+      if (sender && sender.floor === currentFloor) showBubble(sender, chat.text, 5200);
+    }
+    if (chatText && data.chatRejected === 'rate-limit') {
+      chatLog('', '連投制限のため送信できませんでした。少し待ってから送ってください。');
+    }
+  } catch (e) {
+    multiFailures++;
+    if (chatText) multiChatQueue.unshift(chatText); // 送信できなかった分は次回へ
+    if (multiFailures === 3) {
+      chatLog('', 'マルチユーザー接続が不安定です。再接続を試みています。');
+    }
+  } finally {
+    multiInFlight = false;
+    const base = document.hidden ? 5000 : 1500;
+    const delay = multiChatQueue.length ? 300
+      : Math.min(base * Math.pow(1.6, multiFailures), 10000);
+    clearTimeout(multiTimer);
+    multiTimer = setTimeout(pollMulti, delay);
+  }
+}
+function queueMultiChat(text) {
+  multiChatQueue.push(text);
+  clearTimeout(multiTimer);
+  pollMulti();
+}
+function startMulti() {
+  pollMulti();
+  addEventListener('pagehide', () => {
+    try {
+      const body = JSON.stringify(multiPayload({ leave: true }));
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon('/api/multi', new Blob([body], { type: 'application/json' }));
+      }
+    } catch (e) { /* presence は期限切れでも消える */ }
+  });
+}
+
 /* ---------------- 近距離チャット (半径8m) + 吹き出し ---------------- */
 function chatLog(name, text, cls) {
   const log = $('chatLog');
@@ -1818,7 +1977,7 @@ function showBubble(who, text, ms) {
 const playerBubble = { pos: player.pos, bubbleUntil: 0, isPlayer: true };
 function updateBubbles() {
   const now = performance.now();
-  const all = [playerBubble, ...npcs];
+  const all = [playerBubble, ...npcs, ...remoteUsers.values()];
   for (const who of all) {
     const el = bubbleEls.get(who);
     if (!el) continue;
@@ -1841,19 +2000,31 @@ function npcReply(text) {
   if (/アバター|着せ替え|うさみみ|猫耳|王冠/.test(t)) return '上部の ◉ ボタンでアバターを着せ替えできます。うさみみ・猫耳・王冠もあります。';
   return 'なるほど。近くの展示も見ていってくださいね。';
 }
+let lastChatSentAt = 0;
 function sendChat() {
   const input = $('chatInput');
-  const text = input.value.trim();
+  const text = input.value.trim().slice(0, 120);
   if (!text) return;
+  // 連投制限 (サーバー側でも同じ制限をかける)
+  if (performance.now() - lastChatSentAt < 1500) {
+    chatLog('', '連投制限中です。少し待ってから送ってください。');
+    return;
+  }
+  lastChatSentAt = performance.now();
   input.value = '';
   chatLog(String(state.avatar.name || '').trim() || 'あなた', text, 'me');
   playerBubble.pos = player.pos;
   showBubble(playerBubble, text, 4200);
+  // 周りのユーザーへ配送する (同じフロア・半径8m以内だけに届く)
+  queueMultiChat(text);
+  const nearUsers = [...remoteUsers.values()].filter((u) =>
+    u.floor === currentFloor && u.pos.distanceTo(player.pos) <= CHAT_RADIUS);
   const near = npcs.filter((n) => n.pos.distanceTo(player.pos) <= CHAT_RADIUS);
-  if (near.length === 0) {
-    chatLog('', '半径8m以内に案内役がいないため、届きませんでした。近づいてから話しかけてください。');
+  if (nearUsers.length === 0 && near.length === 0) {
+    chatLog('', '半径8m以内にユーザーも案内役もいないため、届きませんでした。近づいてから話しかけてください。');
     return;
   }
+  if (near.length === 0) return;
   const npc = near.sort((a, b) => a.pos.distanceTo(player.pos) - b.pos.distanceTo(player.pos))[0];
   setTimeout(() => {
     const reply = npcReply(text);
@@ -1870,7 +2041,7 @@ $('btnChatFab').addEventListener('click', () => {
   $('btnChatFab').classList.toggle('active', !p.classList.contains('hidden'));
   if (!p.classList.contains('hidden')) {
     $('roomPanel').classList.add('collapsed');
-    if (!$('chatLog').children.length) chatLog('', '半径8m以内の案内役NPCに届きます。');
+    if (!$('chatLog').children.length) chatLog('', '同じフロアで半径8m以内にいるユーザーと案内役NPCに届きます。');
   }
 });
 $('chatPanelHead').addEventListener('click', () => $('chatPanel').classList.toggle('collapsed'));
@@ -1966,6 +2137,11 @@ function drawMinimap(t) {
     mm.fillRect(c + Math.sin(def.angle) * def.radius * scale - 3,
       c + Math.cos(def.angle) * def.radius * scale - 3, 6, 6);
   }
+  mm.fillStyle = '#7a5ac8';
+  for (const u of remoteUsers.values()) {
+    if (u.floor !== currentFloor) continue;
+    mm.beginPath(); mm.arc(c + u.pos.x * scale, c + u.pos.z * scale, 3.4, 0, 7); mm.fill();
+  }
   mm.fillStyle = '#5a9e7a';
   for (const npc of npcs) {
     mm.beginPath(); mm.arc(c + npc.pos.x * scale, c + npc.pos.z * scale, 3, 0, 7); mm.fill();
@@ -2027,6 +2203,7 @@ function animate() {
     animateAvatar(player.avatar, player.phase, player.moving, dt, t);
   }
   updateNpcs(dt, t);
+  updateRemoteUsers(dt, t);
 
   // 現在地の変化を検知
   const loc = detectLocation();
@@ -2153,5 +2330,6 @@ setAuthUser(authUser);
   renderRoomPanel();
   updateBgmForLocation();
   animate();
+  startMulti();
   setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
 })();

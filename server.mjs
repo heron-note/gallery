@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import handler from './api/state.js';
 import previewHandler from './api/preview.js';
 import assetHandler from './api/asset.js';
+import multiHandler from './api/multi.js';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), 'public');
 const port = Number(process.env.PORT || 3000);
@@ -24,6 +25,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/state') { await handler(req, res); return; }
   if (url.pathname === '/api/preview') { await previewHandler(req, res); return; }
   if (url.pathname === '/api/asset') { assetHandler(req, res); return; }
+  if (url.pathname === '/api/multi') { await multiHandler(req, res); return; }
   let path = decodeURIComponent(url.pathname);
   if (path === '/') path = '/index.html';
   const file = normalize(join(root, path));

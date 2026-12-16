@@ -48,12 +48,12 @@
 <button id="btnChatFab" title="近距離チャット（半径8m）" aria-label="チャット"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01" stroke-width="3"/></svg><span>チャット</span></button>
 <section id="chatPanel" class="panel hidden">
   <button id="chatPanelHead" class="panel-head" aria-expanded="true">
-    <span>近距離チャット（8m）</span><span class="chev">▾</span>
+    <span id="chatPanelTitle">近距離チャット（8m）</span><span class="chev">▾</span>
   </button>
   <div class="panel-body">
     <div id="chatLog"></div>
     <div class="chat-row">
-      <input id="chatInput" type="text" maxlength="120" placeholder="近くにいる案内役に話しかける…">
+      <input id="chatInput" type="text" maxlength="120" placeholder="近くにいるユーザーに話しかける…">
       <button id="chatSend">送信</button>
     </div>
   </div>
