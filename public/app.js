@@ -2938,13 +2938,14 @@ function animate() {
    未ログイン: 名前・色・表示情報はローカル保存。
    ログイン中: DB (/api/profile) の個人設定が優先される。 */
 let authUser = readJsonKey(AUTH_KEY);
+if (authUser && authUser.email) { delete authUser.email; writeJsonKey(AUTH_KEY, authUser); }
 let authSessionExpired = false;
 let pendingAppleCredential = '';
 function setAuthUser(u) {
   authUser = u;
   writeJsonKey(AUTH_KEY, u);
   $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
-  $('btnLogin').title = u ? ('ログイン中: ' + (u.name || u.email || '')) : 'ログイン（任意）';
+  $('btnLogin').title = u ? ('ログイン中: ' + (u.name || '') + (u.superuser ? '（スーパーユーザー）' : '')) : 'ログイン（任意）';
 }
 function decodeJwtPayload(token) {
   try {
@@ -2983,8 +2984,7 @@ async function completeLogin(provider, credential) {
     // DB が使えない環境ではログイン表示だけ行い、個人設定はローカル保存のまま
     setAuthUser({
       provider,
-      name: claims.name || claims.email || (provider + 'ユーザー'),
-      email: claims.email || '',
+      name: claims.name || (provider + 'ユーザー'),
       sub: claims.sub,
     });
     authSessionExpired = true;
@@ -2993,7 +2993,20 @@ async function completeLogin(provider, credential) {
   refreshPlayerAvatar();
   return true;
 }
+// Googleログアウト: セッション破棄に加え、Googleの自動選択を無効化して
+// 次回ログイン時にアカウント選択が出るようにする (勝手に再ログインしない)。
+function disableGoogleAutoSelect() {
+  const disable = () => {
+    try { window.google.accounts.id.disableAutoSelect(); } catch (e) { /* 未初期化時は無視 */ }
+  };
+  if (window.google && window.google.accounts) { disable(); return; }
+  const sc = document.createElement('script');
+  sc.src = 'https://accounts.google.com/gsi/client';
+  sc.async = true; sc.onload = disable;
+  document.head.appendChild(sc);
+}
 async function logout() {
+  const provider = authUser && authUser.provider;
   const token = authUser && authUser.sessionToken;
   if (token) {
     try {
@@ -3005,6 +3018,7 @@ async function logout() {
     } catch (e) { /* 届かなくても端末側はログアウトする */ }
   }
   setAuthUser(null);
+  if (provider === 'Google') disableGoogleAutoSelect();
   authSessionExpired = false;
   // ログアウト後は未ログイン用のローカル個人設定に戻す
   const localPersonal = readLocalPersonal(readJsonKey(LS_KEY));
@@ -3017,14 +3031,18 @@ async function logout() {
 async function openLogin() {
   if (authUser) {
     openModal('ログイン中',
-      '<p>' + escapeHtml(authUser.name || '') + '</p><p class="muted">' +
-      escapeHtml(authUser.email || '') + '（' + escapeHtml(authUser.provider || '') + '）</p>' +
+      '<p>' + escapeHtml(authUser.name || '') +
+      (authUser.superuser ? '（スーパーユーザー）' : '') + '</p>' +
+      '<p class="muted">' + escapeHtml(authUser.provider || '') + 'でログイン中' +
+      (authUser.superuser ? '。全ての部屋・ブースを編集できます。' : '') + '</p>' +
       (authSessionExpired
         ? '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>' +
           '<div class="btn-row"><button class="btn primary" id="btnRelogin">再ログイン</button>' +
-          '<button class="btn" id="btnLogout">ログアウト</button></div>'
+          '<button class="btn" id="btnLogout">' + escapeHtml(authUser.provider || '') +
+          'からログアウト</button></div>'
         : '<p class="muted">名前やアバターはアカウントに保存されます。</p>' +
-          '<div class="btn-row"><button class="btn" id="btnLogout">ログアウト</button></div>'));
+          '<div class="btn-row"><button class="btn" id="btnLogout">' +
+          escapeHtml(authUser.provider || '') + 'からログアウト</button></div>'));
     $('btnLogout').addEventListener('click', async () => {
       await logout(); closeModal(); toast('ログアウトしました');
     });

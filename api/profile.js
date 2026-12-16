@@ -8,12 +8,15 @@
 // クライアントが申告する sub / email は信用しない (なりすまし防止)。
 //
 //   POST {action:'login', provider:'Google'|'Apple', credential:'<id_token>'}
-//     -> {ok, sessionToken, user:{provider,name,email,sub}, profile|null}
+//     -> {ok, sessionToken, user:{provider,name,sub,superuser}, profile|null}
+// メールアドレスは返さない・表示しない。スーパーユーザー判定は
+// 環境変数 GALLERY_SUPERUSER_EMAIL_SHA256 (小文字メールアドレスの
+// SHA-256) と検証済みIDトークンのメールをサーバー側で照合する。
 //   GET  Authorization: Bearer <sessionToken> -> {ok, profile|null}
 //   PUT  Authorization: Bearer <sessionToken> {profile} -> {ok, profile}
 //   POST {action:'logout'} Authorization: Bearer <sessionToken> -> {ok}
 
-import { createHash, createPublicKey, randomBytes, verify as cryptoVerify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 
 const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_DAYS = 30;
@@ -79,6 +82,8 @@ async function ensureTables(sql) {
     token_hash text PRIMARY KEY, user_key text NOT NULL,
     expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now())`;
+  await sql`ALTER TABLE user_sessions
+    ADD COLUMN IF NOT EXISTS is_superuser boolean NOT NULL DEFAULT false`;
 }
 
 /* ---------------- ID トークン検証 ---------------- */
@@ -162,12 +167,25 @@ function bearerToken(req) {
   const m = header.match(/^Bearer\s+(.+)$/i);
   return m ? m[1].trim() : '';
 }
-async function sessionUserKey(sql, req) {
+async function sessionInfo(sql, req) {
   const token = bearerToken(req);
   if (!token) return null;
-  const rows = await sql`SELECT user_key FROM user_sessions
+  const rows = await sql`SELECT user_key, is_superuser FROM user_sessions
     WHERE token_hash = ${hashToken(token)} AND expires_at > now()`;
-  return rows.length ? rows[0].user_key : null;
+  return rows.length
+    ? { userKey: rows[0].user_key, superuser: rows[0].is_superuser === true } : null;
+}
+// スーパーユーザー: 指定Googleアカウントのみ。メールアドレス自体は
+// コード・DB・画面のどこにも置かず、環境変数のハッシュと照合する。
+function isSuperuserClaims(provider, claims) {
+  const expected = String(process.env.GALLERY_SUPERUSER_EMAIL_SHA256 || 'a3b41c9458d5fd5c027ccf0b12538908e5faee277ba6e99188ce863c4b984c01').trim().toLowerCase();
+  if (provider !== 'Google' || !expected) return false;
+  if (!(claims.email_verified === true || claims.email_verified === 'true')) return false;
+  const email = String(claims.email || '').trim().toLowerCase();
+  if (!email) return false;
+  const actual = createHash('sha256').update(email).digest('hex');
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
 }
 async function loadProfile(sql, userKey) {
   const rows = await sql`SELECT profile FROM user_profiles WHERE user_key = ${userKey}`;
@@ -181,15 +199,17 @@ export default async function handler(req, res) {
     await ensureTables(sql);
 
     if (req.method === 'GET') {
-      const userKey = await sessionUserKey(sql, req);
-      if (!userKey) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
-      send(res, 200, { ok: true, profile: await loadProfile(sql, userKey) });
+      const session = await sessionInfo(sql, req);
+      if (!session) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
+      send(res, 200, { ok: true, superuser: session.superuser,
+        profile: await loadProfile(sql, session.userKey) });
       return;
     }
 
     if (req.method === 'PUT') {
-      const userKey = await sessionUserKey(sql, req);
-      if (!userKey) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
+      const session = await sessionInfo(sql, req);
+      if (!session) { send(res, 401, { ok: false, reason: 'login-required' }); return; }
+      const userKey = session.userKey;
       const body = await readBody(req);
       const profile = sanitizeProfile(body && body.profile ? body.profile : body);
       if (!profile) { send(res, 400, { ok: false, reason: 'invalid-profile' }); return; }
@@ -224,16 +244,17 @@ export default async function handler(req, res) {
         const sessionToken = randomBytes(32).toString('base64url');
         const expires = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
         await sql`DELETE FROM user_sessions WHERE expires_at <= now()`;
-        await sql`INSERT INTO user_sessions (token_hash, user_key, expires_at)
-          VALUES (${hashToken(sessionToken)}, ${userKey}, ${expires}::timestamptz)`;
+        const superuser = isSuperuserClaims(provider, claims);
+        await sql`INSERT INTO user_sessions (token_hash, user_key, expires_at, is_superuser)
+          VALUES (${hashToken(sessionToken)}, ${userKey}, ${expires}::timestamptz, ${superuser})`;
         send(res, 200, {
           ok: true,
           sessionToken,
           user: {
             provider,
             name: String(claims.name || ''),
-            email: String(claims.email || ''),
             sub: String(claims.sub),
+            superuser,
           },
           profile: await loadProfile(sql, userKey),
         });

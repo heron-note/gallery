@@ -4,8 +4,12 @@
 // (クライアントは localStorage にフォールバックする)。
 // PUT (共有状態の上書き) は編集パスワード必須: 環境変数
 // GALLERY_EDIT_PASSWORD とヘッダー x-gallery-edit-password が一致した場合のみ。
+// 例外: スーパーユーザー (指定Googleアカウント) のセッション
+// (Authorization: Bearer) でも編集できる。
 // パスワード未設定のまま公開されても上書きできないよう、未設定時は拒否する
 // (fail-closed)。閲覧 (GET) は誰でも可。
+
+import { createHash } from 'node:crypto';
 
 const STATE_KEY = 'gallery-state-v1';
 const MAX_BODY_BYTES = 9 * 1024 * 1024; // Vercel Functions のリクエスト上限に配慮
@@ -134,21 +138,35 @@ export default async function handler(req, res) {
     }
 
     if (req.method === 'PUT') {
-      const expected = process.env.GALLERY_EDIT_PASSWORD || '';
-      if (!expected) {
-        send(res, 503, { ok: false, reason: 'edit-password-not-configured' });
-        return;
-      }
-      const given = String((req.headers && req.headers['x-gallery-edit-password']) || '');
-      let diff = given.length ^ expected.length;
-      for (let i = 0; i < Math.max(given.length, expected.length); i++) {
-        diff |= (given.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
-      }
-      if (diff !== 0) {
-        send(res, 401, { ok: false, reason: 'edit-password-required' });
-        return;
-      }
       const sql = await getSql();
+      // スーパーユーザーのセッションなら編集パスワード不要
+      let superuser = false;
+      const authHeader = String((req.headers && req.headers.authorization) || '');
+      const bearer = authHeader.match(/^Bearer\s+(.+)$/i);
+      if (sql && bearer) {
+        try {
+          const tokenHash = createHash('sha256').update(bearer[1].trim()).digest('hex');
+          const rows = await sql`SELECT is_superuser FROM user_sessions
+            WHERE token_hash = ${tokenHash} AND expires_at > now()`;
+          superuser = rows.length > 0 && rows[0].is_superuser === true;
+        } catch (e) { superuser = false; }
+      }
+      if (!superuser) {
+        const expected = process.env.GALLERY_EDIT_PASSWORD || '';
+        if (!expected) {
+          send(res, 503, { ok: false, reason: 'edit-password-not-configured' });
+          return;
+        }
+        const given = String((req.headers && req.headers['x-gallery-edit-password']) || '');
+        let diff = given.length ^ expected.length;
+        for (let i = 0; i < Math.max(given.length, expected.length); i++) {
+          diff |= (given.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
+        }
+        if (diff !== 0) {
+          send(res, 401, { ok: false, reason: 'edit-password-required' });
+          return;
+        }
+      }
       if (!sql) {
         // 保存先が無いことを正直に返す。クライアントは localStorage へ退避する。
         send(res, 200, { ok: false, reason: 'no-database' });
