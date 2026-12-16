@@ -1,10 +1,10 @@
 :root{
   --ink:#2b2438; --paper:rgba(255,251,243,.92); --paper2:rgba(255,251,243,.78);
-  --accent:#e07856; --accent2:#4a7a9e; --line:rgba(43,36,56,.16);
+  --accent:#1f7a72; --accent2:#1f7a72; --line:rgba(43,36,56,.16);
   --shadow:0 6px 24px rgba(43,36,56,.22); --radius:14px;
 }
 *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;color:var(--ink);background:#1d1830}
+html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;color:var(--ink);background:#dfe7e4}
 #scene{position:fixed;inset:0}
 #scene canvas{display:block}
 .hidden{display:none !important}
@@ -25,7 +25,7 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 #volume{width:84px;accent-color:var(--accent);cursor:pointer}
 
 #minimap{position:fixed;top:calc(64px + env(safe-area-inset-top));right:8px;z-index:15;width:132px;height:132px;
-  border-radius:50%;background:rgba(29,24,48,.55);border:1px solid rgba(255,255,255,.35);box-shadow:var(--shadow)}
+  border-radius:50%;background:rgba(255,251,243,.75);border:1px solid rgba(255,255,255,.35);box-shadow:var(--shadow)}
 
 /* now playing */
 #nowPlaying{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(10px + env(safe-area-inset-bottom));z-index:18;
@@ -54,7 +54,7 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
   padding:6px 8px;cursor:pointer;font:inherit;font-size:12.5px}
 .exhibit-list button:hover{border-color:var(--accent)}
 .btn-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 11px;cursor:pointer;font:inherit;font-size:13px;font-weight:700}
+.btn{border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 11px;cursor:pointer;font:inherit;font-size:13px;font-weight:700}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.blue{background:var(--accent2);border-color:var(--accent2);color:#fff}
 .btn.danger{color:#b03a2e}
@@ -77,18 +77,21 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 .bubble::after{content:"";position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);
   border:6px solid transparent;border-top-color:#fff;border-bottom:0}
 
-/* joystick (touch) */
-#joystick{position:fixed;right:18px;bottom:calc(64px + env(safe-area-inset-bottom));z-index:15;width:112px;height:112px;
-  border-radius:50%;background:rgba(255,251,243,.22);border:1px solid rgba(255,255,255,.5);display:none;touch-action:none}
-#stick{position:absolute;left:50%;top:50%;width:48px;height:48px;border-radius:50%;transform:translate(-50%,-50%);
-  background:rgba(255,251,243,.85);box-shadow:var(--shadow)}
-@media (pointer:coarse){#joystick{display:block}}
+/* joysticks (touch): 左=移動 右=視点 */
+.joystick{position:fixed;bottom:calc(64px + env(safe-area-inset-bottom));z-index:15;width:112px;height:112px;
+  border-radius:50%;background:rgba(255,251,243,.25);border:1px solid rgba(255,255,255,.6);display:none;touch-action:none}
+#joystick{left:18px}
+#viewJoystick{right:18px}
+.stick{position:absolute;left:50%;top:50%;width:48px;height:48px;border-radius:50%;transform:translate(-50%,-50%);
+  background:rgba(255,251,243,.88);box-shadow:var(--shadow)}
+.joy-label{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);font-size:11px;font-weight:800;color:rgba(43,36,56,.75)}
+@media (pointer:coarse){.joystick{display:block}}
 
 #toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;
   max-width:92vw;padding:9px 14px;background:rgba(43,36,56,.92);color:#fff;border-radius:999px;font-size:13px;box-shadow:var(--shadow)}
 
 /* modal */
-#modalOverlay{position:fixed;inset:0;z-index:50;background:rgba(20,16,36,.55);display:grid;place-items:center;padding:12px}
+#modalOverlay{position:fixed;inset:0;z-index:50;background:rgba(70,90,110,.45);display:grid;place-items:center;padding:12px}
 #modalCard{width:min(680px,100%);max-height:calc(100dvh - 24px);display:flex;flex-direction:column;
   background:var(--paper);border-radius:18px;box-shadow:var(--shadow);overflow:hidden}
 #modalHead{display:flex;justify-content:space-between;align-items:center;padding:13px 16px;border-bottom:1px solid var(--line);font-weight:800}
@@ -111,14 +114,17 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 .avatar-controls{display:grid;gap:9px;align-content:start}
 .avatar-controls label{display:grid;gap:4px;font-size:12.5px;font-weight:700}
 .avatar-controls select,.avatar-controls input[type=color]{padding:7px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit}
-.exhibit-hero{width:100%;max-height:320px;object-fit:contain;border-radius:12px;background:#eee}
+.exhibit-hero{width:100%;max-height:68dvh;object-fit:contain;border-radius:12px;background:#fff;cursor:zoom-in}
+.exhibit-hero.zoomed{max-height:none;cursor:zoom-out}
+.exhibit-video{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
+.exhibit-video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 
 /* small screens: portrait phones */
 @media (max-width:640px){
   .brand-text{display:none}
   #volume{width:52px}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
-  #roomPanel,#chatPanel{width:min(268px,calc(100vw - 140px));bottom:calc(56px + env(safe-area-inset-bottom))}
+  #roomPanel,#chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
   .panel-body{max-height:34vh}
   .avatar-layout{grid-template-columns:1fr}
   #avatarPreview{margin:0 auto}
@@ -131,6 +137,6 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   #minimap{width:76px;height:76px}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
-  #joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}
+  .joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}
   #modalCard{max-height:calc(100dvh - 12px)}
 }

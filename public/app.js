@@ -196,14 +196,15 @@ function escapeHtml(s) {
 
 /* ---------------- three.js 基盤 ---------------- */
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#241d3d');
-scene.fog = new THREE.Fog('#241d3d', 55, 130);
+scene.background = new THREE.Color('#dfe7e4');
+scene.fog = new THREE.Fog('#dfe7e4', 70, 150);
 const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 300);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 $('scene').appendChild(renderer.domElement);
-scene.add(new THREE.HemisphereLight(0xfff4e0, 0x4a4468, 1.15));
+scene.add(new THREE.HemisphereLight(0xfff6e8, 0xb8c8d8, 1.75));
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(18, 30, 12);
 scene.add(sun);
@@ -273,18 +274,35 @@ const texLoader = new THREE.TextureLoader();
 texLoader.setCrossOrigin('anonymous');
 let clickables = [];
 
-// 展示1枠分の額縁。画像があれば画像、無ければ色面+タイトル。
+function youtubeId(url) {
+  const m = String(url || '').match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|shorts\/|embed\/))([\w-]{6,})/);
+  return m ? m[1] : '';
+}
+// 展示プレビュー画像: アップロード/画像URL > YouTubeサムネイル > リンク先og:image(サーバー経由)
+function exhibitPreviewUrl(ex) {
+  if (ex.dataUrl || ex.imageUrl) return ex.dataUrl || ex.imageUrl;
+  const yt = youtubeId(ex.url);
+  if (yt) return 'https://i.ytimg.com/vi/' + yt + '/hqdefault.jpg';
+  if (ex.url && /^https:\/\//.test(ex.url)) return '/api/preview?url=' + encodeURIComponent(ex.url);
+  return '';
+}
+
+// 展示1枠分の額縁。プレビュー画像があれば画像、無ければ色面+タイトル。
 function makeExhibitFrame(ex, w, h, ref) {
   const g = new THREE.Group();
-  const frame = box(w + 0.12, h + 0.12, 0.06, '#8a6a4a', 0, 0, -0.02);
+  const frame = box(w + 0.12, h + 0.12, 0.06, '#3c342a', 0, 0, -0.02);
   g.add(frame);
   const planeMat = new THREE.MeshBasicMaterial({ map: panelTexture(ex, ex.url ? 'クリックで開く' : '') });
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), planeMat);
   plane.position.z = 0.02;
   plane.userData.exhibitRef = ref;
   g.add(plane);
+  const cap = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.22),
+    new THREE.MeshBasicMaterial({ map: signTexture(ex.title || '(無題)', '', '#fffdf6') }));
+  cap.position.set(0, -h / 2 - 0.16, 0.02);
+  g.add(cap);
   clickables.push(plane);
-  const src = ex.dataUrl || ex.imageUrl;
+  const src = exhibitPreviewUrl(ex);
   if (src) {
     texLoader.load(src, (tex) => {
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -326,10 +344,19 @@ function buildAvatar(cfg) {
   }
   g.add(legL, legR);
 
+  // 腰まわり (上半身と下半身をつなぐ。欠けさせない)
+  const hips = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16),
+    mat(bt === 'miniSkirt' || bt === 'longSkirt' || bt === 'shorts' ? cfg.bottomColor : cfg.bottomColor));
+  hips.scale.set(1, 0.72, 0.88); hips.position.y = 0.60;
+  g.add(hips);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.045, 10, 24), mat(cfg.topColor));
+  belt.rotation.x = Math.PI / 2; belt.position.y = 0.72; belt.scale.set(1, 0.9, 1);
+  g.add(belt);
+
   // 上半身
   const torsoH = cfg.topStyle === 'dress' ? 0.62 : 0.52;
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.33, torsoH, 18), mat(cfg.topColor));
-  torso.position.y = 0.52 + torsoH / 2;
+  torso.position.y = 0.46 + torsoH / 2;
   g.add(torso);
   if (cfg.topStyle === 'hoodie') {
     g.add(box(0.3, 0.16, 0.08, cfg.topColor, 0, 0.68, 0.3)); // ポケット
@@ -385,32 +412,48 @@ function buildAvatar(cfg) {
     mat('#b05a6a'));
   mouth.position.set(0, -0.13, 0.395); mouth.rotation.z = Math.PI; head.add(mouth);
 
-  // 髪型
+  // 髪型 (丸みのある形。四角い箱は使わない。顔の正面は覆わない)
   const hairMat = mat(hair, { roughness: 0.75 });
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
-  cap.position.set(0, 0.05, -0.03); cap.scale.set(1, 0.95, 1);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.455, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.52), hairMat);
+  cap.position.set(0, 0.07, -0.05); cap.scale.set(1.02, 0.98, 1.02); cap.rotation.x = -0.38;
   head.add(cap);
-  const fringe = box(0.72, 0.16, 0.14, hair, 0, 0.3, 0.34); fringe.rotation.x = 0.35; head.add(fringe);
+  // 前髪: 丸い帯を額の上だけに置く (目・頬には被せない)
+  const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.44, 28, 14, Math.PI * 0.72, Math.PI * 0.56, Math.PI * 0.30, Math.PI * 0.22), hairMat);
+  fringe.position.set(0, 0.10, 0.015); fringe.scale.set(1.03, 1, 1.03);
+  head.add(fringe);
   const hs = cfg.hairStyle || 'bob';
   if (hs === 'bob' || hs === 'long') {
-    const len = hs === 'bob' ? 0.55 : 1.05;
-    const back = box(0.8, len, 0.18, hair, 0, 0.18 - len / 2, -0.34); head.add(back);
-    for (const sx of [-1, 1]) head.add(box(0.15, len * 0.8, 0.3, hair, sx * 0.4, 0.14 - len * 0.4, 0.02));
+    const len = hs === 'bob' ? 0.62 : 1.15;
+    // 後ろ髪: 丸みのある一続きの塊
+    const back = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, len * 0.5, 8, 20), hairMat);
+    back.position.set(0, 0.20 - len / 2, -0.32); back.scale.set(1.08, 1, 0.48);
+    head.add(back);
+    // 横髪: 耳の後ろ側に丸い束。顔の正面には出さない
+    for (const sx of [-1, 1]) {
+      const side = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, len * 0.55, 8, 16), hairMat);
+      side.position.set(sx * 0.43, 0.10 - len * 0.38, -0.10);
+      side.scale.set(0.8, 1, 1.15);
+      head.add(side);
+    }
   } else if (hs === 'twin') {
     for (const sx of [-1, 1]) {
-      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 0.72, 12), hairMat);
-      tail.position.set(sx * 0.48, -0.22, -0.05); tail.rotation.z = sx * 0.22; head.add(tail);
-      const tie = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), mat('#e07856'));
-      tie.position.set(sx * 0.42, 0.14, -0.02); head.add(tie);
+      const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.55, 8, 16), hairMat);
+      tail.position.set(sx * 0.50, -0.24, -0.08); tail.rotation.z = sx * 0.20; head.add(tail);
+      const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), mat('#e07856'));
+      tie.position.set(sx * 0.44, 0.16, -0.04); head.add(tie);
     }
   } else if (hs === 'ponytail') {
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.2, 0.85, 12), hairMat);
-    tail.position.set(0, -0.18, -0.52); tail.rotation.x = 0.35; head.add(tail);
-    const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), mat('#4a7a9e'));
-    tie.position.set(0, 0.32, -0.4); head.add(tie);
+    const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.65, 8, 16), hairMat);
+    tail.position.set(0, -0.20, -0.52); tail.rotation.x = 0.32; head.add(tail);
+    const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), mat('#4a7a9e'));
+    tie.position.set(0, 0.34, -0.40); head.add(tie);
   } else if (hs === 'mohawk') {
-    head.add(box(0.13, 0.34, 0.78, hair, 0, 0.52, -0.02));
-  } // short はキャップ+前髪のみ
+    for (let i = 0; i < 5; i++) {
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
+      spike.position.set(0, 0.52, -0.30 + i * 0.16); spike.rotation.x = -0.25 + i * 0.1;
+      head.add(spike);
+    }
+  } // short は丸いキャップ+前髪のみ
 
   // 頭アクセサリ
   const acc = cfg.accessory || 'none';
@@ -569,7 +612,7 @@ function buildGalleryFloor(floor) {
   const ring2 = new THREE.Mesh(new THREE.RingGeometry(10.6, 10.85, 72), mat('#d9a05b'));
   ring2.rotation.x = -Math.PI / 2; ring2.position.y = 0.012; g.add(ring2);
   // 吹き抜け: 下階が見える底 + 中央柱 + 手すり
-  const pit = new THREE.Mesh(new THREE.CircleGeometry(8, 48), mat('#3a3158'));
+  const pit = new THREE.Mesh(new THREE.CircleGeometry(8, 48), mat('#bcd9ea'));
   pit.rotation.x = -Math.PI / 2; pit.position.y = -3.2; g.add(pit);
   const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 7.5, 20), mat('#f0e2cc'));
   pillar.position.y = 0.4; g.add(pillar);
@@ -612,12 +655,12 @@ function buildEventFloor(floor) {
     mat('#efe6d8', { side: THREE.BackSide }));
   wallRing.position.y = 1.7; g.add(wallRing);
   // ステージ (北側 -z)
-  g.add(box(15, 1, 7, '#7a5a8a', 0, 0.5, -19));
+  g.add(box(15, 1, 7, '#c9a8d8', 0, 0.5, -19));
   g.add(box(15, 0.18, 7.4, '#9a7ab0', 0, 1.05, -19));
   g.add(box(4, 0.5, 1.2, '#7a5a8a', 0, 0.25, -14.9));
   const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(14, 4.6),
     new THREE.MeshBasicMaterial({ map: signTexture(floor + 'F イベントホール', 'ステージ / 広場', '#fff8ec') }));
-  const backPanel = box(15, 5, 0.25, '#4a3a63', 0, 3.4, -22.6); g.add(backPanel);
+  const backPanel = box(15, 5, 0.25, '#e8d8f0', 0, 3.4, -22.6); g.add(backPanel);
   backdrop.position.set(0, 3.4, -22.45); g.add(backdrop);
   for (const sx of [-6.4, 6.4]) {
     const sp = box(1.1, 1.7, 1.1, '#33304a', sx, 1.85, -20.5); g.add(sp);
@@ -725,33 +768,58 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
 
+const PLAYER_R = 0.35;
 function canMove(from, to) {
   const rTo = Math.hypot(to.x, to.z);
   if (currentFloor <= 5) {
-    if (rTo < 8.45 || rTo > 23.6) return false; // 吹き抜け / 外壁
-    const angTo = Math.atan2(to.x, to.z);
-    const idx = Math.round(((angTo / (Math.PI * 2)) % 1 + 1) % 1 * ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR;
-    let diff = Math.abs(angTo - (idx / ROOMS_PER_FLOOR) * Math.PI * 2);
-    diff = Math.min(diff, Math.PI * 2 - diff);
-    const rFrom = Math.hypot(from.x, from.z);
-    const crossing = (rFrom <= 16 && rTo > 16) || (rFrom > 16 && rTo <= 16);
-    if (crossing && diff > 0.055) return false; // ドア位置でのみ出入り
-    if (rTo > 16 && diff > Math.PI / ROOMS_PER_FLOOR - 0.035) return false; // 部屋の側壁
+    if (rTo < 8.45 || rTo > 23.65) return false; // 吹き抜け / 外壁
+    // 最も近い部屋のローカル座標 (x=横, z=奥行き。入口壁 z=-4, 奥壁 z=4, 側壁 x=±3.5)
+    const ang = Math.atan2(to.x, to.z);
+    const idx = ((Math.round(ang / (Math.PI * 2) * ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR) + ROOMS_PER_FLOOR) % ROOMS_PER_FLOOR;
+    const a = (idx / ROOMS_PER_FLOOR) * Math.PI * 2;
+    const lx = to.x * Math.cos(a) - to.z * Math.sin(a);
+    const lz = to.x * Math.sin(a) + to.z * Math.cos(a) - 20;
+    if (lz > -4.4 && lz < 4.4) {
+      // 入口壁 (ドア開口 |lx|<0.8 のみ通れる)
+      if (Math.abs(lz + 4) < PLAYER_R && Math.abs(lx) > 0.8 - PLAYER_R && Math.abs(lx) < 3.9) return false;
+      // 側壁
+      if (lz > -4 && Math.abs(Math.abs(lx) - 3.5) < PLAYER_R) return false;
+      // 奥壁
+      if (lz > 4 - PLAYER_R && Math.abs(lx) < 3.9) return false;
+    }
+    // ホールブース
+    for (const def of BOOTH_DEFS) {
+      if (def.floor !== currentFloor) continue;
+      const bp = dirOf(def.angle).multiplyScalar(def.radius);
+      if (Math.hypot(to.x - bp.x, to.z - bp.z) < 1.55) return false;
+    }
     return true;
   }
   if (rTo > 23.2) return false;
-  if (Math.abs(to.x) < 7.8 && to.z < -15.2 && to.z > -22.8) return false; // ステージ
-  if (rTo < 1.1) return false; // 中央オブジェ
+  if (Math.abs(to.x) < 7.9 && to.z < -15.1 && to.z > -22.9) return false; // ステージ
+  if (rTo < 1.15) return false; // 中央オブジェ
+  for (const def of BOOTH_DEFS) {
+    if (def.floor !== currentFloor) continue;
+    const bp = dirOf(def.angle).multiplyScalar(def.radius);
+    if (Math.hypot(to.x - bp.x, to.z - bp.z) < 1.55) return false;
+  }
   return true;
 }
 function tryMove(delta) {
-  const next = player.pos.clone().add(delta);
-  if (canMove(player.pos, next)) { player.pos.copy(next); return true; }
-  const nx = player.pos.clone(); nx.x += delta.x;
-  if (canMove(player.pos, nx)) { player.pos.copy(nx); return true; }
-  const nz = player.pos.clone(); nz.z += delta.z;
-  if (canMove(player.pos, nz)) { player.pos.copy(nz); return true; }
-  return false;
+  // 大きな一歩で壁を飛び越えないよう細かく刻む
+  const steps = Math.max(1, Math.ceil(delta.length() / 0.04));
+  const step = delta.clone().divideScalar(steps);
+  let moved = false;
+  for (let i = 0; i < steps; i++) {
+    const next = player.pos.clone().add(step);
+    if (canMove(player.pos, next)) { player.pos.copy(next); moved = true; continue; }
+    const nx = player.pos.clone(); nx.x += step.x;
+    if (canMove(player.pos, nx)) { player.pos.copy(nx); moved = true; continue; }
+    const nz = player.pos.clone(); nz.z += step.z;
+    if (canMove(player.pos, nz)) { player.pos.copy(nz); moved = true; continue; }
+    break;
+  }
+  return moved;
 }
 
 /* ---------------- 現在地判定 ---------------- */
@@ -1101,19 +1169,29 @@ function openExhibit(ref) {
   const data = spaceData(ref.kind, ref.id);
   if (!data) return;
   const ex = data.exhibits[ref.index];
-  const img = ex.dataUrl || ex.imageUrl;
+  const img = exhibitPreviewUrl(ex);
+  const yt = youtubeId(ex.url);
   openModal(ex.title || '(無題)',
-    (img ? '<img class="exhibit-hero" src="' + escapeHtml(img) + '" alt="">' : '') +
-    '<p class="muted">' + escapeHtml(data.name) + ' / 展示' + (ref.index + 1) + '</p>' +
+    (yt
+      ? '<div class="exhibit-video"><iframe src="https://www.youtube-nocookie.com/embed/' + yt +
+        '" title="' + escapeHtml(ex.title || '動画') + '" allowfullscreen loading="lazy"></iframe></div>'
+      : img
+        ? '<img class="exhibit-hero" id="exhibitHero" src="' + escapeHtml(img) + '" alt="' +
+          escapeHtml(ex.title || '') + '" title="クリックでさらに拡大">'
+        : '') +
+    '<p class="muted">' + escapeHtml(data.name) + ' / 展示' + (ref.index + 1) +
+    (img && !yt ? '（画像クリックで拡大／もう一度で戻る）' : '') + '</p>' +
     (ex.url ? '<div class="btn-row"><a class="btn primary" style="text-decoration:none" target="_blank" rel="noopener" href="' +
       escapeHtml(ex.url) + '">リンクを開く ↗</a></div>' +
       '<p class="muted" style="word-break:break-all">' + escapeHtml(ex.url) + '</p>'
       : '<p class="muted">リンクは設定されていません。</p>'));
+  const hero = $('exhibitHero');
+  if (hero) hero.addEventListener('click', () => hero.classList.toggle('zoomed'));
 }
 
 function openHelp() {
   openModal('操作説明',
-    '<p><b>移動</b>: WASD / 矢印キー。スマホは右下スティック。</p>' +
+    '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
     '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。◎ボタンか V キーで一人称／三人称。</p>' +
     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
     '<p><b>階移動</b>: ⇅ エレベーター。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
@@ -1448,29 +1526,36 @@ renderer.domElement.addEventListener('wheel', (e) => {
   camDist = clamp(camDist + Math.sign(e.deltaY) * 0.7, 2.6, 11);
 }, { passive: true });
 
-const joy = { active: false, x: 0, y: 0, id: null };
-const joyEl = $('joystick'), stickEl = $('stick');
-function joyUpdate(e) {
-  const rect = joyEl.getBoundingClientRect();
-  let dx = e.clientX - (rect.left + rect.width / 2);
-  let dy = e.clientY - (rect.top + rect.height / 2);
-  const len = Math.hypot(dx, dy), max = rect.width / 2 - 8;
-  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
-  joy.x = dx / max; joy.y = dy / max;
-  stickEl.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+const joy = { active: false, x: 0, y: 0, id: null };       // 左: 移動
+const viewJoy = { active: false, x: 0, y: 0, id: null };   // 右: 視点
+function bindJoystick(elId, stickId, state, onStart) {
+  const el = $(elId), stick = $(stickId);
+  const update = (e) => {
+    const rect = el.getBoundingClientRect();
+    let dx = e.clientX - (rect.left + rect.width / 2);
+    let dy = e.clientY - (rect.top + rect.height / 2);
+    const len = Math.hypot(dx, dy), max = rect.width / 2 - 8;
+    if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+    state.x = dx / max; state.y = dy / max;
+    stick.style.transform = 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px))';
+  };
+  el.addEventListener('pointerdown', (e) => {
+    state.active = true; state.id = e.pointerId;
+    el.setPointerCapture(e.pointerId); update(e);
+    if (onStart) onStart();
+  });
+  el.addEventListener('pointermove', (e) => { if (state.active && e.pointerId === state.id) update(e); });
+  const end = () => {
+    state.active = false; state.x = 0; state.y = 0;
+    stick.style.transform = 'translate(-50%,-50%)';
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
 }
-joyEl.addEventListener('pointerdown', (e) => {
-  joy.active = true; joy.id = e.pointerId;
-  joyEl.setPointerCapture(e.pointerId); joyUpdate(e);
+bindJoystick('joystick', 'stick', joy, () => {
   if (tour.active) stopTour('手動操作のため自動巡回を止めました');
 });
-joyEl.addEventListener('pointermove', (e) => { if (joy.active && e.pointerId === joy.id) joyUpdate(e); });
-const joyEnd = () => {
-  joy.active = false; joy.x = 0; joy.y = 0;
-  stickEl.style.transform = 'translate(-50%,-50%)';
-};
-joyEl.addEventListener('pointerup', joyEnd);
-joyEl.addEventListener('pointercancel', joyEnd);
+bindJoystick('viewJoystick', 'viewStick', viewJoy, null);
 
 /* ---------------- ミニマップ ---------------- */
 const mm = $('minimap').getContext('2d');
@@ -1522,6 +1607,10 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+  if (viewJoy.active) {
+    camYaw -= viewJoy.x * dt * 2.4;
+    camPitch = clamp(camPitch + viewJoy.y * dt * 1.6, -0.15, 1.15);
+  }
   const t = clock.elapsedTime;
 
   // 入力ベクトル (カメラ基準)
