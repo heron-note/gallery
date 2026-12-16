@@ -366,13 +366,14 @@ function buildAvatar(cfg) {
   // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
   // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
   // ズボンのときは腰もズボンの色 (下半身の色) になる。
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.29, 0.24, 22),
+  // 腰ブロックの上下は大幅に小さくする。上下に大きいと脚をまるっと覆ってしまう。
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.305, 0.06, 22),
     mat(cfg.bottomColor));
-  waist.position.y = torsoBottom - 0.12;
+  waist.position.y = torsoBottom - 0.03;
   g.add(waist);
-  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.29, 22, 16),
+  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.305, 22, 16),
     mat(cfg.bottomColor));
-  waistBottom.scale.set(1, 0.55, 1); waistBottom.position.y = torsoBottom - 0.24;
+  waistBottom.scale.set(1, 0.16, 1); waistBottom.position.y = torsoBottom - 0.06;
   g.add(waistBottom);
   // 首と襟: 頭が浮かないよう全スタイルで付ける
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
@@ -384,29 +385,77 @@ function buildAvatar(cfg) {
   shoulders.scale.set(0.275, 0.115, 0.235); shoulders.position.y = 0.97; g.add(shoulders);
   if (cfg.topStyle === 'hoodie') {
     g.add(box(0.3, 0.16, 0.08, cfg.topColor, 0, 0.68, 0.3)); // ポケット
-    const hood = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.09, 10, 18), mat(cfg.topColor));
-    hood.position.set(0, 1.08, -0.1); hood.rotation.x = 1.1; g.add(hood);
+    // フードは首の後ろに寝かせる。輪を顔の周りに回すと顔にめり込む。
+    // 首の横から背中へ回る管 + 背中に垂れる袋で作り、頭には触れさせない。
+    const hoodCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.25, 1.00, -0.02),
+      new THREE.Vector3(-0.27, 0.97, -0.18),
+      new THREE.Vector3(0, 0.93, -0.29),
+      new THREE.Vector3(0.27, 0.97, -0.18),
+      new THREE.Vector3(0.25, 1.00, -0.02),
+    ]);
+    const hood = new THREE.Mesh(new THREE.TubeGeometry(hoodCurve, 24, 0.082, 12),
+      mat(cfg.topColor));
+    g.add(hood);
+    const hoodPouch = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.topColor));
+    hoodPouch.scale.set(0.23, 0.17, 0.10);
+    hoodPouch.position.set(0, 0.86, -0.27);
+    g.add(hoodPouch);
   }
   if (cfg.topStyle === 'sailor') {
-    // セーラー襟: 肩から背中へ垂れる大きな四角い襟 + 前のV字 + スカーフ
-    const collarMat = mat('#2e4a7a');
-    const backFlap = box(0.62, 0.42, 0.045, '#2e4a7a', 0, 0.86, -0.30);
-    backFlap.rotation.x = 0.10; g.add(backFlap);
-    const stripe = box(0.62, 0.05, 0.05, '#ffffff', 0, 0.68, -0.325);
-    stripe.rotation.x = 0.10; g.add(stripe);
-    for (const sx of [-1, 1]) {
-      const front = box(0.34, 0.09, 0.04, '#2e4a7a', sx * 0.16, 0.97, 0.24);
-      front.rotation.z = sx * -0.62; front.rotation.y = sx * 0.25; g.add(front);
-      const line = box(0.34, 0.025, 0.045, '#ffffff', sx * 0.16, 0.945, 0.245);
-      line.rotation.z = sx * -0.62; line.rotation.y = sx * 0.25; g.add(line);
-      const shoulderFlap = box(0.24, 0.045, 0.48, '#2e4a7a', sx * 0.19, 1.04, -0.02);
-      shoulderFlap.rotation.z = sx * 0.10; g.add(shoulderFlap);
-    }
-    // スカーフ: 結び目と垂れ2本
+    // セーラー襟: 板を貼らず、首まわりから肩・背中へ、体のラインに
+    // 沿う一続きの面で作る。角度ごとに上端・下端の高さを変え、
+    // 半径は胴のプロファイルに少しだけ足した値にする。
+    const smooth01s = (x) => { x = Math.min(1, Math.max(0, x));
+      return x * x * x * (x * (x * 6 - 15) + 10); };
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    // 角度 a (0=正面, π=後ろ) に対する高さ。点の間はなめらかにつなぐ。
+    const byAngle = (pts, a) => {
+      for (let i = 1; i < pts.length; i++) {
+        if (a <= pts[i][0]) {
+          const t = smooth01s((a - pts[i - 1][0]) / (pts[i][0] - pts[i - 1][0]));
+          return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t;
+        }
+      }
+      return pts[pts.length - 1][1];
+    };
+    // 上端: 正面中央はV字に下がり、肩で一番高く、後ろは首の付け根。
+    const topPts = [[0, 0.92], [0.55, 1.02], [1.57, 1.06], [3.15, 1.03]];
+    // 下端: 正面中央は結び目の位置、肩の下を通り、背中へ大きく垂れる。
+    const botPts = [[0, 0.88], [0.55, 0.94], [1.2, 0.84], [1.57, 0.80], [2.2, 0.70], [3.15, 0.66]];
+    const collarShell = (yLo, yHi, lift, color) => {
+      const NA = 96, NV = 12, pos = [], idx = [];
+      for (let i = 0; i <= NA; i++) {
+        const th = (i / NA) * Math.PI * 2;
+        const a = Math.abs(Math.atan2(Math.sin(th), Math.cos(th)));
+        const y0 = yLo(a), y1 = yHi(a);
+        for (let j = 0; j <= NV; j++) {
+          const y = y0 + (y1 - y0) * (j / NV);
+          const r = profileR(y) + lift;
+          pos.push(Math.sin(th) * r, y, Math.cos(th) * r * 0.92);
+        }
+      }
+      for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
+        const p = i * (NV + 1) + j, q = p + NV + 1;
+        idx.push(p, q, p + 1, q, q + 1, p + 1);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, mat(color, { side: THREE.DoubleSide })));
+    };
+    collarShell((a) => byAngle(botPts, a), (a) => byAngle(topPts, a), 0.028, '#2e4a7a');
+    // 白ライン: 下端に沿って、体のラインのまま回す
+    collarShell((a) => byAngle(botPts, a) + 0.035,
+      (a) => byAngle(botPts, a) + 0.085, 0.034, '#ffffff');
+    // スカーフ: 結び目と垂れ2本 (板ではなく潰したカプセル)
     const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 14, 12), mat('#c94f6d'));
     knot.position.set(0, 0.90, 0.30); g.add(knot);
     for (const sx of [-1, 1]) {
-      const tail = box(0.09, 0.26, 0.035, '#c94f6d', sx * 0.055, 0.75, 0.31);
+      const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.17, 8, 14),
+        mat('#c94f6d'));
+      tail.scale.set(1, 1, 0.45);
+      tail.position.set(sx * 0.055, 0.75, 0.30);
       tail.rotation.z = sx * 0.18; g.add(tail);
     }
   }
@@ -572,13 +621,16 @@ function buildAvatar(cfg) {
   // もみあげ: ボブ・ショート・ロングは耳の前に少しだけあると自然。
   // 耳の前 (z が耳より前) に、先の細い毛束を垂らす。多くしない。
   if (hs === 'bob' || hs === 'short' || hs === 'long') {
-    const len = hs === 'short' ? 0.30 : 0.38;
+    // 出っ張らせない: 中心は髪シェルの内側に置き、外側の面が
+    // シェルの表面とほぼそろう細さにする。太い円錐を外へ置くと
+    // 耳の前だけぼこっと膨らんで見える。
+    const len = hs === 'short' ? 0.22 : 0.28;
     for (const sx of [-1, 1]) {
-      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.07, len, 12), hairMat);
-      burn.scale.set(0.62, 1, 0.42);
+      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.038, len, 12), hairMat);
+      burn.scale.set(0.55, 1, 0.38);
       burn.rotation.x = Math.PI; // 先を下へ
-      burn.rotation.z = sx * 0.06;
-      burn.position.set(sx * 0.43, 0.16 - len / 2, 0.16);
+      burn.rotation.z = sx * 0.04;
+      burn.position.set(sx * 0.40, 0.16 - len / 2, 0.13);
       head.add(burn);
     }
   }
