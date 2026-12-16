@@ -345,7 +345,7 @@ function buildAvatar(cfg) {
   else if (bt === 'shorts') {
     leg(legL, false); leg(legR, false);
     const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
-    shortsMesh.scale.set(0.30, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
+    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
   } else if (bt === 'miniSkirt' || bt === 'longSkirt') {
     leg(legL, false); leg(legR, false);
     const hgt = bt === 'miniSkirt' ? 0.34 : 0.62;
@@ -357,25 +357,23 @@ function buildAvatar(cfg) {
   }
   g.add(legL, legR);
 
-  // 腰まわり (上半身と下半身をつなぐ。欠けさせない)
-  const hips = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16), mat(cfg.bottomColor));
-  hips.scale.set(0.92, 0.66, 0.82); hips.position.y = 0.58;
-  g.add(hips);
-  // ズボンのときは腰まわり (ベルト・裾) もズボンの色にする
-  const waistColor = bt === 'longPants' || bt === 'shorts' ? cfg.bottomColor : cfg.topColor;
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.035, 10, 24), mat(waistColor));
-  belt.rotation.x = Math.PI / 2; belt.position.y = 0.70; belt.scale.set(1, 0.88, 1);
-  g.add(belt);
-
   // 上半身: 肩のライン (y=1.02) から腰 (y=0.58) まで。胴を腰より下へ伸ばすと腰が上半身の色になる
   const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : 0.58;
   const torsoH = 1.02 - torsoBottom;
   const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), mat(cfg.topColor));
   torso.position.y = torsoBottom + torsoH / 2;
   g.add(torso);
-  // 腰まわりを覆う裾 (腰が服からはみ出さない。ズボンのときはズボンの色)
-  const hem = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(waistColor));
-  hem.scale.set(0.335, 0.14, 0.29); hem.position.y = 0.56; g.add(hem);
+  // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
+  // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
+  // ズボンのときは腰もズボンの色 (下半身の色) になる。
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.29, 0.24, 22),
+    mat(cfg.bottomColor));
+  waist.position.y = torsoBottom - 0.12;
+  g.add(waist);
+  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.29, 22, 16),
+    mat(cfg.bottomColor));
+  waistBottom.scale.set(1, 0.55, 1); waistBottom.position.y = torsoBottom - 0.24;
+  g.add(waistBottom);
   // 首と襟: 頭が浮かないよう全スタイルで付ける
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
   neck.position.y = 1.06; g.add(neck);
@@ -443,15 +441,20 @@ function buildAvatar(cfg) {
   // 耳
   for (const sx of [-1, 1]) {
     const ear = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(skin));
-    ear.position.set(sx * 0.41, -0.02, 0); head.add(ear);
+    ear.position.set(sx * 0.42, -0.02, 0.02); head.add(ear);
   }
   // 顔: 性別で部品を変える。部品は頭の楕円表面に半分埋め込む (浮かせない)
   const headR = { x: 0.42, y: 0.42 * 0.94, z: 0.42 * 0.96 };
   const surfaceZ = (x, y) => headR.z * Math.sqrt(Math.max(0.05,
     1 - (x / headR.x) ** 2 - (y / headR.y) ** 2));
   const onFace = (obj, x, y, lift) => {
-    obj.position.set(x, y, surfaceZ(x, y) + (lift || 0));
-    obj.lookAt(x * 2.2, y * 2.2, surfaceZ(x, y) + 1);
+    const z = surfaceZ(x, y);
+    obj.position.set(x, y, z + (lift || 0));
+    // 部品は真正面ではなく、顔の楕円面の法線に合わせて斜めに傾ける。
+    // 真正面のままだと頬のような平面部品の一部が顔に刺さる。
+    const normal = new THREE.Vector3(x / (headR.x ** 2), y / (headR.y ** 2),
+      z / (headR.z ** 2)).normalize();
+    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
     head.add(obj);
     return obj;
   };
@@ -469,7 +472,7 @@ function buildAvatar(cfg) {
       lash.rotateZ(sx * -0.25);
       const cheek = new THREE.Mesh(new THREE.CircleGeometry(0.065, 14),
         new THREE.MeshBasicMaterial({ color: '#f7a8b8', transparent: true, opacity: 0.75 }));
-      onFace(cheek, sx * 0.25, -0.12, 0.004);
+      onFace(cheek, sx * 0.25, -0.12, 0.01);
     } else { // 眉
       const brow = box(0.13, 0.028, 0.015, hair, 0, 0, 0);
       onFace(brow, sx * 0.15, 0.14, -0.002);
@@ -488,26 +491,30 @@ function buildAvatar(cfg) {
   // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
   // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
   // なめらかに変わる一枚のシェル。部品を後頭部へくっつけない。
-  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide, flatShading: true });
+  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide });
   const hs = cfg.hairStyle || 'bob';
   const smooth01 = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+  // 両端で傾きが0になる滑らかなつなぎ (前髪→横髪の2段・ガタガタ防止)
+  const smoother01 = (x) => { x = Math.min(1, Math.max(0, x));
+    return x * x * x * (x * (x * 6 - 15) + 10); };
   // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
-  // 前髪は額をしっかり覆い、毛先の山が眉〜目の上まで来る高さにする。
-  // 高すぎると前髪が無いように見える。
+  // 前髪はへろんの参考画どおり横一線で、顔の上半分を覆う高さにする。
+  // 毛束の山を付けると前髪らしく見えなくなるので、前面はまっすぐにする。
   const tipY = {
-    short:    { front: 0.17, side: -0.02, back: -0.10 },
-    bob:      { front: 0.15, side: -0.46, back: -0.54 },
-    long:     { front: 0.15, side: -0.92, back: -1.08 },
-    twin:     { front: 0.15, side: -0.30, back: -0.38 },
-    ponytail: { front: 0.16, side: -0.10, back: 0.04 },
-    mohawk:   { front: 0.20, side: 0.10, back: 0.02 },
-  }[hs] || { front: 0.17, side: -0.46, back: -0.54 };
+    short:    { front: 0.15, side: -0.02, back: -0.10 },
+    bob:      { front: 0.125, side: -0.46, back: -0.54 },
+    long:     { front: 0.125, side: -0.92, back: -1.08 },
+    // 結んでいる髪型は後ろ髪を短くし、頭の形が出るようにする
+    twin:     { front: 0.125, side: -0.08, back: -0.02 },
+    ponytail: { front: 0.125, side: -0.18, back: 0.08 },
+    mohawk:   { front: 0.18, side: 0.10, back: 0.02 },
+  }[hs] || { front: 0.125, side: -0.46, back: -0.54 };
   const hairShell = () => {
     const NA = 144, NV = 28, pos = [], idx = [];
     // 断面プロファイル: [半径倍率, 頭頂→毛先の進み具合]
-    // ベースはヘルメット状の丸みでよい。前髪と毛先の山で髪らしくする。
-    const prof = [[0.02, 0], [0.42, 0.05], [0.72, 0.13], [0.92, 0.24],
-      [1.0, 0.38], [1.015, 0.58], [0.995, 0.80], [0.95, 0.94], [0.86, 1.0]];
+    // ベースはヘルメット状の丸みでよいが、途中で膨らませない。
+    const prof = [[0.02, 0], [0.40, 0.05], [0.70, 0.13], [0.90, 0.24],
+      [0.985, 0.38], [1.0, 0.58], [0.99, 0.80], [0.965, 0.94], [0.93, 1.0]];
     const profAt = (v) => {
       for (let i = 1; i < prof.length; i++) {
         if (v <= prof[i][1]) {
@@ -520,36 +527,30 @@ function buildAvatar(cfg) {
     for (let i = 0; i <= NA; i++) {
       const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
       const a = Math.abs(Math.atan2(Math.sin(th), Math.cos(th)));
-      // 前髪→横髪→後ろ髪へ毛先をなめらかにつなぐ
-      let tip = tipY.front + (tipY.side - tipY.front) * smooth01((a - 0.55) / 0.85);
-      tip += (tipY.back - tipY.side) * smooth01((a - 1.65) / 1.1);
-      // 前髪は漫画・アニメらしく、毛束の山が並ぶ形にする。
-      // 山の先は目の上まで下り、谷は少し上がる。横〜後ろは緩い波。
-      if (a < 0.95) {
-        const lock = 0.5 + 0.5 * Math.cos(th * (Math.PI * 2 / 0.45));
-        tip -= 0.06 * lock * (1 - smooth01((a - 0.72) / 0.23));
-      } else {
-        // 横〜後ろも毛束の山をはっきり付けて、毛先が分かる形にする
+      // 前髪の横一線から横髪へは、耳の後ろへ回り込む角度までかけて
+      // なめらかにつなぐ。急に落とすと2段でガタガタして見える。
+      // 耳の前では毛先を下げすぎず、耳が髪の前に出る形を保つ。
+      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.12) / 0.62);
+      tip += (tipY.back - tipY.side) * smoother01((a - 1.85) / 0.9);
+      if (a >= 1.68) {
+        // 横〜後ろだけ毛先に緩い波を付ける。前髪には山を付けない。
         const lock = 0.5 + 0.5 * Math.cos(th * 9);
-        tip -= 0.075 * lock * smooth01((a - 0.95) / 0.35);
+        tip -= 0.03 * lock * smooth01((a - 1.68) / 0.3);
       }
-      const topY = 0.485;
+      const topY = 0.455;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         // 上部は頭のドーム、下部は毛先へまっすぐ落ちる
         const drop = v < 0.38 ? smooth01(v / 0.38) * 0.38 : v;
         const y = topY + (tip - topY) * drop;
-        // 縦の毛束の溝: 側面に筋を入れて、髪らしく見せる
-        const groove = 1 - 0.04 * (0.5 + 0.5 * Math.cos(th * 12))
+        // 縦の毛束の溝は浅くする。深いと変に盛り上がって見える。
+        const groove = 1 - 0.015 * (0.5 + 0.5 * Math.cos(th * 12))
           * smooth01((v - 0.30) / 0.45);
         const r = profAt(v) * groove;
-        // 前髪の毛先は額の表面より前に出す。引いてしまうと毛先が額へ
-        // 埋まって、前髪が無いように見える。
-        const frontness = Math.max(0, Math.cos(th));
-        const bangBulge = 1 + 0.14 * frontness * smooth01((v - 0.52) / 0.48);
-        pos.push(Math.sin(th) * 0.472 * r * bangBulge,
+        // 前髪は前に突き出させず、頭の表面に沿わせる。
+        pos.push(Math.sin(th) * 0.455 * r,
           y,
-          Math.cos(th) * 0.462 * r * bangBulge - 0.015);
+          Math.cos(th) * 0.445 * r - 0.01);
       }
     }
     for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
