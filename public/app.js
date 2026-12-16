@@ -368,7 +368,7 @@ function buildAvatar(cfg) {
 
   // 上半身
   const torsoH = cfg.topStyle === 'dress' ? 0.66 : 0.58; // 肩のラインまで伸ばす
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.36, torsoH, 22), mat(cfg.topColor));
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.34, torsoH, 22), mat(cfg.topColor));
   torso.position.y = 0.44 + torsoH / 2;
   g.add(torso);
   // 服の裾で腰まわりを覆う (腰が服からはみ出さない)
@@ -379,8 +379,9 @@ function buildAvatar(cfg) {
   neck.position.y = 1.06; g.add(neck);
   const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 10, 22), mat(cfg.topColor));
   collar.rotation.x = Math.PI / 2; collar.position.y = 1.00; g.add(collar);
+  // 肩のラインは胴の上端になじませる。大きな球を載せると付け根がぼこっと膨らみ体格が良く見える
   const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
-  shoulders.scale.set(0.36, 0.17, 0.28); shoulders.position.y = 0.96; g.add(shoulders);
+  shoulders.scale.set(0.275, 0.115, 0.235); shoulders.position.y = 0.97; g.add(shoulders);
   if (cfg.topStyle === 'hoodie') {
     g.add(box(0.3, 0.16, 0.08, cfg.topColor, 0, 0.68, 0.3)); // ポケット
     const hood = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.09, 10, 18), mat(cfg.topColor));
@@ -398,7 +399,7 @@ function buildAvatar(cfg) {
       front.rotation.z = sx * -0.62; front.rotation.y = sx * 0.25; g.add(front);
       const line = box(0.34, 0.025, 0.045, '#ffffff', sx * 0.16, 0.945, 0.245);
       line.rotation.z = sx * -0.62; line.rotation.y = sx * 0.25; g.add(line);
-      const shoulderFlap = box(0.30, 0.045, 0.52, '#2e4a7a', sx * 0.24, 1.04, -0.02);
+      const shoulderFlap = box(0.24, 0.045, 0.48, '#2e4a7a', sx * 0.19, 1.04, -0.02);
       shoulderFlap.rotation.z = sx * 0.10; g.add(shoulderFlap);
     }
     // スカーフ: 結び目と垂れ2本
@@ -411,20 +412,22 @@ function buildAvatar(cfg) {
   }
   // 腕
   const armL = new THREE.Group(), armR = new THREE.Group();
-  armL.position.set(-0.34, 1.0, 0); armR.position.set(0.34, 1.0, 0);
+  armL.position.set(-0.27, 0.99, 0); armR.position.set(0.27, 0.99, 0);
   for (const arm of [armL, armR]) {
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), mat(cfg.topColor));
-    shoulder.position.y = -0.02; arm.add(shoulder);
+    // 肩の球は小さく潰して胴へ半分埋める。付け根の段差なく、膨らみも出さない
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 14), mat(cfg.topColor));
+    shoulder.scale.set(1, 0.92, 0.95);
+    shoulder.position.y = -0.03; arm.add(shoulder);
     if (cfg.topStyle === 'tshirt') {
-      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.10, 0.10, 8, 16), mat(cfg.topColor));
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.09, 8, 16), mat(cfg.topColor));
       sleeve.position.y = -0.10; arm.add(sleeve);
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.18, 8, 14), mat(skin));
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.18, 8, 14), mat(skin));
       forearm.position.y = -0.28; arm.add(forearm);
     } else {
-      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.24, 8, 16), mat(cfg.topColor));
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 8, 16), mat(cfg.topColor));
       sleeve.position.y = -0.17; arm.add(sleeve);
     }
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), mat(skin));
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), mat(skin));
     hand.position.y = -0.40; arm.add(hand);
   }
   g.add(armL, armR);
