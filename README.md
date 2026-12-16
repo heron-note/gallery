@@ -112,3 +112,18 @@ DATABASE_URL='postgresql://...' npm start
   大量にアップロードすると状態JSONが膨らみ、保存上限（約9MB）に当たる。
   本格運用では Vercel Blob 等のオブジェクトストレージへ逃がすのが望ましい。
 - 3Dは現在フロアのみ描画する（吹き抜けの下階は簡易表示）。
+
+## ログイン (Google / Apple、任意)
+
+未ログインでも閲覧できます。ログインは上部の「人」ボタンから。
+
+有効化には環境変数 (Vercel: Production / Preview 両方) が必要です。
+
+- `GOOGLE_CLIENT_ID`: Google Cloud Console で OAuth クライアント (ウェブアプリケーション) を作成し、
+  承認済み JavaScript 生成元に `https://gallery-ruby-seven.vercel.app` と
+  `https://gallery-git-develop-heron8.vercel.app` を登録して取得するクライアントID。
+- `APPLE_CLIENT_ID`: Apple Developer で Services ID を作成し、Sign in with Apple を有効化して
+  ドメインと Return URL (サイトURL) を登録したもの。Apple Developer Program (有料) が必要です。
+- `APPLE_REDIRECT_URI` (任意): Appleの Return URL。未設定なら現在のページURL。
+
+クライアントIDは公開値なので `/api/config` からブラウザへ渡します。シークレットは使いません。

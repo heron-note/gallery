@@ -1677,6 +1677,85 @@ function animate() {
   renderer.render(scene, camera);
 }
 
+
+/* ---------------- ログイン (任意。未ログインでも閲覧可) ---------------- */
+let authUser = null;
+try { authUser = JSON.parse(localStorage.getItem('gallery-user') || 'null'); } catch (e) { authUser = null; }
+function setAuthUser(u) {
+  authUser = u;
+  try {
+    if (u) localStorage.setItem('gallery-user', JSON.stringify(u));
+    else localStorage.removeItem('gallery-user');
+  } catch (e) {}
+  $('btnLogin').textContent = u ? '✓' : '人';
+  $('btnLogin').title = u ? ('ログイン中: ' + (u.name || u.email || '')) : 'ログイン（任意）';
+}
+function decodeJwtPayload(token) {
+  try {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(decodeURIComponent(escape(atob(part))));
+  } catch (e) { return null; }
+}
+async function openLogin() {
+  if (authUser) {
+    openModal('ログイン中',
+      '<p>' + escapeHtml(authUser.name || '') + '</p><p class="muted">' +
+      escapeHtml(authUser.email || '') + '（' + escapeHtml(authUser.provider || '') + '）</p>' +
+      '<div class="btn-row"><button class="btn" id="btnLogout">ログアウト</button></div>');
+    $('btnLogout').addEventListener('click', () => { setAuthUser(null); closeModal(); toast('ログアウトしました'); });
+    return;
+  }
+  let cfg = {};
+  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
+  openModal('ログイン（任意）',
+    '<p class="muted">ログインしなくても展示室は閲覧できます。</p>' +
+    '<div id="googleBtn" style="margin:10px 0"></div>' +
+    (cfg.googleClientId ? '' : '<p class="muted">Googleログインは未設定です（GOOGLE_CLIENT_ID）。</p>') +
+    '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' +
+    (cfg.appleClientId ? '' : '<p class="muted">Appleログインは未設定です（APPLE_CLIENT_ID）。</p>'));
+  if (cfg.googleClientId) {
+    const load = () => {
+      window.google.accounts.id.initialize({
+        client_id: cfg.googleClientId,
+        callback: (resp) => {
+          const claims = decodeJwtPayload(resp.credential);
+          if (!claims) { toast('Googleログインに失敗しました'); return; }
+          setAuthUser({ provider: 'Google', name: claims.name || '', email: claims.email || '', sub: claims.sub });
+          closeModal(); toast('Googleでログインしました');
+        }
+      });
+      window.google.accounts.id.renderButton($('googleBtn'), { theme: 'outline', size: 'large', text: 'signin_with' });
+    };
+    if (window.google && window.google.accounts) load();
+    else {
+      const sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = load;
+      document.head.appendChild(sc);
+    }
+  }
+  $('appleBtn').addEventListener('click', () => {
+    if (!cfg.appleClientId) { toast('Appleログインは未設定です'); return; }
+    const redirect = cfg.appleRedirectUri || (location.origin + location.pathname);
+    const url = 'https://appleid.apple.com/auth/authorize?response_type=code%20id_token' +
+      '&response_mode=fragment&scope=name%20email&client_id=' + encodeURIComponent(cfg.appleClientId) +
+      '&redirect_uri=' + encodeURIComponent(redirect);
+    location.href = url;
+  });
+}
+$('btnLogin').addEventListener('click', openLogin);
+// Appleログイン戻り (fragment の id_token)
+(function handleAppleReturn() {
+  if (!location.hash.includes('id_token=')) return;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const claims = decodeJwtPayload(params.get('id_token') || '');
+  history.replaceState(null, '', location.pathname + location.search);
+  if (claims) {
+    setAuthUser({ provider: 'Apple', name: claims.email || 'Appleユーザー', email: claims.email || '', sub: claims.sub });
+    setTimeout(() => toast('Appleでログインしました'), 800);
+  }
+})();
+setAuthUser(authUser);
+
 /* ---------------- 初期化 ---------------- */
 (async function init() {
   await loadState();
