@@ -620,19 +620,20 @@ function buildAvatar(cfg) {
     head.add(new THREE.Mesh(geo, hairMat));
   };
   hairShell();
-  // もみあげ: ボブ・ショート・ロングは耳の前に少しだけあると自然。
-  // 耳の前 (z が耳より前) に、先の細い毛束を垂らす。多くしない。
-  if (hs === 'bob' || hs === 'short' || hs === 'long') {
-    // 出っ張らせない: 中心は髪シェルの内側に置き、外側の面が
-    // シェルの表面とほぼそろう細さにする。太い円錐を外へ置くと
-    // 耳の前だけぼこっと膨らんで見える。
-    const len = hs === 'short' ? 0.22 : 0.28;
+  // もみあげ: ボブ・ショート・ロング・ツインテール・ポニーテールは
+  // 耳の前に少しだけあると自然。先の細い毛束を垂らす。多くしない。
+  if (hs === 'bob' || hs === 'short' || hs === 'long'
+      || hs === 'twin' || hs === 'ponytail') {
+    // 出っ張らせない: 薄い毛束にし、中心は髪シェルの内側・頭の
+    // 表面近くに置く。厚みがあると耳の前だけぼこっと膨らんで見える。
+    const len = hs === 'short' ? 0.20 : 0.26;
     for (const sx of [-1, 1]) {
-      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.038, len, 12), hairMat);
-      burn.scale.set(0.55, 1, 0.38);
+      const burn = new THREE.Mesh(new THREE.ConeGeometry(0.022, len, 12), hairMat);
+      burn.scale.set(0.45, 1, 0.32);
       burn.rotation.x = Math.PI; // 先を下へ
       burn.rotation.z = sx * 0.04;
-      burn.position.set(sx * 0.40, 0.16 - len / 2, 0.13);
+      // 位置は低め・耳寄り (耳は x=±0.42, y=-0.02, z=0.02)
+      burn.position.set(sx * 0.40, 0.08 - len / 2, 0.075);
       head.add(burn);
     }
   }
@@ -645,8 +646,11 @@ function buildAvatar(cfg) {
       const side = new THREE.Vector3(0, 0, 1).cross(tan).normalize();
       const up = tan.clone().cross(side).normalize();
       // 根元は太く、毛先へ向けて細く尖る。途中で少し膨らむ。
+      // 下の端は切りっぱなしにせず、最後の区間で尖らせる。
       const gather = rootFrac + (1 - rootFrac) * smooth01(t / 0.20);
-      const r = r0 * gather * (1 - Math.max(0, t - 0.18) * 0.92) * (1 + Math.sin(t * Math.PI) * 0.14);
+      const tipTaper = 1 - 0.96 * smooth01((t - 0.72) / 0.28);
+      const r = r0 * gather * (1 - Math.max(0, t - 0.18) * 0.92)
+        * (1 + Math.sin(t * Math.PI) * 0.14) * tipTaper;
       for (let k = 0; k <= NR; k++) {
         const ph = (k / NR) * Math.PI * 2;
         const off = side.clone().multiplyScalar(Math.cos(ph) * r)
@@ -685,14 +689,14 @@ function buildAvatar(cfg) {
       head.add(spike);
     }
   }
-  // 頭アクセサリ
+  // 頭アクセサリ: 髪の上部 (楕円 0.455/0.43/0.44) に沿わせ、浮かせない。
   const acc = cfg.accessory || 'none';
   if (acc === 'bunnyWhite' || acc === 'bunnyPink') {
     const c = acc === 'bunnyWhite' ? '#ffffff' : '#f7a8c4';
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.035, 8, 24, Math.PI), mat(c));
-    band.position.y = 0.12; head.add(band);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.03, 8, 24, Math.PI), mat(c));
+    band.position.y = 0.02; band.scale.set(1.08, 1.02, 1); head.add(band);
     for (const sx of [-1, 1]) {
-      const earG = new THREE.Group(); earG.position.set(sx * 0.2, 0.42, 0); earG.rotation.z = sx * -0.14;
+      const earG = new THREE.Group(); earG.position.set(sx * 0.2, 0.36, 0); earG.rotation.z = sx * -0.14;
       const outer = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 6, 12), mat(c));
       outer.position.y = 0.26; outer.scale.z = 0.45; earG.add(outer);
       const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.24, 6, 10), mat('#f7c8d8'));
@@ -702,23 +706,23 @@ function buildAvatar(cfg) {
   } else if (acc === 'catEars') {
     for (const sx of [-1, 1]) {
       const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.3, 4), mat(hair));
-      ear.position.set(sx * 0.27, 0.48, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
+      ear.position.set(sx * 0.27, 0.43, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
       head.add(ear);
       const inner = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 4), mat('#f7c8d8'));
-      inner.position.set(sx * 0.27, 0.46, 0.07); inner.rotation.y = Math.PI / 4; head.add(inner);
+      inner.position.set(sx * 0.27, 0.41, 0.07); inner.rotation.y = Math.PI / 4; head.add(inner);
     }
   } else if (acc === 'crown') {
     const crownMat = mat('#f2c94c', { metalness: 0.65, roughness: 0.3 });
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.16, 18, 1, true),
       new THREE.MeshStandardMaterial({ color: '#f2c94c', metalness: 0.65, roughness: 0.3, side: THREE.DoubleSide }));
-    band.position.y = 0.5; band.rotation.z = 0.1; head.add(band);
+    band.position.y = 0.40; band.rotation.z = 0.1; head.add(band);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 6), crownMat);
-      spike.position.set(Math.sin(a) * 0.26, 0.64, Math.cos(a) * 0.26); head.add(spike);
+      spike.position.set(Math.sin(a) * 0.26, 0.53, Math.cos(a) * 0.26); head.add(spike);
     }
     const gem = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), mat('#c94f6d', { roughness: 0.2 }));
-    gem.position.set(0.03, 0.5, 0.27); head.add(gem);
+    gem.position.set(0.03, 0.40, 0.28); head.add(gem);
   }
   g.add(head);
   g.userData.parts = { legL, legR, armL, armR, head };
