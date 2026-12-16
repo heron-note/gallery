@@ -145,6 +145,8 @@ function sanitizeProfile(raw) {
   for (const [field, allowed] of Object.entries(ENUMS)) {
     avatar[field] = allowed.includes(a[field]) ? a[field] : allowed[0];
   }
+  const fp = Math.trunc(Number(a.facePattern));
+  avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
   for (const field of COLOR_FIELDS) {
     avatar[field] = /^#[0-9a-fA-F]{6}$/.test(a[field] || '') ? a[field].toLowerCase() : null;
   }

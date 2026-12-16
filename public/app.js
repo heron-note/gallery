@@ -71,6 +71,8 @@ function normalizePersonal(raw) {
     avatar[field] = allowed.includes(a[field]) ? a[field] : seed.avatar[field];
   }
   avatar.skin = isColor(a.skin) ? a.skin.toLowerCase() : seed.avatar.skin;
+  const fp = Math.trunc(Number(a.facePattern));
+  avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
   // 髪・服の色: 保存が無ければランダム (全員同じ初期色にしない)
   if (isColor(a.hairColor)) avatar.hairColor = a.hairColor.toLowerCase();
   else { avatar.hairColor = pickRandom(HAIR_COLORS); filled = true; }
@@ -194,7 +196,7 @@ for (let f = 6; f <= 10; f++) {
 
 function seedState() {
   const s = { version: 1, rooms: {}, booths: {}, volume: 0.6, muted: false,
-    avatar: { name: '', nameCustom: false, gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
+    avatar: { name: '', nameCustom: false, gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
       topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
       bottomColor: '#4a5a7a', accessory: 'none' } };
   const r1 = defaultRoom(1);
@@ -567,6 +569,60 @@ function makeNameplate(cfg) {
   sp.renderOrder = 5;
   return sp;
 }
+/* 顔バリエーション: 男女10パターンずつ。
+   目 (大きさ/縦長/位置/色/たれ・つり)・眉・まつ毛・ほっぺ・口・鼻の組み合わせ。 */
+const FACE_PATTERNS = {
+  female: [
+    { label: '標準', eye: 0.055, tall: 1.5, eyeX: 0.15, eyeY: 0.02, eyeColor: '#2b2438', tilt: 0,
+      brow: 0, lash: 0.11, lashAngle: -0.25, cheek: 0.065, cheekColor: '#f7a8b8', mouth: 'smile', mouthSize: 0.05, nose: 0.028 },
+    { label: 'たれ目', eye: 0.052, tall: 1.35, eyeX: 0.15, eyeY: 0.01, eyeColor: '#4a3226', tilt: 0.28,
+      brow: 0.09, browY: 0.15, lash: 0.10, lashAngle: 0.15, cheek: 0.07, cheekColor: '#f7a8b8', mouth: 'small', mouthSize: 0.038, nose: 0.025 },
+    { label: 'つり目', eye: 0.052, tall: 1.45, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2b2438', tilt: -0.3,
+      brow: 0.11, browY: 0.145, browAngle: -0.3, lash: 0.13, lashAngle: -0.45, cheek: 0.05, cheekColor: '#f2a0a8', mouth: 'cat', mouthSize: 0.04, nose: 0.026 },
+    { label: 'まる目', eye: 0.06, tall: 1.25, eyeX: 0.145, eyeY: 0.02, eyeColor: '#3a2a3a', tilt: 0,
+      brow: 0, lash: 0.09, lashAngle: -0.1, cheek: 0.08, cheekColor: '#f78fa8', mouth: 'open', mouthSize: 0.045, nose: 0.03 },
+    { label: '眠そう', eye: 0.05, tall: 0.75, eyeX: 0.15, eyeY: 0.0, eyeColor: '#2b2438', tilt: 0.12,
+      brow: 0.09, browY: 0.13, lash: 0.12, lashAngle: 0.05, cheek: 0.055, cheekColor: '#f7b8c4', mouth: 'small', mouthSize: 0.034, nose: 0.025 },
+    { label: 'きらきら', eye: 0.062, tall: 1.65, eyeX: 0.15, eyeY: 0.025, eyeColor: '#8a3a6a', tilt: -0.08,
+      brow: 0, lash: 0.12, lashAngle: -0.3, cheek: 0.07, cheekColor: '#f78fb8', mouth: 'smile', mouthSize: 0.055, nose: 0.026, sparkle: true },
+    { label: 'お姉さん', eye: 0.048, tall: 1.15, eyeX: 0.155, eyeY: 0.035, eyeColor: '#3a2a4a', tilt: -0.15,
+      brow: 0.12, browY: 0.16, browAngle: -0.12, lash: 0.11, lashAngle: -0.35, cheek: 0.045, cheekColor: '#e8a0a8', mouth: 'small', mouthSize: 0.042, nose: 0.028 },
+    { label: '元気', eye: 0.056, tall: 1.4, eyeX: 0.15, eyeY: 0.03, eyeColor: '#5a3a1e', tilt: -0.1,
+      brow: 0.1, browY: 0.16, lash: 0.1, lashAngle: -0.2, cheek: 0.075, cheekColor: '#f7a878', mouth: 'grin', mouthSize: 0.065, nose: 0.03 },
+    { label: 'クール', eye: 0.05, tall: 1.2, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2a4a7a', tilt: -0.2,
+      brow: 0.12, browY: 0.145, browAngle: -0.05, lash: 0.1, lashAngle: -0.3, cheek: 0, mouth: 'flat', mouthSize: 0.04, nose: 0.027 },
+    { label: '幼い', eye: 0.05, tall: 1.3, eyeX: 0.14, eyeY: -0.01, eyeColor: '#4a3226', tilt: 0.1,
+      brow: 0, lash: 0.08, lashAngle: -0.05, cheek: 0.085, cheekColor: '#f78fa8', mouth: 'small', mouthSize: 0.032, nose: 0.024 },
+  ],
+  male: [
+    { label: '標準', eye: 0.042, tall: 1.15, eyeX: 0.15, eyeY: 0.02, eyeColor: '#2b2438', tilt: 0,
+      brow: 0.13, browY: 0.14, browAngle: 0.12, cheek: 0, mouth: 'smile', mouthSize: 0.04, nose: 0.028 },
+    { label: 'やさしい', eye: 0.042, tall: 1.05, eyeX: 0.15, eyeY: 0.01, eyeColor: '#4a3226', tilt: 0.25,
+      brow: 0.12, browY: 0.15, browAngle: 0.3, cheek: 0.045, cheekColor: '#f2b8a0', mouth: 'smile', mouthSize: 0.045, nose: 0.027 },
+    { label: 'きりっと', eye: 0.042, tall: 1.1, eyeX: 0.155, eyeY: 0.03, eyeColor: '#1e2430', tilt: -0.28,
+      brow: 0.14, browY: 0.135, browAngle: -0.32, browThick: 0.036, cheek: 0, mouth: 'flat', mouthSize: 0.042, nose: 0.03 },
+    { label: 'まる目', eye: 0.05, tall: 1.2, eyeX: 0.145, eyeY: 0.02, eyeColor: '#3a2a1e', tilt: 0,
+      brow: 0.11, browY: 0.15, browAngle: 0.1, cheek: 0.05, cheekColor: '#f2b8a0', mouth: 'open', mouthSize: 0.042, nose: 0.03 },
+    { label: '眠そう', eye: 0.042, tall: 0.65, eyeX: 0.15, eyeY: 0.0, eyeColor: '#2b2438', tilt: 0.1,
+      brow: 0.12, browY: 0.13, browAngle: 0.05, cheek: 0, mouth: 'small', mouthSize: 0.034, nose: 0.027 },
+    { label: 'クール', eye: 0.04, tall: 1.0, eyeX: 0.155, eyeY: 0.03, eyeColor: '#2a4a6a', tilt: -0.15,
+      brow: 0.13, browY: 0.14, browAngle: -0.05, cheek: 0, mouth: 'flat', mouthSize: 0.04, nose: 0.028 },
+    { label: '元気', eye: 0.046, tall: 1.2, eyeX: 0.15, eyeY: 0.03, eyeColor: '#5a3a1e', tilt: -0.08,
+      brow: 0.12, browY: 0.16, browAngle: 0.15, cheek: 0.055, cheekColor: '#f2a878', mouth: 'grin', mouthSize: 0.06, nose: 0.03 },
+    { label: '大人', eye: 0.04, tall: 0.95, eyeX: 0.155, eyeY: 0.035, eyeColor: '#2b2438', tilt: -0.1,
+      brow: 0.14, browY: 0.14, browAngle: -0.08, browThick: 0.034, cheek: 0, mouth: 'small', mouthSize: 0.04, nose: 0.032 },
+    { label: 'ほんわか', eye: 0.04, tall: 1.05, eyeX: 0.145, eyeY: 0.01, eyeColor: '#4a3a2a', tilt: 0.15,
+      brow: 0.11, browY: 0.15, browAngle: 0.25, cheek: 0.06, cheekColor: '#f7b8a0', mouth: 'smile', mouthSize: 0.042, nose: 0.026 },
+    { label: '強面', eye: 0.04, tall: 0.9, eyeX: 0.15, eyeY: 0.025, eyeColor: '#1a1a22', tilt: -0.2,
+      brow: 0.15, browY: 0.125, browAngle: -0.4, browThick: 0.042, cheek: 0, mouth: 'flat', mouthSize: 0.045, nose: 0.033 },
+  ],
+};
+function facePatternOf(cfg) {
+  const list = FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female'];
+  const n = Math.trunc(Number(cfg.facePattern));
+  return list[n >= 1 && n <= 10 ? n - 1 : 0];
+}
+
 function buildAvatar(cfg) {
   const g = new THREE.Group();
   const skin = cfg.skin || '#ffe0bd';
@@ -827,33 +883,65 @@ function buildAvatar(cfg) {
     head.add(obj);
     return obj;
   };
+  const face = facePatternOf(cfg);
   for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(female ? 0.055 : 0.042, 12, 12),
-      mat('#2b2438', { roughness: 0.35 }));
-    eye.scale.set(1, female ? 1.5 : 1.15, 0.35);
-    onFace(eye, sx * 0.15, 0.02, -0.008);
-    const hl = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8),
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye, 12, 12),
+      mat(face.eyeColor, { roughness: 0.35 }));
+    eye.scale.set(1, face.tall, 0.35);
+    onFace(eye, sx * face.eyeX, face.eyeY, -0.008);
+    if (face.tilt) eye.rotateZ(sx * face.tilt);
+    const hl = new THREE.Mesh(new THREE.SphereGeometry(face.sparkle ? 0.02 : 0.015, 8, 8),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-    onFace(hl, sx * 0.15 + 0.018, 0.055, 0.012);
-    if (female) { // まつ毛 + ほっぺ
-      const lash = box(0.11, 0.022, 0.015, '#2b2438', 0, 0, 0);
-      onFace(lash, sx * 0.15, 0.115, -0.002);
-      lash.rotateZ(sx * -0.25);
-      const cheek = new THREE.Mesh(new THREE.CircleGeometry(0.065, 14),
-        new THREE.MeshBasicMaterial({ color: '#f7a8b8', transparent: true, opacity: 0.75 }));
+    onFace(hl, sx * face.eyeX + 0.018, face.eyeY + 0.035, 0.012);
+    if (face.sparkle) {
+      const hl2 = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8),
+        new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+      onFace(hl2, sx * face.eyeX - 0.02, face.eyeY - 0.03, 0.012);
+    }
+    if (female && face.lash) { // まつ毛
+      const lash = box(face.lash, 0.022, 0.015, '#2b2438', 0, 0, 0);
+      onFace(lash, sx * face.eyeX, face.eyeY + face.eye * face.tall + 0.02, -0.002);
+      lash.rotateZ(sx * face.lashAngle);
+    }
+    if (face.brow) { // 眉 (男性は全パターン、女性はパターンにより)
+      const brow = box(face.brow, face.browThick || 0.028, 0.015, hair, 0, 0, 0);
+      onFace(brow, sx * face.eyeX, face.browY || 0.14, -0.002);
+      brow.rotateZ(sx * (face.browAngle || 0));
+    }
+    if (face.cheek) { // ほっぺ
+      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek, 14),
+        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.75 }));
       onFace(cheek, sx * 0.25, -0.12, 0.01);
-    } else { // 眉
-      const brow = box(0.13, 0.028, 0.015, hair, 0, 0, 0);
-      onFace(brow, sx * 0.15, 0.14, -0.002);
-      brow.rotateZ(sx * 0.12);
     }
   }
-  const mouth = new THREE.Mesh(new THREE.TorusGeometry(female ? 0.05 : 0.04, 0.013, 8, 14, Math.PI),
-    mat('#b05a6a'));
-  mouth.position.set(0, -0.13, surfaceZ(0, -0.13) - 0.004);
-  mouth.rotation.z = Math.PI; head.add(mouth);
+  // 口: パターンで形を変える
+  const mouthZ = surfaceZ(0, -0.13) - 0.004;
+  if (face.mouth === 'open' || face.mouth === 'grin') {
+    const mouth = new THREE.Mesh(new THREE.CircleGeometry(face.mouthSize, 16),
+      new THREE.MeshBasicMaterial({ color: '#8a3a4a' }));
+    mouth.scale.set(1, face.mouth === 'grin' ? 0.75 : 1.15, 1);
+    mouth.position.set(0, -0.14, mouthZ + 0.006);
+    head.add(mouth);
+  } else if (face.mouth === 'flat') {
+    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.14, mouthZ + 0.004);
+    head.add(mouth);
+  } else if (face.mouth === 'cat') {
+    for (const sx of [-1, 1]) {
+      const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize * 0.62, 0.011, 8, 12, Math.PI),
+        mat('#b05a6a'));
+      mouth.position.set(sx * face.mouthSize * 0.62, -0.125, mouthZ);
+      mouth.rotation.z = Math.PI;
+      head.add(mouth);
+    }
+  } else { // smile / small
+    const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize, 0.013, 8, 14, Math.PI),
+      mat('#b05a6a'));
+    mouth.position.set(0, -0.13, mouthZ);
+    mouth.rotation.z = Math.PI;
+    head.add(mouth);
+  }
   // 鼻: 表面に埋めた小さな丸み
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mat(skin));
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(face.nose, 10, 8), mat(skin));
   nose.scale.set(1, 0.85, 0.6);
   onFace(nose, 0, -0.045, -0.006);
 
@@ -1277,18 +1365,34 @@ function refreshPlayerAvatar() {
 }
 
 const NPC_DEFS = [
-  { name: '案内役ミカ', cfg: { gender: 'female', skin: '#ffe0bd', hairStyle: 'twin', hairColor: '#c94f6d',
+  { name: '案内役ミカ', cfg: { gender: 'female', facePattern: 6, skin: '#ffe0bd', hairStyle: 'twin', hairColor: '#c94f6d',
       topStyle: 'sailor', topColor: '#ffffff', bottomType: 'miniSkirt', bottomColor: '#4a5a7a', accessory: 'catEars' },
-    greet: 'こんにちは！展示室へようこそ。部屋やBGMのことを聞いてね。' },
-  { name: '案内役ソラ', cfg: { gender: 'male', skin: '#f2c9a0', hairStyle: 'short', hairColor: '#3a4a6a',
+    lines: [
+      'こんにちは！案内役のミカです。展示室の使い方を説明しますね。',
+      '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。左の周りのW・A・S・Dが方向です。',
+      '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。',
+      '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。',
+      'チャットは左下のボタンから。同じフロアで半径8m以内にいるユーザーに届きます。',
+      '名前とアバターは上部のボタンで設定できます。顔は男女10パターンずつあります。',
+      'ログインしなくても名前や色はこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。',
+    ] },
+  { name: '案内役ソラ', cfg: { gender: 'male', facePattern: 2, skin: '#f2c9a0', hairStyle: 'short', hairColor: '#3a4a6a',
       topStyle: 'hoodie', topColor: '#5a9e7a', bottomType: 'longPants', bottomColor: '#5a4a3a', accessory: 'none' },
-    greet: 'やあ。エレベーターで6〜10Fのイベントホールにも行けるよ。' }
+    lines: [
+      'やあ、案内役のソラだよ。展示室の仕組みを説明するね。',
+      '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホール。移動は上部のエレベーターボタンから。',
+      '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れるよ。音量とミュートは上部で調整できる。',
+      '目のボタンかVキーで一人称と三人称を切り替えられる。ホイールでカメラ距離も変えられるよ。',
+      '他の訪問者のアバターも同じフロアに表示される。頭上の名前がその人の名前だよ。',
+      '入居部屋には直リンクがあって、開くとその部屋の中に直接入れるよ。',
+      '6〜10Fのイベントホールにはブースが各階8基、1Fホールにも4基あるよ。',
+    ] }
 ];
 const npcs = NPC_DEFS.map((def, i) => {
   const avatar = buildAvatar(Object.assign({}, def.cfg, { name: def.name }));
   scene.add(avatar);
   return { def, avatar, pos: new THREE.Vector3(i === 0 ? 4 : -5, 0, 11),
-    target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, bubbleUntil: 0 };
+    target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, lineIndex: 0, bubbleUntil: 0 };
 });
 function placeNpcs() {
   npcs.forEach((npc, i) => {
@@ -1321,12 +1425,15 @@ function updateNpcs(dt, t) {
     npc.avatar.position.copy(npc.pos);
     npc.avatar.rotation.y = npc.yaw;
     animateAvatar(npc.avatar, npc.phase, moving, dt, t);
-    // 近づいたら挨拶 (クールダウン付き)
+    // 近づいたらシステム説明を順番に話す (会話はできないので説明に徹する)
     const dist = npc.pos.distanceTo(player.pos);
-    if (dist < 4 && t > npc.greetAt) {
-      npc.greetAt = t + 45;
-      showBubble(npc, npc.def.greet, 5200);
-      chatLog(npc.def.name, npc.def.greet, 'npc');
+    if (dist < 6 && t > npc.greetAt) {
+      npc.greetAt = t + 16;
+      const line = npc.def.lines[npc.lineIndex % npc.def.lines.length];
+      npc.lineIndex += 1;
+      npc.yaw = Math.atan2(player.pos.x - npc.pos.x, player.pos.z - npc.pos.z);
+      showBubble(npc, line, 9000);
+      chatLog(npc.def.name, line, 'npc');
     }
   }
 }
@@ -1992,7 +2099,7 @@ function openHelp() {
     '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。</p>' +
     '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
-    '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーと案内役に届きます。他の訪問者のアバターも表示されます。</p>' +
+     '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーに届きます。案内役は会話ではなく、近づくとシステムの使い方を説明します。</p>' +
     '<p><b>編集</b>: 部屋／ブースに入って左下パネルから展示8枠・BGM・看板・壁紙色を設定できます。入居部屋は直リンクを発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
@@ -2172,6 +2279,13 @@ const AVATAR_OPTIONS = {
   accessory: [['none', 'なし'], ['bunnyWhite', 'うさみみカチューシャ (白)'], ['bunnyPink', 'うさみみカチューシャ (ピンク)'],
     ['catEars', '猫耳'], ['crown', '王冠']]
 };
+function facePatternOptions(cfg) {
+  const list = FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female'];
+  const current = Math.trunc(Number(cfg.facePattern)) || 1;
+  return list.map((f, i) =>
+    '<option value="' + (i + 1) + '"' + (current === i + 1 ? ' selected' : '') + '>' +
+    (i + 1) + '. ' + f.label + '</option>').join('');
+}
 function openAvatarSettings() {
   const cfg = Object.assign({}, state.avatar);
   const sel = (name, label) =>
@@ -2187,7 +2301,10 @@ function openAvatarSettings() {
     '<label>名前 (頭上に表示・初期はゲスト名、空欄でゲスト名に戻ります)' +
     '<input type="text" name="name" maxlength="16" placeholder="' + escapeHtml(guestName()) +
     '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
-    sel('gender', '性別 (顔部品が変わります)') + sel('hairStyle', '髪型') +
+    sel('gender', '性別 (顔部品が変わります)') +
+    '<label>顔パターン (男女10種ずつ)<select name="facePattern" id="facePatternSel">' +
+    facePatternOptions(cfg) + '</select></label>' +
+    sel('hairStyle', '髪型') +
     '<div class="grid2">' + col('hairColor', '髪色') + col('skin', '肌色') + '</div>' +
     sel('topStyle', '上半身') + col('topColor', '上半身の色') +
     sel('bottomType', '下半身') + col('bottomColor', '下半身の色') +
@@ -2203,6 +2320,10 @@ function openAvatarSettings() {
     for (const k of Object.keys(cfg)) {
       const v = fd.get(k);
       cfg[k] = v === null ? cfg[k] : String(v);
+    }
+    cfg.facePattern = Math.trunc(Number(cfg.facePattern)) || 1;
+    if (e.target && e.target.name === 'gender') {
+      $('facePatternSel').innerHTML = facePatternOptions(cfg);
     }
     setPreviewAvatar(cfg);
     state.avatar = Object.assign({}, cfg);
@@ -2452,14 +2573,29 @@ function updateBubbles() {
 }
 function npcReply(text) {
   const t = text.toLowerCase();
-  if (/こんにちは|こんばんは|やあ|hello|hi/.test(t)) return 'こんにちは！今日はどの部屋を見ますか？';
-  if (/部屋|room|へろん/.test(t)) return '01番が「へろんの部屋」です。エレベーターから直接行けますよ。';
-  if (/bgm|音楽|曲|うきうき/.test(t)) return 'ホールでは全入居部屋のBGMが順番に流れます。曲名バーの「この部屋へ」でその部屋に飛べます。';
-  if (/展示|作品|リンク/.test(t)) return '額縁をクリックすると詳細とリンクが開きます。部屋のパネルからも開けます。';
-  if (/イベント|ステージ|ブース/.test(t)) return '6〜10Fがイベントホールで、各階ブース8基とステージがあります。1Fホールにもブース4基あります。';
-  if (/ありがとう|thanks/.test(t)) return 'どういたしまして！ゆっくり見ていってください。';
-  if (/アバター|着せ替え|うさみみ|猫耳|王冠/.test(t)) return '上部の ◉ ボタンでアバターを着せ替えできます。うさみみ・猫耳・王冠もあります。';
-  return 'なるほど。近くの展示も見ていってくださいね。';
+  if (/こんにちは|こんばんは|やあ|hello|hi/.test(t))
+    return 'こんにちは！案内役は会話ではなく、展示室の使い方を説明します。移動・巡回・チャット・保存などの言葉で説明しますね。';
+  if (/移動|歩|wasd|ジョイスティック|スティック|キー/.test(t))
+    return '移動はWASDキーか左のジョイスティックです。左の周りのW・A・S・Dが前・左・後・右です。視点はドラッグか右のジョイスティックです。';
+  if (/巡回|自動|眺め|一人称|視点|カメラ/.test(t))
+    return '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
+  if (/チャット|話|届|半径/.test(t))
+    return 'チャットは左下のボタンから送れます。同じフロアで半径8m以内にいるユーザーに届きます。案内役は説明専用です。';
+  if (/保存|ログイン|アカウント|名前|色|ランダム/.test(t))
+    return '名前・髪や服の色・表示情報は、未ログインならこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。保存が無ければ髪や服の色はランダムに決まります。';
+  if (/アバター|着せ替え|顔|うさみみ|猫耳|王冠|髪型/.test(t))
+    return '上部のアバターボタンで名前・性別・顔パターン（男女10種ずつ）・髪型・色・服・頭アクセサリを設定できます。';
+  if (/部屋|room|へろん|直リンク|リンク/.test(t))
+    return '01番が「へろんの部屋」です。エレベーターから直接行けます。入居部屋の直リンクを開くと、その部屋の中に直接入ります。';
+  if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
+    return '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。曲名バーの「この部屋へ」でその部屋へ飛べます。音量とミュートは上部で調整できます。';
+  if (/展示|作品|額縁|クリック/.test(t))
+    return '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。';
+  if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))
+    return '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホールです。階の移動は上部のエレベーターボタンから。ブースはイベントホール各階8基、1Fホールに4基あります。';
+  if (/ありがとう|thanks/.test(t))
+    return 'どういたしまして。近づくと案内役が使い方を順番に説明します。';
+  return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「部屋」のような言葉で説明します。';
 }
 let lastChatSentAt = 0;
 function sendChat() {

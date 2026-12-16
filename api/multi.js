@@ -109,7 +109,7 @@ const AVATAR_ENUMS = {
   accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
 };
 const AVATAR_DEFAULTS = {
-  name: '', gender: 'female', skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
+  name: '', gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
   topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
   bottomColor: '#4a5a7a', accessory: 'none',
 };
@@ -122,6 +122,8 @@ function sanitizeAvatar(raw) {
   for (const key of ['skin', 'hairColor', 'topColor', 'bottomColor']) {
     if (typeof raw[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw[key])) out[key] = raw[key];
   }
+  const fp = Math.trunc(Number(raw.facePattern));
+  out.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
   out.name = sanitizeName(raw.name);
   return out;
 }
