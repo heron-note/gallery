@@ -333,15 +333,19 @@ function buildAvatar(cfg) {
   legL.position.set(-0.13, 0.52, 0); legR.position.set(0.13, 0.52, 0);
   const shoe = '#5a4a6a';
   function leg(group, covered, coverColor) {
-    if (covered) group.add(box(0.17, 0.44, 0.19, coverColor, 0, -0.24, 0));
-    else group.add(box(0.15, 0.44, 0.17, skin, 0, -0.24, 0));
-    group.add(box(0.17, 0.09, 0.26, shoe, 0, -0.48, 0.04));
+    const limb = new THREE.Mesh(new THREE.CapsuleGeometry(covered ? 0.095 : 0.082, 0.30, 8, 16),
+      mat(covered ? coverColor : skin));
+    limb.position.y = -0.24; limb.scale.z = 1.08; group.add(limb);
+    const shoeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoe));
+    shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.475, 0.045);
+    group.add(shoeMesh);
   }
   const bt = cfg.bottomType || 'longPants';
   if (bt === 'longPants') { leg(legL, true, cfg.bottomColor); leg(legR, true, cfg.bottomColor); }
   else if (bt === 'shorts') {
     leg(legL, false); leg(legR, false);
-    g.add(box(0.52, 0.3, 0.36, cfg.bottomColor, 0, 0.55, 0));
+    const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
+    shortsMesh.scale.set(0.30, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
   } else if (bt === 'miniSkirt' || bt === 'longSkirt') {
     leg(legL, false); leg(legR, false);
     const hgt = bt === 'miniSkirt' ? 0.34 : 0.62;
@@ -356,17 +360,27 @@ function buildAvatar(cfg) {
   // 腰まわり (上半身と下半身をつなぐ。欠けさせない)
   const hips = new THREE.Mesh(new THREE.SphereGeometry(0.34, 20, 16),
     mat(bt === 'miniSkirt' || bt === 'longSkirt' || bt === 'shorts' ? cfg.bottomColor : cfg.bottomColor));
-  hips.scale.set(1, 0.72, 0.88); hips.position.y = 0.60;
+  hips.scale.set(0.92, 0.66, 0.82); hips.position.y = 0.58;
   g.add(hips);
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.315, 0.045, 10, 24), mat(cfg.topColor));
-  belt.rotation.x = Math.PI / 2; belt.position.y = 0.72; belt.scale.set(1, 0.9, 1);
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.035, 10, 24), mat(cfg.topColor));
+  belt.rotation.x = Math.PI / 2; belt.position.y = 0.70; belt.scale.set(1, 0.88, 1);
   g.add(belt);
 
   // 上半身
   const torsoH = cfg.topStyle === 'dress' ? 0.62 : 0.52;
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.33, torsoH, 18), mat(cfg.topColor));
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.36, torsoH, 22), mat(cfg.topColor));
   torso.position.y = 0.46 + torsoH / 2;
   g.add(torso);
+  // 服の裾で腰まわりを覆う (腰が服からはみ出さない)
+  const hem = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
+  hem.scale.set(0.36, 0.16, 0.31); hem.position.y = 0.50; g.add(hem);
+  // 首と襟: 頭が浮かないよう全スタイルで付ける
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
+  neck.position.y = 1.06; g.add(neck);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 10, 22), mat(cfg.topColor));
+  collar.rotation.x = Math.PI / 2; collar.position.y = 1.00; g.add(collar);
+  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
+  shoulders.scale.set(0.36, 0.17, 0.28); shoulders.position.y = 0.96; g.add(shoulders);
   if (cfg.topStyle === 'hoodie') {
     g.add(box(0.3, 0.16, 0.08, cfg.topColor, 0, 0.68, 0.3)); // ポケット
     const hood = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.09, 10, 18), mat(cfg.topColor));
@@ -380,9 +394,19 @@ function buildAvatar(cfg) {
   const armL = new THREE.Group(), armR = new THREE.Group();
   armL.position.set(-0.34, 1.0, 0); armR.position.set(0.34, 1.0, 0);
   for (const arm of [armL, armR]) {
-    arm.add(box(0.14, 0.34, 0.15, cfg.topColor, 0, -0.15, 0));
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), mat(skin));
-    hand.position.y = -0.38; arm.add(hand);
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), mat(cfg.topColor));
+    shoulder.position.y = -0.02; arm.add(shoulder);
+    if (cfg.topStyle === 'tshirt') {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.10, 0.10, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.10; arm.add(sleeve);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.18, 8, 14), mat(skin));
+      forearm.position.y = -0.28; arm.add(forearm);
+    } else {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.24, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.17; arm.add(sleeve);
+    }
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), mat(skin));
+    hand.position.y = -0.40; arm.add(hand);
   }
   g.add(armL, armR);
 
@@ -397,72 +421,84 @@ function buildAvatar(cfg) {
     const ear = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(skin));
     ear.position.set(sx * 0.41, -0.02, 0); head.add(ear);
   }
-  // 顔: 性別で部品を変える
-  const eyeGeo = new THREE.SphereGeometry(female ? 0.055 : 0.042, 10, 10);
+  // 顔: 性別で部品を変える。部品は頭の楕円表面に半分埋め込む (浮かせない)
+  const headR = { x: 0.42, y: 0.42 * 0.94, z: 0.42 * 0.96 };
+  const surfaceZ = (x, y) => headR.z * Math.sqrt(Math.max(0.05,
+    1 - (x / headR.x) ** 2 - (y / headR.y) ** 2));
+  const onFace = (obj, x, y, lift) => {
+    obj.position.set(x, y, surfaceZ(x, y) + (lift || 0));
+    obj.lookAt(x * 2.2, y * 2.2, surfaceZ(x, y) + 1);
+    head.add(obj);
+    return obj;
+  };
   for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(eyeGeo, mat('#2b2438', { roughness: 0.35 }));
-    eye.position.set(sx * 0.15, 0.02, 0.385); eye.scale.set(1, female ? 1.5 : 1.15, 0.55);
-    head.add(eye);
-    const hl = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8),
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(female ? 0.055 : 0.042, 12, 12),
+      mat('#2b2438', { roughness: 0.35 }));
+    eye.scale.set(1, female ? 1.5 : 1.15, 0.35);
+    onFace(eye, sx * 0.15, 0.02, -0.008);
+    const hl = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-    hl.position.set(sx * 0.15 + 0.018, 0.055, 0.425); head.add(hl);
+    onFace(hl, sx * 0.15 + 0.018, 0.055, 0.012);
     if (female) { // まつ毛 + ほっぺ
-      const lash = box(0.11, 0.022, 0.02, '#2b2438', sx * 0.15, 0.115, 0.4);
-      lash.rotation.z = sx * -0.25; head.add(lash);
-      const cheek = new THREE.Mesh(new THREE.CircleGeometry(0.07, 14),
+      const lash = box(0.11, 0.022, 0.015, '#2b2438', 0, 0, 0);
+      onFace(lash, sx * 0.15, 0.115, -0.002);
+      lash.rotateZ(sx * -0.25);
+      const cheek = new THREE.Mesh(new THREE.CircleGeometry(0.065, 14),
         new THREE.MeshBasicMaterial({ color: '#f7a8b8', transparent: true, opacity: 0.75 }));
-      cheek.position.set(sx * 0.26, -0.12, 0.345); cheek.rotation.y = sx * 0.5; head.add(cheek);
+      onFace(cheek, sx * 0.25, -0.12, 0.004);
     } else { // 眉
-      const brow = box(0.13, 0.028, 0.02, hair, sx * 0.15, 0.14, 0.39);
-      brow.rotation.z = sx * 0.12; head.add(brow);
+      const brow = box(0.13, 0.028, 0.015, hair, 0, 0, 0);
+      onFace(brow, sx * 0.15, 0.14, -0.002);
+      brow.rotateZ(sx * 0.12);
     }
   }
   const mouth = new THREE.Mesh(new THREE.TorusGeometry(female ? 0.05 : 0.04, 0.013, 8, 14, Math.PI),
     mat('#b05a6a'));
-  mouth.position.set(0, -0.13, 0.395); mouth.rotation.z = Math.PI; head.add(mouth);
+  mouth.position.set(0, -0.13, surfaceZ(0, -0.13) - 0.004);
+  mouth.rotation.z = Math.PI; head.add(mouth);
+  // 鼻: 表面に埋めた小さな丸み
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), mat(skin));
+  nose.scale.set(1, 0.85, 0.6);
+  onFace(nose, 0, -0.045, -0.006);
 
-  // 髪型 (丸みのある形。四角い箱は使わない。顔の正面は覆わない)
+  // 髪型: 頭に沿う一続きの丸み。どの部品も頭と重ねて隙間を作らない。
+  // 横から見ても頭頂→後頭部→毛先が連続する形にする。
   const hairMat = mat(hair, { roughness: 0.75 });
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.455, 28, 20, 0, Math.PI * 2, 0, Math.PI * 0.52), hairMat);
-  cap.position.set(0, 0.07, -0.05); cap.scale.set(1.02, 0.98, 1.02); cap.rotation.x = -0.38;
-  head.add(cap);
-  // 前髪: 丸い帯を額の上だけに置く (目・頬には被せない)
-  const fringe = new THREE.Mesh(new THREE.SphereGeometry(0.44, 28, 14, Math.PI * 0.72, Math.PI * 0.56, Math.PI * 0.30, Math.PI * 0.22), hairMat);
-  fringe.position.set(0, 0.10, 0.015); fringe.scale.set(1.03, 1, 1.03);
-  head.add(fringe);
+  const ellipsoid = (rx, ry, rz, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), hairMat);
+    m.scale.set(rx, ry, rz); m.position.set(x, y, z); head.add(m); return m;
+  };
+  // 頭頂〜後頭部の主塊: 頭より少し大きく、後ろへ寄せて顔の正面だけ出す
+  ellipsoid(0.465, 0.45, 0.47, 0, 0.13, -0.06);
+  // 前髪は主塊の前縁で作る (別部品を乗せると円盤状になるため)
   const hs = cfg.hairStyle || 'bob';
   if (hs === 'bob' || hs === 'long') {
     const len = hs === 'bob' ? 0.62 : 1.15;
-    // 後ろ髪: 丸みのある一続きの塊
-    const back = new THREE.Mesh(new THREE.CapsuleGeometry(0.34, len * 0.5, 8, 20), hairMat);
-    back.position.set(0, 0.20 - len / 2, -0.32); back.scale.set(1.08, 1, 0.48);
-    head.add(back);
-    // 横髪: 耳の後ろ側に丸い束。顔の正面には出さない
+    // 後ろ髪: 後頭部から毛先まで一続きの楕円。主塊と大きく重ねる
+    ellipsoid(0.44, 0.34 + len * 0.42, 0.30, 0, 0.16 - len * 0.42, -0.26);
+    // 横髪: 耳を覆って頬の横で止まる束。主塊・後ろ髪と重ねる
     for (const sx of [-1, 1]) {
-      const side = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, len * 0.55, 8, 16), hairMat);
-      side.position.set(sx * 0.43, 0.10 - len * 0.38, -0.10);
-      side.scale.set(0.8, 1, 1.15);
-      head.add(side);
+      ellipsoid(0.16, 0.30 + len * 0.30, 0.24, sx * 0.40, 0.08 - len * 0.30, -0.06);
     }
   } else if (hs === 'twin') {
     for (const sx of [-1, 1]) {
-      const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.55, 8, 16), hairMat);
-      tail.position.set(sx * 0.50, -0.24, -0.08); tail.rotation.z = sx * 0.20; head.add(tail);
+      const tail = ellipsoid(0.17, 0.42, 0.20, sx * 0.50, -0.22, -0.08);
+      tail.rotation.z = sx * 0.16;
       const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), mat('#e07856'));
-      tie.position.set(sx * 0.44, 0.16, -0.04); head.add(tie);
+      tie.position.set(sx * 0.44, 0.18, -0.04); head.add(tie);
     }
   } else if (hs === 'ponytail') {
-    const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.65, 8, 16), hairMat);
-    tail.position.set(0, -0.20, -0.52); tail.rotation.x = 0.32; head.add(tail);
+    const tail = ellipsoid(0.19, 0.48, 0.22, 0, -0.18, -0.48);
+    tail.rotation.x = 0.28;
     const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), mat('#4a7a9e'));
-    tie.position.set(0, 0.34, -0.40); head.add(tie);
+    tie.position.set(0, 0.32, -0.38); head.add(tie);
   } else if (hs === 'mohawk') {
     for (let i = 0; i < 5; i++) {
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
       spike.position.set(0, 0.52, -0.30 + i * 0.16); spike.rotation.x = -0.25 + i * 0.1;
       head.add(spike);
     }
-  } // short は丸いキャップ+前髪のみ
+  } // short は主塊+前髪のみ
 
   // 頭アクセサリ
   const acc = cfg.accessory || 'none';
