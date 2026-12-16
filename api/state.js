@@ -69,8 +69,26 @@ async function readBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
+function normalizeDatabaseUrl(raw) {
+  let url = String(raw || '').trim();
+  // コピー時に付いた引用符や psql コマンド形式を除去する
+  url = url.replace(/^psql\s+/, '').replace(/^['"]|['"]$/g, '').trim();
+  try {
+    const u = new URL(url);
+    // serverless ドライバが解釈できないパラメータを落とす
+    u.searchParams.delete('channel_binding');
+    if (!u.searchParams.get('sslmode')) u.searchParams.set('sslmode', 'require');
+    return u.toString();
+  } catch { return url; }
+}
+function sanitizeDbError(err) {
+  let msg = String((err && err.message) || err || 'unknown');
+  msg = msg.replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[database-url]');
+  msg = msg.replace(/password=[^\s&]+/gi, 'password=[redacted]');
+  return msg.slice(0, 300);
+}
 async function getSql() {
-  const url = process.env.DATABASE_URL;
+  const url = normalizeDatabaseUrl(process.env.DATABASE_URL);
   if (!url) return null;
   const { neon } = await import('@neondatabase/serverless');
   return neon(url);
@@ -145,7 +163,8 @@ export default async function handler(req, res) {
   } catch (err) {
     // GET は DB 接続に失敗しても seed を返し、展示が表示されない状態にしない
     if (req.method === 'GET') {
-      send(res, 200, { ok: true, source: 'seed-fallback', database: false, state: seedState() });
+      console.error('gallery db error:', sanitizeDbError(err));
+      send(res, 200, { ok: true, source: 'seed-fallback', database: false, dbError: sanitizeDbError(err), state: seedState() });
       return;
     }
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';
