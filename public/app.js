@@ -366,14 +366,16 @@ function buildAvatar(cfg) {
   // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
   // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
   // ズボンのときは腰もズボンの色 (下半身の色) になる。
-  // 腰ブロックの上下は大幅に小さくする。上下に大きいと脚をまるっと覆ってしまう。
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.305, 0.06, 22),
+  // 腰は脚の付け根が自然につく程度の大きさにする。
+  // 上下に大きいと脚をまるっと覆い、小さすぎると脚が離れて見える。
+  // 接合面 (半径0.315) から脚の付け根へ向けて細く丸める。
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.26, 0.05, 22),
     mat(cfg.bottomColor));
-  waist.position.y = torsoBottom - 0.03;
+  waist.position.y = torsoBottom - 0.025;
   g.add(waist);
-  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.305, 22, 16),
+  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16),
     mat(cfg.bottomColor));
-  waistBottom.scale.set(1, 0.16, 1); waistBottom.position.y = torsoBottom - 0.06;
+  waistBottom.scale.set(1, 0.22, 1); waistBottom.position.y = torsoBottom - 0.05;
   g.add(waistBottom);
   // 首と襟: 頭が浮かないよう全スタイルで付ける
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
