@@ -20,16 +20,16 @@ export function seedState() {
         occupied: true,
         sign: 'へろんの部屋',
         wallColor: '#f3e2c7',
-        bgm: { title: 'うきうきクリスマス', url: '/bgm/ukiuki_christmas.mp3', dataUrl: '' },
+        bgm: { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' },
         exhibits: [
-          { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '', dataUrl: '', color: '#7fb3d5' },
-          { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '', dataUrl: '', color: '#f2b880' },
-          { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '', dataUrl: '', color: '#a3b8e8' },
-          { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '', dataUrl: '', color: '#b8e0c8' },
-          { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '', dataUrl: '', color: '#e8b8d0' },
-          { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '', dataUrl: '', color: '#f7dc6f' },
-          { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '', dataUrl: '', color: '#f5b7b1' },
-          { title: '工場画像 2026-12-16', url: '', imageUrl: '', dataUrl: '', color: '#aed6f1' }
+          { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
+          { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '/api/asset?name=lore-ep01.jpg', dataUrl: '', color: '#f2b880' },
+          { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '/api/asset?name=lore-ep02.jpg', dataUrl: '', color: '#a3b8e8' },
+          { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '/api/asset?name=note-voicechanger.jpg', dataUrl: '', color: '#b8e0c8' },
+          { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '/api/asset?name=note-voice.jpg', dataUrl: '', color: '#e8b8d0' },
+          { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '/api/asset?name=factory-20261215-1.jpg', dataUrl: '', color: '#f7dc6f' },
+          { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '/api/asset?name=factory-20261215-2.jpg', dataUrl: '', color: '#f5b7b1' },
+          { title: '工場画像 2026-12-16', url: '', imageUrl: '/api/asset?name=factory-20261216.jpg', dataUrl: '', color: '#aed6f1' }
         ]
       }
     },
@@ -143,6 +143,11 @@ export default async function handler(req, res) {
     res.setHeader?.('Allow', 'GET, PUT');
     send(res, 405, { ok: false, reason: 'method-not-allowed' });
   } catch (err) {
+    // GET は DB 接続に失敗しても seed を返し、展示が表示されない状態にしない
+    if (req.method === 'GET') {
+      send(res, 200, { ok: true, source: 'seed-fallback', database: false, state: seedState() });
+      return;
+    }
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';
     send(res, reason === 'payload-too-large' ? 413 : 500, { ok: false, reason });
   }

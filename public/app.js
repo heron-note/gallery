@@ -63,16 +63,16 @@ function seedState() {
   const r1 = defaultRoom(1);
   r1.name = 'へろんの部屋'; r1.owner = 'へろん'; r1.occupied = true;
   r1.sign = 'へろんの部屋'; r1.wallColor = '#f3e2c7';
-  r1.bgm = { title: 'うきうきクリスマス', url: '/bgm/ukiuki_christmas.mp3', dataUrl: '' };
+  r1.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   r1.exhibits = [
-    { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '', dataUrl: '', color: '#7fb3d5' },
-    { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '', dataUrl: '', color: '#f2b880' },
-    { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '', dataUrl: '', color: '#a3b8e8' },
-    { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '', dataUrl: '', color: '#b8e0c8' },
-    { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '', dataUrl: '', color: '#e8b8d0' },
-    { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '', dataUrl: '', color: '#f7dc6f' },
-    { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '', dataUrl: '', color: '#f5b7b1' },
-    { title: '工場画像 2026-12-16', url: '', imageUrl: '', dataUrl: '', color: '#aed6f1' }
+    { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
+    { title: '工場ロア第1回', url: 'https://youtu.be/NhcLqmhzIHQ', imageUrl: '/api/asset?name=lore-ep01.jpg', dataUrl: '', color: '#f2b880' },
+    { title: '工場ロア第2回「月の満ち欠け」', url: 'https://youtu.be/SC9zBSadCF0', imageUrl: '/api/asset?name=lore-ep02.jpg', dataUrl: '', color: '#a3b8e8' },
+    { title: 'ブラウザだけでボイスチェンジャー！', url: 'https://note.com/nifty_sheep7386/n/na5c4727898d1', imageUrl: '/api/asset?name=note-voicechanger.jpg', dataUrl: '', color: '#b8e0c8' },
+    { title: '既に半分、足をつっこんでいます。Muse Voiceと、声でやっていないだけ', url: 'https://note.com/heron_sub/n/naf3ec4c67c03', imageUrl: '/api/asset?name=note-voice.jpg', dataUrl: '', color: '#e8b8d0' },
+    { title: '工場画像 2026-12-15 (1)', url: '', imageUrl: '/api/asset?name=factory-20261215-1.jpg', dataUrl: '', color: '#f7dc6f' },
+    { title: '工場画像 2026-12-15 (2)', url: '', imageUrl: '/api/asset?name=factory-20261215-2.jpg', dataUrl: '', color: '#f5b7b1' },
+    { title: '工場画像 2026-12-16', url: '', imageUrl: '/api/asset?name=factory-20261216.jpg', dataUrl: '', color: '#aed6f1' }
   ];
   s.rooms['01'] = r1;
   return s;
@@ -97,6 +97,15 @@ function normalizeState(raw) {
   }
   for (const def of BOOTH_DEFS) {
     s.booths[def.id] = normalizeSpace(raw && raw.booths ? raw.booths[def.id] : null, defaultBooth(def.label));
+  }
+  // 旧状態 (画像URL空・BGMパス参照のみ) でも部屋01の展示とBGMが表示・再生できるよう補完する
+  const r1 = s.rooms['01'];
+  seed.rooms['01'].exhibits.forEach((seedEx, i) => {
+    const ex = r1.exhibits[i];
+    if (ex && ex.title === seedEx.title && !ex.imageUrl && !ex.dataUrl) ex.imageUrl = seedEx.imageUrl;
+  });
+  if (!r1.bgm.dataUrl && (!r1.bgm.url || r1.bgm.url === '/bgm/ukiuki_christmas.mp3')) {
+    r1.bgm = Object.assign({}, seed.rooms['01'].bgm);
   }
   s.avatar = Object.assign({}, seed.avatar, (raw && raw.avatar) || {});
   s.volume = clamp(typeof s.volume === 'number' ? s.volume : 0.6, 0, 1);
