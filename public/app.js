@@ -387,8 +387,27 @@ function buildAvatar(cfg) {
     hood.position.set(0, 1.08, -0.1); hood.rotation.x = 1.1; g.add(hood);
   }
   if (cfg.topStyle === 'sailor') {
-    g.add(box(0.5, 0.2, 0.4, '#ffffff', 0, 1.02, 0));
-    g.add(box(0.12, 0.18, 0.05, '#c94f6d', 0, 0.94, 0.24));
+    // セーラー襟: 肩から背中へ垂れる大きな四角い襟 + 前のV字 + スカーフ
+    const collarMat = mat('#2e4a7a');
+    const backFlap = box(0.62, 0.42, 0.045, '#2e4a7a', 0, 0.86, -0.30);
+    backFlap.rotation.x = 0.10; g.add(backFlap);
+    const stripe = box(0.62, 0.05, 0.05, '#ffffff', 0, 0.68, -0.325);
+    stripe.rotation.x = 0.10; g.add(stripe);
+    for (const sx of [-1, 1]) {
+      const front = box(0.34, 0.09, 0.04, '#2e4a7a', sx * 0.16, 0.97, 0.24);
+      front.rotation.z = sx * -0.62; front.rotation.y = sx * 0.25; g.add(front);
+      const line = box(0.34, 0.025, 0.045, '#ffffff', sx * 0.16, 0.945, 0.245);
+      line.rotation.z = sx * -0.62; line.rotation.y = sx * 0.25; g.add(line);
+      const shoulderFlap = box(0.30, 0.045, 0.52, '#2e4a7a', sx * 0.24, 1.04, -0.02);
+      shoulderFlap.rotation.z = sx * 0.10; g.add(shoulderFlap);
+    }
+    // スカーフ: 結び目と垂れ2本
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 14, 12), mat('#c94f6d'));
+    knot.position.set(0, 0.90, 0.30); g.add(knot);
+    for (const sx of [-1, 1]) {
+      const tail = box(0.09, 0.26, 0.035, '#c94f6d', sx * 0.055, 0.75, 0.31);
+      tail.rotation.z = sx * 0.18; g.add(tail);
+    }
   }
   // 腕
   const armL = new THREE.Group(), armR = new THREE.Group();
