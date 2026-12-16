@@ -480,45 +480,117 @@ function buildAvatar(cfg) {
   nose.scale.set(1, 0.85, 0.6);
   onFace(nose, 0, -0.045, -0.006);
 
-  // 髪型: 頭に沿う一続きの丸み。どの部品も頭と重ねて隙間を作らない。
-  // 横から見ても頭頂→後頭部→毛先が連続する形にする。
-  const hairMat = mat(hair, { roughness: 0.75 });
-  const ellipsoid = (rx, ry, rz, x, y, z) => {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), hairMat);
-    m.scale.set(rx, ry, rz); m.position.set(x, y, z); head.add(m); return m;
-  };
-  // 頭頂〜後頭部の主塊: 頭より少し大きく、後ろへ寄せて顔の正面だけ出す
-  ellipsoid(0.465, 0.45, 0.47, 0, 0.13, -0.06);
-  // 前髪は主塊の前縁で作る (別部品を乗せると円盤状になるため)
+  // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
+  // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
+  // なめらかに変わる一枚のシェル。部品を後頭部へくっつけない。
+  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide });
   const hs = cfg.hairStyle || 'bob';
-  if (hs === 'bob' || hs === 'long') {
-    const len = hs === 'bob' ? 0.62 : 1.15;
-    // 後ろ髪: 後頭部から毛先まで一続きの楕円。主塊と大きく重ねる
-    ellipsoid(0.44, 0.34 + len * 0.42, 0.30, 0, 0.16 - len * 0.42, -0.26);
-    // 横髪: 耳を覆って頬の横で止まる束。主塊・後ろ髪と重ねる
-    for (const sx of [-1, 1]) {
-      ellipsoid(0.16, 0.30 + len * 0.30, 0.24, sx * 0.40, 0.08 - len * 0.30, -0.06);
+  const smooth01 = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+  // 毛先の高さ: 前(前髪) / 横 / 後ろ。ボブは顎〜肩、ロングは腰近くまで。
+  const tipY = {
+    short:    { front: 0.26, side: -0.02, back: -0.10 },
+    bob:      { front: 0.24, side: -0.46, back: -0.54 },
+    long:     { front: 0.24, side: -0.92, back: -1.08 },
+    twin:     { front: 0.24, side: -0.30, back: -0.38 },
+    ponytail: { front: 0.25, side: -0.10, back: 0.04 },
+    mohawk:   { front: 0.30, side: 0.10, back: 0.02 },
+  }[hs] || { front: 0.24, side: -0.46, back: -0.54 };
+  const hairShell = () => {
+    const NA = 72, NV = 28, pos = [], idx = [];
+    // 断面プロファイル: [半径倍率, 頭頂→毛先の進み具合]
+    // 頭頂で閉じ、頭の丸みに沿って広がり、毛先で内側へ巻く。
+    const prof = [[0.02, 0], [0.42, 0.05], [0.72, 0.13], [0.92, 0.24],
+      [1.0, 0.38], [1.015, 0.58], [0.995, 0.80], [0.95, 0.94], [0.86, 1.0]];
+    const profAt = (v) => {
+      for (let i = 1; i < prof.length; i++) {
+        if (v <= prof[i][1]) {
+          const t = (v - prof[i - 1][1]) / (prof[i][1] - prof[i - 1][1]);
+          return prof[i - 1][0] + (prof[i][0] - prof[i - 1][0]) * smooth01(t);
+        }
+      }
+      return prof[prof.length - 1][0];
+    };
+    for (let i = 0; i <= NA; i++) {
+      const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
+      const a = Math.abs(Math.atan2(Math.sin(th), Math.cos(th)));
+      // 前髪→横髪→後ろ髪へ毛先をなめらかにつなぐ
+      let tip = tipY.front + (tipY.side - tipY.front) * smooth01((a - 0.55) / 0.85);
+      tip += (tipY.back - tipY.side) * smooth01((a - 1.65) / 1.1);
+      // 前髪の毛先に緩い山形、横〜後ろの毛先に緩い波を付ける
+      tip += a < 0.9 ? Math.cos(th * 3) * 0.018 : Math.sin(th * 6) * 0.02;
+      const topY = 0.485;
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV;
+        // 上部は頭のドーム、下部は毛先へまっすぐ落ちる
+        const drop = v < 0.38 ? smooth01(v / 0.38) * 0.38 : v;
+        const y = topY + (tip - topY) * drop;
+        const r = profAt(v);
+        // 顔の正面は少し引いて前髪の厚みだけにし、横・後ろは頭を包む
+        const frontPull = 1 - 0.10 * Math.max(0, Math.cos(th)) * smooth01((v - 0.2) / 0.5);
+        pos.push(Math.sin(th) * 0.472 * r,
+          y,
+          Math.cos(th) * 0.462 * r * frontPull - 0.015);
+      }
     }
-  } else if (hs === 'twin') {
+    for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
+      const p = i * (NV + 1) + j, q = p + NV + 1;
+      idx.push(p, q, p + 1, q, q + 1, p + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    head.add(new THREE.Mesh(geo, hairMat));
+  };
+  hairShell();
+  // 毛束: 結び目から毛先へ細くなる一続きの管。ツインテール/ポニーテール用。
+  const hairTail = (points, r0, rootFrac = 0.55) => {
+    const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
+    const NS = 24, NR = 14, pos = [], idx = [];
+    for (let i = 0; i <= NS; i++) {
+      const t = i / NS, c = curve.getPoint(t), tan = curve.getTangent(t);
+      const side = new THREE.Vector3(0, 0, 1).cross(tan).normalize();
+      const up = tan.clone().cross(side).normalize();
+      // 根元は太く、毛先へ向けて細く尖る。途中で少し膨らむ。
+      const gather = rootFrac + (1 - rootFrac) * smooth01(t / 0.20);
+      const r = r0 * gather * (1 - Math.max(0, t - 0.18) * 0.92) * (1 + Math.sin(t * Math.PI) * 0.14);
+      for (let k = 0; k <= NR; k++) {
+        const ph = (k / NR) * Math.PI * 2;
+        const off = side.clone().multiplyScalar(Math.cos(ph) * r)
+          .add(up.clone().multiplyScalar(Math.sin(ph) * r * 0.82));
+        pos.push(c.x + off.x, c.y + off.y, c.z + off.z);
+      }
+    }
+    for (let i = 0; i < NS; i++) for (let k = 0; k < NR; k++) {
+      const p = i * (NR + 1) + k, q = p + NR + 1;
+      idx.push(p, q, p + 1, q, q + 1, p + 1);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    head.add(new THREE.Mesh(geo, hairMat));
+  };
+  if (hs === 'twin') {
     for (const sx of [-1, 1]) {
-      const tail = ellipsoid(0.17, 0.42, 0.20, sx * 0.50, -0.22, -0.08);
-      tail.rotation.z = sx * 0.16;
-      const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), mat('#e07856'));
-      tie.position.set(sx * 0.44, 0.18, -0.04); head.add(tie);
+      // 結び目は頭の横上。そこから外へ膨らんで、頬の横を通って落ちる。
+      hairTail([[sx * 0.36, 0.30, -0.03], [sx * 0.55, 0.22, -0.04],
+        [sx * 0.62, -0.08, -0.02], [sx * 0.60, -0.48, 0.0],
+        [sx * 0.54, -0.86, 0.02], [sx * 0.50, -1.08, 0.03]], 0.17, 0.42);
+      const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), mat('#e07856'));
+      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.43, 0.27, -0.03); head.add(tie);
     }
   } else if (hs === 'ponytail') {
-    const tail = ellipsoid(0.19, 0.48, 0.22, 0, -0.18, -0.48);
-    tail.rotation.x = 0.28;
-    const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), mat('#4a7a9e'));
-    tie.position.set(0, 0.32, -0.38); head.add(tie);
+    // 結び目で細く絞り、そこから下で膨らんで垂れる。後頭部から太く生やさない。
+    hairTail([[0, 0.42, -0.30], [0, 0.40, -0.47], [0, 0.30, -0.58],
+      [0, 0.02, -0.64], [0, -0.38, -0.60], [0, -0.72, -0.52], [0, -0.94, -0.46]], 0.185, 0.34);
+    const tie = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.038, 10, 20), mat('#4a7a9e'));
+    tie.position.set(0, 0.40, -0.47); tie.rotation.x = 0.45; head.add(tie);
   } else if (hs === 'mohawk') {
     for (let i = 0; i < 5; i++) {
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
-      spike.position.set(0, 0.52, -0.30 + i * 0.16); spike.rotation.x = -0.25 + i * 0.1;
+      spike.position.set(0, 0.54, -0.28 + i * 0.15); spike.rotation.x = -0.25 + i * 0.1;
       head.add(spike);
     }
-  } // short は主塊+前髪のみ
-
+  }
   // 頭アクセサリ
   const acc = cfg.accessory || 'none';
   if (acc === 'bunnyWhite' || acc === 'bunnyPink') {
