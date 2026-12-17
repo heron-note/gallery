@@ -231,3 +231,72 @@ export function doorStepOpenness(current, target, dt) {
 }
 export const doorAngleOf = (openness) =>
   (openness * openness * (3 - 2 * openness)) * 1.85; // 最大約106度
+
+/* ---- 街を歩くキャラクター (決定論的な巡回) ----
+   サーバー時刻から位置が決まるので、全員の画面で同じ場所にいる。
+   DBには書き込まない。経路は広場と歩道の上だけを通り、
+   家・屋台・噴水・街灯・木にめり込まない。 */
+export const WALKER_ROUTES = {
+  // おもちさん: 中央広場をぐるっと回る (噴水 r=3.05 の外側)
+  omochi: {
+    speed: 0.55, dwell: 2.5, phase: 0,
+    points: [[-13, 3.55], [13, 3.55], [17, 0], [13, -3.55], [-13, -3.55], [-17, 0]],
+  },
+  // マシュマロ緑: 中央通り北側 (屋台レーンの内側) を行き来する
+  marshGreen: {
+    speed: 0.5, dwell: 3, phase: 40, pingpong: true,
+    points: [[-34, 3.55], [34, 3.55]],
+  },
+  // マシュマロ赤: 中央通り南側 (屋台レーンの内側)
+  marshRed: {
+    speed: 0.48, dwell: 3, phase: 130, pingpong: true,
+    points: [[34, -3.55], [-34, -3.55]],
+  },
+  // マシュマロ黄: もみじ通り北側の歩道
+  marshYellow: {
+    speed: 0.46, dwell: 4, phase: 220, pingpong: true,
+    points: [[-30, 26.3], [30, 26.3]],
+  },
+};
+// 時刻 tSec (サーバー時刻の秒) から位置と向きと歩行位相を決める。
+// 同じ tSec なら誰の画面でも同じ結果になる。
+export function walkerPositionAt(route, tSec) {
+  // pingpong は往復、通常は周回
+  const pts = route.pingpong && route.points.length > 1
+    ? [...route.points, ...route.points.slice(1, -1).reverse()]
+    : route.points;
+  const segs = [];
+  let total = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const walk = len / route.speed;
+    segs.push({ a, b, len, walk, dwell: route.dwell });
+    total += walk + route.dwell;
+  }
+  let t = ((tSec + (route.phase || 0)) % total + total) % total;
+  for (const seg of segs) {
+    if (t < seg.walk) {
+      const k = seg.len ? (t * route.speed) / seg.len : 0;
+      const x = seg.a[0] + (seg.b[0] - seg.a[0]) * k;
+      const z = seg.a[1] + (seg.b[1] - seg.a[1]) * k;
+      return {
+        x, z, moving: true,
+        yaw: Math.atan2(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]),
+        phase: t * route.speed * 5.2,
+      };
+    }
+    t -= seg.walk;
+    if (t < seg.dwell) {
+      return {
+        x: seg.b[0], z: seg.b[1], moving: false,
+        yaw: Math.atan2(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]),
+        phase: 0,
+      };
+    }
+    t -= seg.dwell;
+  }
+  const p = pts[0];
+  return { x: p[0], z: p[1], moving: false, yaw: 0, phase: 0 };
+}

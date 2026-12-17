@@ -1,21 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-admin1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-admin1';
-import { skyStateAt } from './sky-time.js?v=20261218-admin1';
+} from './town-layout.js?v=20261218-ui1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-ui1';
+import { skyStateAt } from './sky-time.js?v=20261218-ui1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
-} from './town-life.js?v=20261218-admin1';
+  WALKER_ROUTES, walkerPositionAt,
+} from './town-life.js?v=20261218-ui1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-admin1';
+} from './avatar-catalog.js?v=20261218-ui1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-admin1';
+} from './asset-manifest.js?v=20261218-ui1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -25,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-admin1';
+const BOOT_VERSION = '20261218-ui1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -5871,6 +5872,189 @@ function updateNpcs(dt, t) {
   }
 }
 
+
+/* ---------------- 街を歩くキャラクター ----------------
+   おもちさんとマシュマロ3体。切り抜き貼りではなく3D造形で、
+   正本デザイン (ずんぐり丸く高さ≒幅・点目・小さな口・ピンクほっぺ・
+   両脇の小さな手・底の小さな足と水色グレーの陰・角やくびれなし) を守る。
+   位置はサーバー時刻から決まる決定論的な巡回で、全員の画面で同じ場所。
+   DBには書き込まない。生成は初期表示の後に順次ロードへ積む。 */
+function walkerBodyGeometry(kind) {
+  // 回転体プロファイル: おもちさんは卵型、マシュマロは底の閉じた円筒
+  const pts = [];
+  if (kind === 'marshmallow') {
+    const prof = [
+      [0.001, 0.02], [0.30, 0.02], [0.40, 0.06], [0.44, 0.16],
+      [0.45, 0.42], [0.44, 0.66], [0.40, 0.80], [0.30, 0.90],
+      [0.16, 0.96], [0.001, 0.98],
+    ];
+    for (const [x, y] of prof) pts.push(new THREE.Vector2(x, y));
+  } else {
+    const prof = [
+      [0.001, 0.03], [0.26, 0.03], [0.42, 0.08], [0.50, 0.20],
+      [0.53, 0.38], [0.52, 0.58], [0.47, 0.76], [0.37, 0.90],
+      [0.22, 0.99], [0.001, 1.03],
+    ];
+    for (const [x, y] of prof) pts.push(new THREE.Vector2(x, y));
+  }
+  return new THREE.LatheGeometry(pts, 48);
+}
+function buildWalker(kind, bodyColor) {
+  const g = new THREE.Group();
+  const bodyGeo = walkerBodyGeometry(kind);
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: bodyColor, roughness: 0.85, metalness: 0,
+  });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.castShadow = true;
+  g.add(body);
+  // 輪郭: 少し大きい裏面メッシュで正本の太い輪郭線を出す
+  const outline = new THREE.Mesh(bodyGeo, new THREE.MeshBasicMaterial({
+    color: '#303030', side: THREE.BackSide,
+  }));
+  outline.scale.set(1.045, 1.03, 1.045);
+  outline.position.y = -0.008;
+  g.add(outline);
+  // 底の水色グレーの陰 (下部だけ薄く重ねる)
+  const shadeGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.001, 0.035), new THREE.Vector2(0.27, 0.035),
+    new THREE.Vector2(0.43, 0.085), new THREE.Vector2(0.505, 0.20),
+    new THREE.Vector2(0.525, 0.30),
+  ], 28);
+  const shade = new THREE.Mesh(shadeGeo, new THREE.MeshStandardMaterial({
+    color: '#b9c9cf', roughness: 0.9, transparent: true, opacity: 0.55,
+  }));
+  shade.scale.set(1.012, 1, 1.012);
+  g.add(shade);
+  const dark = new THREE.MeshStandardMaterial({ color: '#303030', roughness: 0.6 });
+  // 点目
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 8), dark);
+    eye.position.set(side * 0.17, 0.66, 0.475);
+    eye.scale.z = 0.55;
+    g.add(eye);
+    // ピンクほっぺ
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10),
+      new THREE.MeshStandardMaterial({
+        color: '#f6c9d4', roughness: 1, transparent: true, opacity: 0.9,
+      }));
+    cheek.position.set(side * 0.30, 0.56, 0.42);
+    cheek.scale.set(1, 0.62, 0.35);
+    cheek.rotation.y = side * 0.5;
+    g.add(cheek);
+    // 両脇の小さな手
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.14, 4, 10),
+      bodyMat);
+    arm.position.set(side * 0.52, 0.42, 0.02);
+    arm.rotation.z = side * 0.5;
+    arm.castShadow = true;
+    arm.name = side < 0 ? 'armL' : 'armR';
+    g.add(arm);
+    const armOutline = new THREE.Mesh(arm.geometry, outline.material);
+    armOutline.position.copy(arm.position);
+    armOutline.rotation.copy(arm.rotation);
+    armOutline.scale.setScalar(1.18);
+    armOutline.name = arm.name + 'Outline';
+    g.add(armOutline);
+    // 底の小さな足 (輪郭と一体化した突起)
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10),
+      new THREE.MeshStandardMaterial({ color: '#c3d2d8', roughness: 0.9 }));
+    foot.position.set(side * 0.22, 0.045, 0.10);
+    foot.scale.set(1, 0.55, 1.25);
+    foot.name = side < 0 ? 'footL' : 'footR';
+    g.add(foot);
+  }
+  // 小さな口 (弧)
+  const mouth = new THREE.Mesh(
+    new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI), dark);
+  mouth.position.set(0, 0.60, 0.54);
+  mouth.rotation.z = Math.PI;
+  g.add(mouth);
+  g.userData.walkerKind = kind;
+  return g;
+}
+const WALKER_DEFS = [
+  { id: 'omochi', name: 'おもちさん', kind: 'omochi', color: '#ffffff',
+    route: WALKER_ROUTES.omochi,
+    greet: 'こんにちは。おさんぽ中だよ。',
+    reply: 'うんうん。街、気持ちいいね。' },
+  { id: 'marshGreen', name: 'マシュマロ', kind: 'marshmallow', color: '#cfe8c9',
+    route: WALKER_ROUTES.marshGreen,
+    greet: 'やあ。中央通りをおさんぽ中。',
+    reply: 'そうだね。' },
+  { id: 'marshRed', name: 'マシュマロ', kind: 'marshmallow', color: '#f6cdd2',
+    route: WALKER_ROUTES.marshRed,
+    greet: 'こんにちは。',
+    reply: 'うん。' },
+  { id: 'marshYellow', name: 'マシュマロ', kind: 'marshmallow', color: '#f7e3ae',
+    route: WALKER_ROUTES.marshYellow,
+    greet: 'もみじ通り、いい景色だね。',
+    reply: 'ね。' },
+];
+const walkers = WALKER_DEFS.map((def) => ({
+  def, avatar: null, built: false,
+  pos: new THREE.Vector3(0, 0, 0), yaw: 0, bubbleUntil: 0, greetAt: 0,
+  bubbleHeight: 1.35,
+}));
+let walkersQueued = false;
+function queueWalkers() {
+  if (walkersQueued) return;
+  walkersQueued = true;
+  walkers.forEach((walker, i) => {
+    queueAsset({
+      id: 'avatar:walker:' + walker.def.id, manifestId: 'avatar:body',
+      priority: PRIORITY.visible + 4 + i, label: walker.def.name, cache: false,
+      load: () => {
+        if (walker.built) return true;
+        walker.avatar = buildWalker(walker.def.kind, walker.def.color);
+        walker.built = true;
+        scene.add(walker.avatar);
+        return true;
+      },
+    });
+  });
+}
+function updateWalkers(dt, t) {
+  const tSec = nowServerMs() / 1000;
+  for (const walker of walkers) {
+    const at = walkerPositionAt(walker.def.route, tSec);
+    walker.pos.set(at.x, 0, at.z);
+    walker.yaw = at.yaw;
+    if (!walker.avatar) continue;
+    // 遠いキャラは非表示にしてスマホ性能を圧迫しない
+    const dist = walker.pos.distanceTo(player.pos);
+    const visible = viewMode === 'town' && dist < 70;
+    walker.avatar.visible = visible;
+    if (!visible) continue;
+    const bob = at.moving ? Math.abs(Math.sin(at.phase)) * 0.045 : 0;
+    const squash = at.moving ? Math.sin(at.phase * 2) * 0.02 : 0;
+    walker.avatar.position.set(at.x, bob, at.z);
+    walker.avatar.rotation.y = at.yaw;
+    walker.avatar.rotation.z = at.moving ? Math.sin(at.phase) * 0.045 : 0;
+    walker.avatar.scale.set(1 + squash, 1 - squash, 1 + squash);
+    // 手と足を歩行に合わせて小さく振る
+    for (const [name, sign] of [['armL', 1], ['armR', -1],
+        ['armLOutline', 1], ['armROutline', -1]]) {
+      const arm = walker.avatar.getObjectByName(name);
+      if (arm) arm.rotation.x = at.moving ? Math.sin(at.phase) * 0.35 * sign : 0;
+    }
+    for (const [name, sign] of [['footL', 1], ['footR', -1]]) {
+      const foot = walker.avatar.getObjectByName(name);
+      if (foot) {
+        foot.position.z = 0.10 +
+          (at.moving ? Math.sin(at.phase) * 0.07 * sign : 0);
+        foot.position.y = 0.045 +
+          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.03 : 0);
+      }
+    }
+    // 近づいたら挨拶 (会話前提の説明はしない)
+    if (dist < 3.2 && t > walker.greetAt) {
+      walker.greetAt = t + 45;
+      showBubble(walker, walker.def.greet, 4200);
+    }
+  }
+}
+
 /* ---------------- 移動・衝突 ---------------- */
 const keys = {};
 // 左ジョイスティック周囲の WSAD 表示を、押しているキーに合わせて光らせる
@@ -6777,10 +6961,51 @@ function openBuildingList() {
   $('buildingSearch').addEventListener('input', render);
   render();
 }
+let placeMenuOpen = false;
+function placeSubLabel(loc, data, plot) {
+  if (data) {
+    const bits = [];
+    if (plot) bits.push('家' + plot.id);
+    if (data.owner) bits.push('オーナー: ' + data.owner);
+    else if (!data.occupied) bits.push('空き');
+    const floor = loc.kind === 'room' && viewMode === 'town'
+      ? clamp(loc.floor || player.buildingFloor, 1, buildingFloors(data)) : 1;
+    const fd = loc.kind === 'room' ? floorDataOf(data, floor) : data;
+    if (fd.bgm && fd.bgm.title) bits.push('♪ ' + fd.bgm.title);
+    return bits.join(' ／ ');
+  }
+  if (viewMode === 'town') {
+    return loc.kind === 'plaza' ? '中央地区' : '中央地区の街並み';
+  }
+  return currentFloor <= 5 ? '展示室ビル' : 'イベントホール';
+}
+// 常時表示は左上の半透明バッジと小さなボタンだけ。
+// 家・ブース情報、編集、家一覧、移動はメニュー／設定ボタンで開く。
 function renderRoomPanel() {
   const loc = locationInfo;
-  $('roomPanelTitle').textContent = loc.label;
-  const body = $('roomPanelBody');
+  const data = spaceData(loc.kind, loc.id);
+  const plot = (loc.kind === 'room' || loc.kind === 'building') && viewMode === 'town'
+    ? townPlotById(loc.id) : null;
+  $('placeTitle').textContent = loc.label;
+  $('placeSub').textContent = placeSubLabel(loc, data, plot);
+  const editKind = loc.kind === 'building' ? 'room'
+    : loc.kind === 'stall' ? 'booth' : loc.kind;
+  const settingsBtn = $('btnPlaceSettings');
+  if (settingsBtn) {
+    settingsBtn.classList.toggle('hidden',
+      !(data && canEditSpace(editKind, loc.id)));
+  }
+  if (placeMenuOpen) openPlaceMenu();
+}
+function openPlaceMenu() {
+  if (followMode.active) { toast('追従中は操作できません'); return; }
+  placeMenuOpen = true;
+  openModal(locationInfo.label, '<div id="placeMenuBody"></div>');
+  const body = $('placeMenuBody');
+  if (body) fillPlaceMenu(body);
+}
+function fillPlaceMenu(body) {
+  const loc = locationInfo;
   const data = spaceData(loc.kind, loc.id);
   const plot = (loc.kind === 'room' || loc.kind === 'building') && viewMode === 'town'
     ? townPlotById(loc.id) : null;
@@ -6864,17 +7089,19 @@ function renderRoomPanel() {
   body.querySelectorAll('[data-jump-building]').forEach((b) =>
     b.addEventListener('click', () => teleportToBuilding(Number(b.dataset.jumpBuilding))));
   body.querySelectorAll('[data-exhibit]').forEach((b) =>
-    b.addEventListener('click', () => openExhibit({
+    b.addEventListener('click', () => { placeMenuOpen = false; openExhibit({
       kind: loc.kind === 'building' ? 'room' : loc.kind === 'stall' ? 'booth' : loc.kind,
       id: loc.id, index: Number(b.dataset.exhibit),
       floor: loc.kind === 'room' ? (loc.floor || player.buildingFloor) : 1,
-    })));
-  const pe = $('panelElevator'); if (pe) pe.addEventListener('click', openElevator);
-  const pb = $('panelBuildings'); if (pb) pb.addEventListener('click', openBuildingList);
+    }); }));
+  const pe = $('panelElevator');
+  if (pe) pe.addEventListener('click', () => { placeMenuOpen = false; openElevator(); });
+  const pb = $('panelBuildings');
+  if (pb) pb.addEventListener('click', () => { placeMenuOpen = false; openBuildingList(); });
   const ed = $('panelEdit');
-  if (ed) ed.addEventListener('click', () => openEdit(
+  if (ed) ed.addEventListener('click', () => { placeMenuOpen = false; openEdit(
     loc.kind === 'building' ? 'room' : loc.kind === 'stall' ? 'booth' : loc.kind, loc.id,
-    loc.kind === 'room' ? (loc.floor || player.buildingFloor) : 1));
+    loc.kind === 'room' ? (loc.floor || player.buildingFloor) : 1); });
   body.querySelectorAll('[data-goto-floor]').forEach((b) =>
     b.addEventListener('click', () =>
       teleportToBuilding(loc.id, true, Number(b.dataset.gotoFloor))));
@@ -6892,24 +7119,16 @@ function renderRoomPanel() {
   const cb = $('panelCopyBuildingLink');
   if (cb) cb.addEventListener('click', () => copyText(buildingDirectLink(loc.id), '家直リンクをコピーしました'));
 }
-$('roomPanelHead').addEventListener('click', () => {
-  const p = $('roomPanel');
-  p.classList.toggle('collapsed');
-  $('roomPanelHead').setAttribute('aria-expanded', String(!p.classList.contains('collapsed')));
+$('btnPlaceMenu').addEventListener('click', openPlaceMenu);
+$('btnPlaceSettings').addEventListener('click', () => {
+  const loc = locationInfo;
+  const editKind = loc.kind === 'building' ? 'room'
+    : loc.kind === 'stall' ? 'booth' : loc.kind;
+  if (!canEditSpace(editKind, loc.id)) { toast('この場所は編集できません'); return; }
+  placeMenuOpen = false;
+  openEdit(editKind, loc.id,
+    loc.kind === 'room' ? (loc.floor || player.buildingFloor) : 1);
 });
-// スマホでは部屋パネルは上部配置 (CSS) で、デフォルトは閉じた状態。
-// 画面が狭い状態へ切り替わったときも閉じ、広い画面では開いておく。
-const roomPanelPhoneQuery = window.matchMedia(
-  '(max-width:640px), (max-height:480px) and (orientation:landscape)');
-function applyRoomPanelDefault() {
-  const collapsed = roomPanelPhoneQuery.matches;
-  $('roomPanel').classList.toggle('collapsed', collapsed);
-  $('roomPanelHead').setAttribute('aria-expanded', String(!collapsed));
-}
-applyRoomPanelDefault();
-if (roomPanelPhoneQuery.addEventListener) {
-  roomPanelPhoneQuery.addEventListener('change', applyRoomPanelDefault);
-}
 
 /* ---------------- モーダル基盤 ---------------- */
 function openModal(title, html) {
@@ -6918,6 +7137,7 @@ function openModal(title, html) {
   $('modalOverlay').classList.remove('hidden');
 }
 function closeModal() {
+  placeMenuOpen = false;
   $('modalOverlay').classList.add('hidden');
   $('modalBody').innerHTML = '';
   stopAvatarPreview();
@@ -8108,12 +8328,12 @@ function showBubble(who, text, ms) {
 const playerBubble = { pos: player.pos, bubbleUntil: 0, isPlayer: true };
 function updateBubbles() {
   const now = performance.now();
-  const all = [playerBubble, ...npcs, ...remoteUsers.values()];
+  const all = [playerBubble, ...npcs, ...walkers, ...remoteUsers.values()];
   for (const who of all) {
     const el = bubbleEls.get(who);
     if (!el) continue;
     if (now > who.bubbleUntil) { el.classList.add('hidden'); continue; }
-      const v = new THREE.Vector3(who.pos.x, (who.pos.y || 0) + 2.25, who.pos.z).project(camera);
+      const v = new THREE.Vector3(who.pos.x, (who.pos.y || 0) + (who.bubbleHeight || 2.25), who.pos.z).project(camera);
     if (v.z > 1) { el.classList.add('hidden'); continue; }
     el.classList.remove('hidden');
     el.style.left = ((v.x * 0.5 + 0.5) * innerWidth) + 'px';
@@ -8170,6 +8390,14 @@ function sendChat() {
     u.floor === presenceFloor() && (u.zone || '') === presenceZone() &&
     u.pos.distanceTo(player.pos) <= CHAT_RADIUS);
   const near = npcs.filter((n) => n.pos.distanceTo(player.pos) <= CHAT_RADIUS);
+  const nearWalker = walkers.find(
+    (w) => w.pos.distanceTo(player.pos) <= CHAT_RADIUS);
+  if (nearWalker) {
+    setTimeout(() => {
+      showBubble(nearWalker, nearWalker.def.reply, 4200);
+      chatLog(nearWalker.def.name, nearWalker.def.reply, 'npc');
+    }, 650);
+  }
   if (nearUsers.length === 0 && near.length === 0) {
     chatLog('', '半径8m以内にユーザーも案内役もいないため、届きませんでした。近づいてから話しかけてください。');
     return;
@@ -8190,7 +8418,6 @@ $('btnChatFab').addEventListener('click', () => {
   p.classList.toggle('hidden');
   $('btnChatFab').classList.toggle('active', !p.classList.contains('hidden'));
   if (!p.classList.contains('hidden')) {
-    $('roomPanel').classList.add('collapsed');
     if (!$('chatLog').children.length) chatLog('', viewMode === 'town'
       ? '街で半径8m以内にいるユーザーと案内役に届きます。'
       : '同じフロアで半径8m以内にいるユーザーと案内役に届きます。');
@@ -8229,7 +8456,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
         locationInfo = { kind: 'building', id: plot.id,
           label: plot.address + ' ' + houseNameOf(state.rooms[plot.id], plot.id) };
         renderRoomPanel();
-        $('roomPanel').classList.remove('collapsed');
+        openPlaceMenu();
       }
     } else if (ud.townStallId) {
       const stall = townStallById(ud.townStallId);
@@ -8237,7 +8464,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
         locationInfo = { kind: 'stall', id: stall.id,
           label: (state.booths[stall.id].name || stall.def.label) + '（屋台）' };
         renderRoomPanel();
-        $('roomPanel').classList.remove('collapsed');
+        openPlaceMenu();
       }
     } else if (ud.exhibitRef) openExhibit(ud.exhibitRef);
   }
@@ -8447,6 +8674,7 @@ function animate() {
     animateAvatar(player.avatar, player.phase, player.moving, dt, t, currentEmoteForAnim());
   }
   updateNpcs(dt, t);
+  updateWalkers(dt, t);
   if (viewMode === 'town') {
     updateTownInteriors();
     if (townWater) {
@@ -9175,6 +9403,17 @@ setAuthUser(authUser);
 /* ---------------- 計測用 ---------------- */
 window.__galleryPerf = {
   quality: QUALITY,
+  walkers,
+  focusWalker(id) {
+    const w = walkers.find((x) => x.def.id === id) || walkers[0];
+    if (!w) return null;
+    player.pos.set(w.pos.x + Math.sin(w.yaw) * 2.6, 0,
+      w.pos.z + Math.cos(w.yaw) * 2.6);
+    camYaw = w.yaw + Math.PI;
+    camPitch = 0.18;
+    camDist = 3.2;
+    return { x: w.pos.x, z: w.pos.z, yaw: w.yaw, built: w.built };
+  },
   queue: assetQueue,
   manifest: ASSET_MANIFEST,
   counts() {
@@ -9275,6 +9514,7 @@ window.__galleryPerf = {
   }
   queueSkyDetail(PRIORITY.background);
   queueNpcs();
+  queueWalkers();
   finishBoot();
   updateBgmForLocation();
   startMulti();

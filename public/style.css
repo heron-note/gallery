@@ -39,7 +39,6 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 /* collapsible panels */
 .panel{position:fixed;z-index:16;width:min(320px,calc(100vw - 16px));background:var(--paper);
   border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
-#roomPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom))}
 #chatPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom));z-index:17}
 .panel-head{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;
   padding:10px 12px;border:0;background:transparent;font:inherit;font-weight:800;cursor:pointer;text-align:left;
@@ -102,9 +101,39 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 .joy-key-a{left:4px;top:50%;transform:translateY(-50%)}
 .joy-key-d{right:4px;top:50%;transform:translateY(-50%)}
 .joy-key.active{background:var(--accent);color:#fff}
-/* PC: 左下ジョイスティックと重ならないよう部屋/チャットパネルを右へずらす */
+/* PC: 左下ジョイスティックと重ならないようチャットパネルを右へずらす */
 @media (min-width:641px) and (min-height:481px){
-  #roomPanel,#chatPanel{left:142px}
+  #chatPanel{left:142px}
+}
+/* 今の場所: 左上の半透明表示。常時大きなパネルは出さず、
+   設定・家一覧・移動は小さなボタンから開く */
+#placeBadge{position:fixed;left:10px;top:calc(64px + env(safe-area-inset-top));z-index:15;
+  max-width:min(340px,calc(100vw - 170px));padding:7px 12px;border-radius:12px;
+  background:rgba(255,251,243,.55);border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 4px 14px rgba(43,36,56,.12);pointer-events:none;color:var(--ink)}
+#placeTitle{font-weight:800;font-size:15px;line-height:1.25;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#placeSub{font-size:12px;font-weight:700;opacity:.78;line-height:1.3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#placeSub:empty{display:none}
+#placeActions{position:fixed;left:10px;top:calc(122px + env(safe-area-inset-top));z-index:15;
+  display:flex;gap:6px}
+#placeActions button{min-height:40px;padding:8px 16px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.6);background:rgba(255,251,243,.72);
+  box-shadow:0 4px 14px rgba(43,36,56,.14);font:inherit;font-size:13px;
+  font-weight:800;color:var(--ink);cursor:pointer}
+#btnPlaceSettings{background:rgba(224,120,86,.88);color:#fff}
+#placeActions button.hidden{display:none}
+@media (max-width:640px){
+  #placeBadge{top:calc(60px + env(safe-area-inset-top));
+    max-width:calc(100vw - 118px);padding:6px 10px}
+  #placeTitle{font-size:13.5px}
+  #placeActions{top:calc(112px + env(safe-area-inset-top))}
+  #placeActions button{min-height:38px;padding:7px 13px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  #placeBadge{top:calc(58px + env(safe-area-inset-top));max-width:min(300px,calc(100vw - 130px))}
+  #placeActions{top:calc(110px + env(safe-area-inset-top))}
 }
 
 #toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;
@@ -154,10 +183,6 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   .brand-text{display:none}
   #volume{width:52px}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
-  /* 部屋パネルは上部 (トップバー直下・ミニマップの左) に置く。
-     下部に置くとジョイスティックとアバターに重なって使えない */
-  #roomPanel{top:calc(64px + env(safe-area-inset-top));bottom:auto;left:8px;
-    width:min(268px,calc(100vw - 112px))}
   #chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
   #toast{top:calc(116px + env(safe-area-inset-top))}
   .panel-body{max-height:34vh}
@@ -170,8 +195,6 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 /* landscape phones: keep panels short, joystick reachable */
 @media (max-height:480px) and (orientation:landscape){
   #minimap{width:76px;height:76px;top:calc(60px + env(safe-area-inset-top))}
-  #roomPanel{top:calc(60px + env(safe-area-inset-top));bottom:auto;left:8px;
-    width:min(300px,calc(100vw - 104px))}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
   .joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}
@@ -185,7 +208,8 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 #followBar.hidden{display:none}
 #followBar button{border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;
   border-radius:999px;padding:4px 9px;cursor:pointer;font:inherit;font-size:12px}
-body.recording-hide #topbar,body.recording-hide #minimap,body.recording-hide #roomPanel,
+body.recording-hide #topbar,body.recording-hide #minimap,body.recording-hide #placeBadge,
+body.recording-hide #placeActions,body.recording-hide #btnSeat,
 body.recording-hide #btnChatFab,body.recording-hide #chatPanel,body.recording-hide .joystick,
 body.recording-hide #nowPlaying,body.recording-hide #toast{display:none !important}
 body.recording-hide #followBar{opacity:.35}
