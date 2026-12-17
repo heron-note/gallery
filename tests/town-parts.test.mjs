@@ -3,6 +3,7 @@
 // 実アカウント・実DBは使わない (メモリストア + ローカルサーバー)。
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { sanitizeExterior, sanitizeSpace } from '../api/_store.js';
 
 function unitChecks() {
@@ -63,6 +64,22 @@ function unitChecks() {
   assert.equal(space.exterior.preset, 'shop');
   assert.equal(space.exterior.parts[0].part, 'roof');
   assert.equal(space.exhibits[0].title, '作品');
+  // 家表記: 保存データは変えず表示変換する
+  const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.ok(appJs.includes("if (n === 'へろんの部屋') return 'へろんの家';"));
+  assert.ok(appJs.includes("openModal('家一覧'"));
+  assert.ok(!appJs.includes("openModal('建物一覧'"));
+  // 看板: 板 (3.84x1.19) は文字面 (3.7x1.05) より四辺 0.07 大きい額縁で、
+  // 板前面 z=-4.14 は文字面 z=-4.18 より後ろ (重なって茶色が透けない)
+  const board = appJs.match(
+    /shape\('box', \[0, 0, ([\d.]+)\], \[([\d.]+), ([\d.]+), ([\d.]+)\], 'fixed', \{ color: '#a87f63' \}\)/);
+  assert.ok(board, 'signboard shape found');
+  const [, oz, bw, bh, bt] = board.map(Number);
+  const signZ = -4.18, partZ = signZ - 0.02;
+  const boardFrontZ = partZ + oz - bt / 2;
+  assert.ok(boardFrontZ > signZ, 'board front behind text plane');
+  assert.ok(Math.abs((bw - 3.7) / 2 - 0.07) < 1e-9, 'uniform side frame');
+  assert.ok(Math.abs((bh - 1.05) / 2 - 0.07) < 1e-9, 'uniform top/bottom frame');
   console.log('town unit checks ok');
 }
 

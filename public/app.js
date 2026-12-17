@@ -310,6 +310,18 @@ const buildingHasExhibits = (data) => {
   }
   return false;
 };
+// 街では建物は「家」。保存データ (name/sign/部屋ID) は変えず、表示だけ
+// 変換する (既存の「へろんの部屋」や初期名「部屋NN」を家表記で見せる)。
+function houseDisplayName(name, id) {
+  const n = String(name || '').trim();
+  if (n === 'へろんの部屋') return 'へろんの家';
+  const m = n.match(/^部屋(\d+)$/);
+  if (m) return '家' + m[1];
+  return n || ('家' + (id || ''));
+}
+const houseNameOf = (data, id) => houseDisplayName(data && data.name, id);
+const houseSignOf = (data, id) =>
+  houseDisplayName(data && (data.sign || data.name), id);
 function defaultRoom(num) {
   return {
     name: '部屋' + pad2(num), owner: '', occupied: false, sign: '',
@@ -344,8 +356,8 @@ function seedState() {
       topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
       bottomColor: '#4a5a7a', accessory: 'none' } };
   const r1 = defaultRoom(1);
-  r1.name = 'へろんの部屋'; r1.owner = 'へろん'; r1.occupied = true;
-  r1.sign = 'へろんの部屋'; r1.wallColor = '#f3e2c7';
+  r1.name = 'へろんの家'; r1.owner = 'へろん'; r1.occupied = true;
+  r1.sign = 'へろんの家'; r1.wallColor = '#f3e2c7';
   r1.exterior = { wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable' };
   r1.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   r1.exhibits = [
@@ -556,7 +568,7 @@ function canEditSpace(kind, id) {
   return kind === 'room' && !!authUser.accountId && authUser.roomId === id;
 }
 async function saveSharedSpace(kind, id, draft) {
-  if (!canEditSpace(kind, id)) { toast('この部屋を編集する権限がありません'); return false; }
+  if (!canEditSpace(kind, id)) { toast(kind === 'room' ? 'この家を編集する権限がありません' : 'このブースを編集する権限がありません'); return false; }
   if (kind === 'room' && !draft.exterior) {
     draft = Object.assign({}, draft, {
       exterior: normalizeExterior(state.rooms[id] && state.rooms[id].exterior, Number(id)),
@@ -583,7 +595,7 @@ async function saveSharedSpace(kind, id, draft) {
       return false;
     }
     if (!data.ok) {
-      toast(data.reason === 'forbidden' ? 'この部屋を編集する権限がありません' : '保存に失敗しました');
+      toast(data.reason === 'forbidden' ? (kind === 'room' ? 'この家を編集する権限がありません' : 'このブースを編集する権限がありません') : '保存に失敗しました');
       return false;
     }
     if (data.state) {
@@ -1835,8 +1847,10 @@ const PART_CATALOG = {
       shape('box', [x, 0, 0], [1.2, 0.12, 1.3], i % 2 ? 'fixed' : 'accent',
         { rx: -0.28, color: '#fff8ec' })),
   } },
+  // 看板板は文字面 (3.7x1.05, z=-4.18) の後ろの額縁。板前面 z=-4.14 で
+  // 文字面と重ならず、四辺とも 0.07 の均一な縁になる。
   signboard: { label: '看板板', shapes: [
-    shape('box', [0, 0, 0.06], [3.95, 1.25, 0.08], 'fixed', { color: '#8a6a4a' })] },
+    shape('box', [0, 0, 0.09], [3.84, 1.19, 0.06], 'fixed', { color: '#a87f63' })] },
   chimney: { label: '煙突', shapes: [
     shape('box', [0, 0, 0], [0.55, 1.1, 0.55], 'fixed', { color: '#c9a189' }),
     shape('box', [0, 0.62, 0], [0.75, 0.16, 0.75], 'fixed', { color: '#a87f63' })] },
@@ -1915,8 +1929,7 @@ function buildPresetParts(preset, roofStyle, options, floors) {
       parts.push(part('window', o.window || (preset === 'shop' ? 'large' : 'standard'),
         [A.windowDisplay.x, A.windowDisplay.y, -4.12]));
       parts.push(part('window', 'small', [2.15, 1.9, -4.12]));
-      parts.push(part('signboard', '', [A.sign.x, A.sign.y, A.sign.z - 0.02],
-        preset === 'shop' ? { scale: [1.05, 1.15, 1] } : {}));
+      parts.push(part('signboard', '', [A.sign.x, A.sign.y, A.sign.z - 0.02]));
     } else {
       // 上階の窓 (正面3つ + 側面) とバルコニー
       for (const wx of [-2.15, 0, 2.15]) {
@@ -1986,7 +1999,15 @@ function expandBuildingParts(plot, data, geoItems) {
     if (shapeDef.colorRole === 'main') return partDef.color || shapeDef.color || '#ffffff';
     return shapeDef.color || '#ffffff';
   };
-  for (const p of parts) {
+  for (const rawP of parts) {
+    // 看板板は保存済みデータの位置・倍率によらず文字面アンカーへ揃える
+    // (旧データの拡大倍率で茶色い板がはみ出すのを防ぐ)。
+    const p = rawP.part === 'signboard'
+      ? Object.assign({}, rawP, {
+          at: [BUILDING_ANCHORS.sign.x, BUILDING_ANCHORS.sign.y,
+            BUILDING_ANCHORS.sign.z - 0.02],
+          scale: [1, 1, 1], ry: 0 })
+      : rawP;
     const def = PART_CATALOG[p.part];
     if (!def) continue; // 未知部品は無視 (建物自体は表示される)
     const shapes = (def.variants && def.variants[p.variant]) ||
@@ -2256,7 +2277,7 @@ function buildTown() {
     expandBuildingParts(plot, data, districtGeoItems.get(plot.districtId));
 
     // 看板文字: 入居済みは部屋名/所有者、空きは「空き」+住所 (アンカー固定)
-    const signMain = data.occupied ? (data.sign || data.name) : '空き';
+    const signMain = data.occupied ? houseSignOf(data, plot.id) : '空き';
     const floorsLabel = buildingFloors(data) > 1
       ? '・' + buildingFloors(data) + '階建て' : '';
     const signSub = data.occupied
@@ -2517,23 +2538,23 @@ const NPC_DEFS = [
     lines: [
       'こんにちは！案内役のミカです。展示室の使い方を説明しますね。',
       '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。左の周りのW・A・S・Dが方向です。',
-      '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。',
-      '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。',
+      '額縁をクリックすると展示の詳細とリンクが開きます。パネルからも開けます。',
+      '再生ボタンの自動巡回では、展示のある家や部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。',
       'チャットは左下のボタンから。同じフロアで半径8m以内にいるユーザーに届きます。',
       '名前とアバターは上部のボタンで設定できます。顔は男女10パターンずつあります。',
       'ログインしなくても名前や色はこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。',
-      'ここは街モードです。中央広場と通りに建物が並んでいます。建物に入ると展示室になります。南北の端は拡張予定地で、将来新しい地区ができます。',
-      '建物の看板をクリックすると住所と入居情報が出ます。パネルの建物一覧から目的の建物の前へ行けます。増築した建物は室内の右壁沿いの階段で上の階へ行けます。',
+      'ここは街です。中央広場と通りに家が並んでいます。家に入ると展示室になります。南北の端は拡張予定地で、将来新しい地区ができます。',
+      '家の看板をクリックすると住所と入居情報が出ます。パネルの家一覧から目的の家の前へ行けます。増築した家は家の中の右壁沿いの階段で上の階へ行けます。',
     ] },
   { name: '案内役ソラ', cfg: { gender: 'male', facePattern: 2, skin: '#f2c9a0', hairStyle: 'short', hairColor: '#3a4a6a',
       topStyle: 'hoodie', topColor: '#5a9e7a', bottomType: 'longPants', bottomColor: '#5a4a3a', accessory: 'none' },
     lines: [
       'やあ、案内役のソラだよ。展示室の仕組みを説明するね。',
       '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホール。移動は上部のエレベーターボタンから。',
-      '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れるよ。音量とミュートは上部で調整できる。',
+      '家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れるよ。音量とミュートは上部で調整できる。',
       '目のボタンかVキーで一人称と三人称を切り替えられる。ホイールでカメラ距離も変えられるよ。',
       '他の訪問者のアバターも同じフロアに表示される。頭上の名前がその人の名前だよ。',
-      '入居部屋には直リンクがあって、開くとその部屋の中に直接入れるよ。',
+      '入居した家には直リンクがあって、開くとその家の中に直接入れるよ。',
       '6〜10Fのイベントホールにはブースが各階8基、1Fホールにも4基あるよ。',
       '街の屋台はそのブースだよ。屋台のパネルからブースへも行ける。',
       '上部の街ボタンで、街と展示室ビルを行き来できるよ。',
@@ -2752,7 +2773,7 @@ function detectLocation() {
       const floors = buildingFloors(state.rooms[plot.id]);
       const floor = clamp(player.buildingFloor, 1, floors);
       return { kind: 'room', id: plot.id, buildingId: plot.buildingId, floor,
-        label: plot.address + ' ' + (state.rooms[plot.id].name || ('部屋' + plot.id)) +
+        label: plot.address + ' ' + houseNameOf(state.rooms[plot.id], plot.id) +
           (floors > 1 ? ' ' + floor + 'F' : '') };
     }
     // 屋台の前
@@ -2771,7 +2792,7 @@ function detectLocation() {
     }
     if (best) {
       return { kind: 'building', id: best.id,
-        label: best.address + ' ' + (state.rooms[best.id].name || ('部屋' + best.id)) };
+        label: best.address + ' ' + houseNameOf(state.rooms[best.id], best.id) };
     }
     if (Math.abs(p.x) < 20 && Math.abs(p.z) < 7) {
       return { kind: 'plaza', id: null, label: '中央広場' };
@@ -2812,7 +2833,7 @@ function spaceData(kind, id) {
 }
 
 /* ---------------- BGM ----------------
-   部屋/ブース内: そのBGMをループ。ホール: 全入居部屋のBGMを順番再生。 */
+   部屋/ブース内: そのBGMをループ。ホール: 入居した家・部屋のBGMを順番再生。 */
 // iOS Safari は audio.volume への代入を無視する (読み取り専用扱い) ため、
 // ミュートは audio.muted、音量は Web Audio の GainNode で制御する。
 // GainNode (MediaElementSource) 経由は CORS の無い外部URLだと無音になるので、
@@ -2883,6 +2904,7 @@ function setNowPlaying(title, owner, roomId) {
   $('npTitle').textContent = '♪ ' + title;
   $('npOwner').textContent = owner ? owner : '';
   const jump = $('npJump');
+  jump.textContent = viewMode === 'town' ? 'この家へ' : 'この部屋へ';
   if (roomId) { jump.classList.remove('hidden'); jump.dataset.room = roomId; }
   else jump.classList.add('hidden');
   $('npPlay').innerHTML = audio.paused ? ICONS.play : ICONS.pause;
@@ -3117,7 +3139,7 @@ function buildTownTourSteps() {
     }));
     steps.push(tourStep(plotWorld(plot, 0, -3.1, 0), {
       firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
-      label: plot.address + ' ' + (data.name || ('部屋' + plot.id)) + ' に入りました',
+      label: plot.address + ' ' + houseNameOf(data, plot.id) + ' に入りました',
     }));
     const floors = buildingFloors(data);
     const exhibitSteps = (f) => {
@@ -3300,7 +3322,7 @@ function startTour() {
   $('btnTour').classList.add('active');
   $('btnTour').innerHTML = ICONS.stop;
   toast(viewMode === 'town'
-    ? '自動巡回を開始しました (街を歩き、展示のある建物に入って一人称で眺めます。手動操作で停止)'
+    ? '自動巡回を開始しました (街を歩き、展示のある家に入って一人称で眺めます。手動操作で停止)'
     : '自動巡回を開始しました (展示部屋に入って一人称で眺めます。手動操作で停止)');
 }
 function stopTour(msg) {
@@ -3376,12 +3398,12 @@ $('btnTour').addEventListener('click', () => { if (followMode.active) { toast('�
 /* ---------------- 部屋コントロール (開閉式) ---------------- */
 function openBuildingList() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
-  let html = '<p class="muted">建物を選ぶと、その建物の前へ移動します。' +
-    '入居済みの建物は中にも入れます。</p>' +
+  let html = '<p class="muted">家を選ぶと、その家の前へ移動します。' +
+    '入居済みの家は中にも入れます。</p>' +
     '<form class="edit"><label>検索（住所・名前・所有者）' +
     '<input type="text" id="buildingSearch" placeholder="例: 中央通り、へろん、空き"></label></form>' +
     '<div id="buildingList" class="room-jump" style="margin-top:10px"></div>';
-  openModal('建物一覧', html);
+  openModal('家一覧', html);
   const render = () => {
     const q = String($('buildingSearch').value || '').trim().toLowerCase();
     const list = $('buildingList');
@@ -3389,6 +3411,7 @@ function openBuildingList() {
     const rows = TOWN_PLOTS.filter((plot) => {
       const data = state.rooms[plot.id];
       const hay = (plot.fullAddress + ' ' + plot.address + ' ' + data.name + ' ' +
+        houseNameOf(data, plot.id) + ' ' +
         (data.owner || '') + ' ' + (data.occupied ? '入居中' : '空き')).toLowerCase();
       return !q || hay.includes(q);
     });
@@ -3396,11 +3419,11 @@ function openBuildingList() {
       const data = state.rooms[plot.id];
       return '<button data-building="' + plot.buildingId + '">' +
         escapeHtml(plot.fullAddress) +
-        '　' + escapeHtml(data.occupied ? data.name : '空き') +
+        '　' + escapeHtml(data.occupied ? houseNameOf(data, plot.id) : '空き') +
         (buildingFloors(data) > 1
           ? ' <span class="muted">' + buildingFloors(data) + '階建て</span>' : '') +
         (data.owner ? ' <span class="muted">by ' + escapeHtml(data.owner) + '</span>' : '') +
-        ' <span class="muted">部屋' + plot.id + '</span></button>';
+        ' <span class="muted">家' + plot.id + '</span></button>';
     }).join('') : '<p class="muted">見つかりませんでした。</p>';
     list.querySelectorAll('[data-building]').forEach((b) =>
       b.addEventListener('click', () => {
@@ -3423,20 +3446,20 @@ function renderRoomPanel() {
       .map((pl) => pl.num);
     if (viewMode === 'town') {
       body.innerHTML =
-        '<p class="muted">中央広場と通りに' + TOWN_PLOTS.length + '棟の建物が並んでいます。' +
-        '建物に入ると展示室になります。南北の端は拡張予定地です。' +
-        '広場では全入居部屋のBGMが順番に流れます。</p>' +
+        '<p class="muted">中央広場と通りに' + TOWN_PLOTS.length + '棟の家が並んでいます。' +
+        '家に入ると展示室になります。南北の端は拡張予定地です。' +
+        '広場では入居した家のBGMが順番に流れます。</p>' +
         (occupied.length ? '<p>入居中: ' + occupied.map((n) => {
           const pl = TOWN_PLOTS.find((x) => x.num === n);
           return '<button class="btn" data-jump-building="' + n + '">' +
-            escapeHtml(pl.address) + ' ' + escapeHtml(state.rooms[pad2(n)].name) + '</button>';
+            escapeHtml(pl.address) + ' ' + escapeHtml(houseNameOf(state.rooms[pad2(n)], pad2(n))) + '</button>';
         }).join(' ') + '</p>' : '') +
-        '<div class="btn-row"><button class="btn primary" id="panelBuildings">建物一覧</button>' +
+        '<div class="btn-row"><button class="btn primary" id="panelBuildings">家一覧</button>' +
         '<button class="btn blue" id="panelElevator">展示室ビルへ</button></div>';
     } else {
       body.innerHTML =
         '<p class="muted">' + (currentFloor <= 5
-          ? '円環回廊の外周に15部屋あります。ドアから入ってください。ホールでは全入居部屋のBGMが順番に流れます。'
+          ? '円環回廊の外周に15部屋あります。ドアから入ってください。ホールでは入居した家・部屋のBGMが順番に流れます。'
           : 'ステージと広場、ブース8基があります。ブースに近づくと展示が見られます。') + '</p>' +
         (occupied.length ? '<p>入居中: ' + occupied.map((n) =>
           '<button class="btn" data-jump-room="' + n + '">' + pad2(n) + ' ' +
@@ -3452,12 +3475,12 @@ function renderRoomPanel() {
     const editKind = loc.kind === 'building' ? 'room'
       : loc.kind === 'stall' ? 'booth' : loc.kind;
     body.innerHTML =
-      (plot ? '<p class="muted">住所: ' + escapeHtml(plot.address) + '（部屋' + plot.id + '）</p>' : '') +
+      (plot ? '<p class="muted">住所: ' + escapeHtml(plot.address) + '（家' + plot.id + '）</p>' : '') +
       (data.owner ? '<p class="muted">オーナー: ' + escapeHtml(data.owner) + (data.occupied ? '' : ' (空き)') + '</p>'
                   : '<p class="muted">' + (data.occupied ? '' : '空きです。') + '</p>') +
       (panelData.bgm.title ? '<p>♪ ' + escapeHtml(panelData.bgm.title) + '</p>' : '') +
       (plot && buildingFloors(data) > 1
-        ? '<p class="muted">' + buildingFloors(data) + '階建て。階段は室内の右壁沿いです。</p>' +
+        ? '<p class="muted">' + buildingFloors(data) + '階建て。階段は家の中の右壁沿いです。</p>' +
           '<div class="btn-row">' +
           Array.from({ length: buildingFloors(data) }, (_, i) => i + 1).map((f) =>
             '<button class="btn' + (f === panelFloor && loc.kind === 'room' ? ' primary' : '') +
@@ -3470,23 +3493,27 @@ function renderRoomPanel() {
         : '<p class="muted">展示はまだありません。</p>') +
       '<div class="btn-row">' +
       (loc.kind === 'building'
-        ? '<button class="btn primary" id="panelEnterBuilding">建物に入る</button>' : '') +
+        ? '<button class="btn primary" id="panelEnterBuilding">家に入る</button>' : '') +
       (loc.kind === 'room' && viewMode === 'town'
-        ? '<button class="btn" id="panelExitBuilding">建物の前へ出る</button>' : '') +
+        ? '<button class="btn" id="panelExitBuilding">家の前へ出る</button>' : '') +
       (loc.kind === 'stall'
         ? '<button class="btn primary" id="panelGoBooth">ブースへ行く</button>' : '') +
       (canEditSpace(editKind, loc.id)
         ? '<button class="btn primary" id="panelEdit">' +
           (editKind === 'room' ? '展示・BGM・看板・外観を編集' : '展示・BGM・看板を編集') + '</button>'
         : '<span class="muted">' + (authUser && authUser.accountId
-            ? '自分の部屋（部屋' + escapeHtml(authUser.roomId || '') + '）だけ編集できます'
-            : '部屋の編集はID・パスワードでログインした入居者だけです') + '</span>') +
+            ? (viewMode === 'town'
+                ? '自分の家（家' + escapeHtml(authUser.roomId || '') + '）だけ編集できます'
+                : '自分の部屋（部屋' + escapeHtml(authUser.roomId || '') + '）だけ編集できます')
+            : (viewMode === 'town'
+                ? '家の編集はID・パスワードでログインした入居者だけです'
+                : '部屋の編集はID・パスワードでログインした入居者だけです')) + '</span>') +
       (plot && data.occupied
-        ? '<button class="btn" id="panelCopyBuildingLink">建物直リンクをコピー</button>' : '') +
+        ? '<button class="btn" id="panelCopyBuildingLink">家直リンクをコピー</button>' : '') +
       (loc.kind === 'room' && viewMode !== 'town' && data.occupied
         ? '<button class="btn" id="panelCopyLink">部屋直リンクをコピー</button>' : '') +
       (viewMode === 'town'
-        ? '<button class="btn" id="panelBuildings">建物一覧</button>' : '') +
+        ? '<button class="btn" id="panelBuildings">家一覧</button>' : '') +
       '</div>';
   }
   body.querySelectorAll('[data-jump-room]').forEach((b) =>
@@ -3520,7 +3547,7 @@ function renderRoomPanel() {
   const cl = $('panelCopyLink');
   if (cl) cl.addEventListener('click', () => copyText(roomDirectLink(loc.id), '部屋直リンクをコピーしました'));
   const cb = $('panelCopyBuildingLink');
-  if (cb) cb.addEventListener('click', () => copyText(buildingDirectLink(loc.id), '建物直リンクをコピーしました'));
+  if (cb) cb.addEventListener('click', () => copyText(buildingDirectLink(loc.id), '家直リンクをコピーしました'));
 }
 $('roomPanelHead').addEventListener('click', () => {
   const p = $('roomPanel');
@@ -3560,7 +3587,7 @@ function openElevator() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   let html = '<div class="btn-row" style="margin-bottom:12px">' +
     '<button class="btn primary" id="elevatorTown">街へ行く（中央広場）</button>' +
-    '<button class="btn" id="elevatorBuildings">建物一覧</button></div>' +
+    '<button class="btn" id="elevatorBuildings">家一覧</button></div>' +
     '<p class="muted">展示室ビル:</p><div class="floor-grid">';
   for (let f = 1; f <= 10; f++) {
     html += '<button data-floor="' + f + '"' + (f === currentFloor ? ' class="current"' : '') + '>' +
@@ -3608,7 +3635,8 @@ function openExhibit(ref) {
         ? '<img class="exhibit-hero" id="exhibitHero" src="' + escapeHtml(img) + '" alt="' +
           escapeHtml(ex.title || '') + '" title="クリックでさらに拡大">'
         : '') +
-    '<p class="muted">' + escapeHtml(data.name) +
+    '<p class="muted">' + escapeHtml(ref.kind === 'room' && viewMode === 'town'
+      ? houseNameOf(data, ref.id) : data.name) +
     (ref.floor && ref.floor > 1 ? ' ' + ref.floor + 'F' : '') +
     ' / 展示' + (ref.index + 1) +
     (img && !yt ? '（画像クリックで拡大／もう一度で戻る）' : '') + '</p>' +
@@ -3625,13 +3653,13 @@ function openHelp() {
     '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
     '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。目のボタンか V キーで一人称／三人称。</p>' +
      '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
-    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
-     '<p><b>街とビル</b>: 上部の街ボタンで切り替えます。街は中央広場と通りに建物が並び、建物に入ると展示室になります。住所は建物の看板とパネルに出ます。南北の端は拡張予定地です。</p>' +
+    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある家や部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
+     '<p><b>街とビル</b>: 上部の街ボタンで切り替えます。街は中央広場と通りに家が並び、家に入ると展示室になります。住所は家の看板とパネルに出ます。南北の端は拡張予定地です。</p>' +
     '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。街の屋台はブースです。</p>' +
-    '<p><b>BGM</b>: 部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
+    '<p><b>BGM</b>: 家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
      '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーに届きます。案内役は会話ではなく、近づくとシステムの使い方を説明します。</p>' +
-     '<p><b>増築</b>: 入居者は自分の建物を3階建てまで増築できます。階段は室内の右壁沿いで、各階に展示8枠があります。階数を減らしても上の階の展示は消えません。</p>' +
-    '<p><b>編集</b>: ID・パスワードでログインした入居者は、自分の建物・部屋のパネルから展示8枠・BGM・看板・壁紙色・建物の外観と階数を設定できます。入居建物は直リンクを発行できます。</p>');
+     '<p><b>増築</b>: 入居者は自分の家を3階建てまで増築できます。階段は家の中の右壁沿いで、各階に展示8枠があります。階数を減らしても上の階の展示は消えません。</p>' +
+    '<p><b>編集</b>: ID・パスワードでログインした入居者は、自分の家・部屋のパネルから展示8枠・BGM・看板・壁紙色・家の外観と階数を設定できます。入居した家は直リンクを発行できます。</p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
 $('btnCamera').addEventListener('click', toggleCamera);
@@ -3664,7 +3692,7 @@ function openEdit(kind, id, editFloor) {
     ? clamp(Math.trunc(editFloor) || 1, 1, MAX_BUILDING_FLOORS) : 1;
   const fd = kind === 'room' ? floorDataOf(data, floor) : data;
   if (!canEditSpace(kind, id)) {
-    toast('この部屋を編集する権限がありません');
+    toast(kind === 'room' ? 'この家を編集する権限がありません' : 'このブースを編集する権限がありません');
     if (!authUser) openLogin();
     return;
   }
@@ -3681,21 +3709,25 @@ function openEdit(kind, id, editFloor) {
   const urlPlaceholder = (u) => (/^\/api\//.test(u || '') ? '設定済み（変更する場合のみ入力）' : 'https://...');
   let html = '<form class="edit" id="editForm">' +
     '<div class="grid2">' +
-    '<label>名前<input type="text" name="name" value="' + escapeHtml(data.name) + '"></label>' +
+    '<label>' + (kind === 'room' ? '家の名前' : 'ブース名') +
+    '<input type="text" name="name" value="' +
+    escapeHtml(kind === 'room' ? houseNameOf(data, id) : data.name) + '"></label>' +
     '<label>オーナー名<input type="text" name="owner" value="' + escapeHtml(data.owner) + '"' +
     (authUser && authUser.superuser ? '' : ' disabled') + '></label>' +
     '</div>' +
     '<label style="display:flex;gap:8px;align-items:center;font-weight:700">' +
     '<input type="checkbox" name="occupied"' + (data.occupied ? ' checked' : '') +
     (authUser && authUser.superuser ? '' : ' disabled') + '> 入居中にする' +
-    '<span class="muted">(看板表示・直リンク発行・ホールBGMの対象になります)</span></label>' +
+    '<span class="muted">(看板表示・直リンク発行・広場／ホールBGMの対象になります)</span></label>' +
     '<div class="grid2">' +
-    '<label>看板テキスト<input type="text" name="sign" value="' + escapeHtml(data.sign) + '" placeholder="空なら名前を表示"></label>' +
+    '<label>看板テキスト<input type="text" name="sign" value="' +
+    escapeHtml(kind === 'room' && data.sign ? houseDisplayName(data.sign, id) : data.sign) +
+    '" placeholder="空なら名前を表示"></label>' +
     '<label>壁紙色（室内' + (floor > 1 ? '・' + floor + 'F' : '') +
     '）<input type="color" name="wallColor" value="' + escapeHtml(fd.wallColor || '#efe6d8') + '"></label>' +
     '</div>' +
     (isRoom
-      ? '<fieldset class="ex"><legend>建物の外観（街モード）</legend><div class="grid2">' +
+      ? '<fieldset class="ex"><legend>家の外観（街モード）</legend><div class="grid2">' +
         '<label>外壁色<input type="color" name="extWallColor" value="' +
           escapeHtml(normalizeExterior(data.exterior, Number(id)).wallColor) + '"></label>' +
         '<label>屋根色<input type="color" name="extRoofColor" value="' +
@@ -3715,7 +3747,7 @@ function openEdit(kind, id, editFloor) {
               (current === v ? ' selected' : '') + '>' + t + '</option>').join('') +
             '</select></label>';
           return '<div class="grid2">' +
-            sel('extPreset', '建物のタイプ', [['gallery', 'ギャラリー'],
+            sel('extPreset', '家のタイプ', [['gallery', 'ギャラリー'],
               ['cafe', 'カフェ'], ['house', '家'], ['shop', '店']], ui.preset) +
             sel('extAwning', 'ひさし', [['standard', '標準'], ['wide', 'ワイド'],
               ['striped', 'ストライプ'], ['none', 'なし']], ui.awning) +
@@ -3731,7 +3763,7 @@ function openEdit(kind, id, editFloor) {
             '入口とウィンドウ展示の位置は変わりません。' +
             '階数を減らしても上の階の展示は消えず、再び増やすと戻ります。' +
             'この画面の展示・BGM・壁紙は' + floor + 'Fの分です' +
-            '（上の階は建物内のその階で編集画面を開いてください）。</p>';
+            '（上の階は家の中のその階で編集画面を開いてください）。</p>';
         })() +
         '</fieldset>'
       : '') +
@@ -3756,9 +3788,9 @@ function openEdit(kind, id, editFloor) {
       '</fieldset>';
   });
   html += '<div class="btn-row"><button type="submit" class="btn primary">保存する</button>' +
-    (isRoom && data.occupied ? '<button type="button" class="btn" id="editCopyLink">部屋直リンクをコピー</button>' : '') +
+    (isRoom && data.occupied ? '<button type="button" class="btn" id="editCopyLink">家直リンクをコピー</button>' : '') +
     '</div></form>';
-  openModal((isRoom ? '部屋' + id + (floor > 1 ? ' ' + floor + 'F' : '') : 'ブース') +
+  openModal((isRoom ? '家' + id + (floor > 1 ? ' ' + floor + 'F' : '') : 'ブース') +
     ' の編集', html);
 
   const form = $('editForm');
@@ -3790,7 +3822,7 @@ function openEdit(kind, id, editFloor) {
     });
   });
   const cl = $('editCopyLink');
-  if (cl) cl.addEventListener('click', () => copyText(roomDirectLink(id), '部屋直リンクをコピーしました'));
+  if (cl) cl.addEventListener('click', () => copyText(buildingDirectLink(id), '家直リンクをコピーしました'));
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -4366,26 +4398,26 @@ function npcReply(text) {
   if (/移動|歩|wasd|ジョイスティック|スティック|キー/.test(t))
     return '移動はWASDキーか左のジョイスティックです。左の周りのW・A・S・Dが前・左・後・右です。視点はドラッグか右のジョイスティックです。';
   if (/巡回|自動|眺め|一人称|視点|カメラ/.test(t))
-    return '再生ボタンの自動巡回では、展示のある部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
+    return '再生ボタンの自動巡回では、展示のある家や部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
   if (/チャット|話|届|半径/.test(t))
     return 'チャットは左下のボタンから送れます。同じフロアで半径8m以内にいるユーザーに届きます。案内役は説明専用です。';
   if (/保存|ログイン|アカウント|名前|色|ランダム/.test(t))
     return '名前・髪や服の色・表示情報は、未ログインならこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。保存が無ければ髪や服の色はランダムに決まります。';
   if (/アバター|着せ替え|顔|うさみみ|猫耳|王冠|髪型/.test(t))
     return '上部のアバターボタンで名前・性別・顔パターン（男女10種ずつ）・髪型・色・服・頭アクセサリを設定できます。';
-  if (/街|建物|住所|広場|通り|屋台|外観|屋根/.test(t))
-    return '街は中央広場と通りに建物が並んでいます。建物に入ると展示室になり、看板クリックや建物一覧から住所と入居情報が見られます。南北の端は拡張予定地です。屋台はブースです。上部の街ボタンで展示室ビルと切り替えられます。';
+  if (/街|家|建物|住所|広場|通り|屋台|外観|屋根|増築/.test(t))
+    return '街は中央広場と通りに家が並んでいます。家に入ると展示室になり、看板クリックや家一覧から住所と入居情報が見られます。南北の端は拡張予定地です。屋台はブースです。上部の街ボタンで展示室ビルと切り替えられます。';
   if (/部屋|room|へろん|直リンク|リンク/.test(t))
-    return '01番が「へろんの部屋」です。エレベーターから直接行けます。入居部屋の直リンクを開くと、その部屋の中に直接入ります。';
+    return '中央通り8番地が「へろんの家」です。家一覧から直接行けます。入居した家の直リンクを開くと、その家の中に直接入ります。';
   if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
-    return '部屋に入るとその部屋のBGM、ホールでは全入居部屋のBGMが順番に流れます。曲名バーの「この部屋へ」でその部屋へ飛べます。音量とミュートは上部で調整できます。';
+    return '家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れます。曲名バーのボタンでその家・部屋へ飛べます。音量とミュートは上部で調整できます。';
   if (/展示|作品|額縁|クリック/.test(t))
-    return '額縁をクリックすると展示の詳細とリンクが開きます。部屋のパネルからも開けます。';
+    return '額縁をクリックすると展示の詳細とリンクが開きます。パネルからも開けます。';
   if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))
     return '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホールです。階の移動は上部のエレベーターボタンから。ブースはイベントホール各階8基、1Fホールに4基あります。';
   if (/ありがとう|thanks/.test(t))
     return 'どういたしまして。近づくと案内役が使い方を順番に説明します。';
-  return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「部屋」のような言葉で説明します。';
+  return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「家」のような言葉で説明します。';
 }
 let lastChatSentAt = 0;
 function sendChat() {
@@ -4466,7 +4498,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
       const plot = townPlotByBuildingId(ud.townBuildingId) || townPlotById(ud.townBuildingId);
       if (plot) {
         locationInfo = { kind: 'building', id: plot.id,
-          label: plot.address + ' ' + (state.rooms[plot.id].name || ('部屋' + plot.id)) };
+          label: plot.address + ' ' + houseNameOf(state.rooms[plot.id], plot.id) };
         renderRoomPanel();
         $('roomPanel').classList.remove('collapsed');
       }
@@ -4869,8 +4901,8 @@ async function openAccountAdmin() {
     '<form class="edit" id="issueForm">' +
     '<label>表示名（誰のアカウントか分かる名前）<input type="text" name="displayName" required maxlength="40"></label>' +
     '<label>メモ（任意。note URLなど）<textarea name="memo" rows="2" maxlength="500"></textarea></label>' +
-    '<p class="muted">発行すると空いている部屋を自動で1つ割り当てます。IDと初期パスワードは発行時に1回だけ表示されます。</p>' +
-    '<div class="btn-row"><button type="submit" class="btn primary">ID・パスワードを発行して部屋を割り当てる</button></div>' +
+    '<p class="muted">発行すると空いている家を自動で1つ割り当てます。IDと初期パスワードは発行時に1回だけ表示されます。</p>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">ID・パスワードを発行して家を割り当てる</button></div>' +
     '</form><div id="issueResult"></div><h3>発行済みアカウント</h3><div id="accountList">読み込み中…</div>');
   $('issueForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -4881,7 +4913,7 @@ async function openAccountAdmin() {
       memo: String(fd.get('memo') || '').trim(),
     });
     if (!data.ok) {
-      toast(data.reason === 'no-vacancy' ? '空き部屋がありません。発行できませんでした' : '発行に失敗しました');
+      toast(data.reason === 'no-vacancy' ? '空き家がありません。発行できませんでした' : '発行に失敗しました');
       return;
     }
     showIssuedCredential(data);
@@ -4894,12 +4926,12 @@ function showIssuedCredential(data) {
   const el = $('issueResult');
   if (!el) return;
   const text = 'ID: ' + data.loginId + '\nパスワード: ' + data.password +
-    '\n部屋: 部屋' + data.account.roomId;
+    '\n家: 家' + data.account.roomId;
   el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
     '表示名: ' + escapeHtml(data.account.displayName) + '<br>' +
     'ID: ' + escapeHtml(data.loginId) + '<br>パスワード: ' + escapeHtml(data.password) + '<br>' +
-    '割り当て部屋: 部屋' + escapeHtml(data.account.roomId || '') +
-    '<div class="btn-row"><button class="btn primary" id="btnCopyCredential">ID・パスワード・部屋をコピー</button></div></div>';
+    '割り当て家: 家' + escapeHtml(data.account.roomId || '') +
+    '<div class="btn-row"><button class="btn primary" id="btnCopyCredential">ID・パスワード・家をコピー</button></div></div>';
   $('btnCopyCredential').addEventListener('click', () => copyText(text, 'コピーしました'));
 }
 async function loadAccountList() {
@@ -4911,8 +4943,8 @@ async function loadAccountList() {
   el.innerHTML = '<div class="account-list">' + data.accounts.map((a) =>
     '<div class="account-card"><b>' + escapeHtml(a.displayName) + '</b> ' +
     '<span class="muted">' + escapeHtml(a.loginId) + ' / ' +
-    (a.status === 'released' ? '解放済み（元・部屋' + escapeHtml(a.releasedRoomId || '') + '）'
-      : '部屋' + escapeHtml(a.roomId || '')) +
+    (a.status === 'released' ? '解放済み（元・家' + escapeHtml(a.releasedRoomId || '') + '）'
+      : '家' + escapeHtml(a.roomId || '')) +
     ' / ' + (a.status === 'active' ? '有効' : a.status === 'suspended' ? '停止中' : '解放済み') +
     ' / Google連携: ' + (a.googleLinked ? 'あり' : 'なし') +
     (a.lastLoginAt ? ' / 最終ログイン: ' + escapeHtml(String(a.lastLoginAt).slice(0, 16).replace('T', ' ')) : ' / 未ログイン') +
@@ -4924,7 +4956,7 @@ async function loadAccountList() {
         (a.status === 'active'
           ? '<button class="btn danger" data-acct="suspend" data-id="' + escapeHtml(a.accountId) + '">権限停止</button>'
           : '<button class="btn" data-acct="resume" data-id="' + escapeHtml(a.accountId) + '">再開</button>') +
-        '<button class="btn danger" data-acct="release" data-id="' + escapeHtml(a.accountId) + '">部屋解放</button>' +
+        '<button class="btn danger" data-acct="release" data-id="' + escapeHtml(a.accountId) + '">家を解放</button>' +
         '</div>' : '') +
     '</div>').join('') + '</div>';
   el.querySelectorAll('[data-acct]').forEach((btn) => {
@@ -4934,7 +4966,7 @@ async function loadAccountList() {
       const label = account ? account.displayName : '';
       if (action === 'suspend' && !window.confirm(label + ' の権限を停止しますか。ログインできなくなります。')) return;
       if (action === 'release' && !window.confirm(
-        label + ' の部屋を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
+        label + ' の家を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
       if (action === 'reissue' && !window.confirm(
         label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
       const result = await authApi('/api/accounts', { action, accountId: btn.dataset.id });
@@ -4963,13 +4995,13 @@ async function openLogin() {
     let html = '<p>' + escapeHtml(authUser.displayName || authUser.name || '') +
       (authUser.superuser ? '（スーパーユーザー）' : '') + '</p>' +
       '<p class="muted">' + escapeHtml(authUser.provider || '') + 'でログイン中' +
-      (authUser.superuser ? '。全ての部屋・ブースを編集できます。' : '') + '</p>';
+      (authUser.superuser ? '。全ての家・部屋・ブースを編集できます。' : '') + '</p>';
     if (isAccount) {
-      html += '<p>割り当て部屋: <b>部屋' + escapeHtml(authUser.roomId || '') + '</b>' +
+      html += '<p>割り当て家: <b>家' + escapeHtml(authUser.roomId || '') + '</b>' +
         '（ID: ' + escapeHtml(authUser.loginId || '') + '）</p>' +
         '<p class="muted">Google連携: ' + (authUser.googleLinked ? '連携済み' : '未連携') + '</p>';
     } else if (!authUser.superuser) {
-      html += '<p class="muted">Googleログインだけでは部屋の使用権限にはなりません。' +
+      html += '<p class="muted">Googleログインだけでは家の使用権限にはなりません。' +
         '発行されたID・パスワードがある場合は下から連携してください。</p>';
     }
     if (authSessionExpired) {
@@ -4992,7 +5024,7 @@ async function openLogin() {
         '<form class="edit" id="linkPasswordForm">' +
         '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
         '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
-        '<div class="btn-row"><button type="submit" class="btn primary">連携して部屋権限を使う</button></div></form>';
+        '<div class="btn-row"><button type="submit" class="btn primary">連携して家の権限を使う</button></div></form>';
     }
     openModal('ログイン中', html);
     const admin = $('btnAccountAdmin');
@@ -5056,14 +5088,14 @@ async function openLogin() {
   try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
   openModal('ログイン',
     '<p class="muted">ログインしなくても展示室は閲覧できます。' +
-    '部屋の編集は、発行されたID・パスワードでログインした入居者だけです。</p>' +
+    '家の編集は、発行されたID・パスワードでログインした入居者だけです。</p>' +
     '<h3>ID・パスワードでログイン</h3>' +
     '<form class="edit" id="passwordLoginForm">' +
     '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
     '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
     (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
-      '<p class="muted">Googleログインだけでは部屋の使用権限にはなりません。ID・パスワードと連携済みの場合だけ権限が使えます。</p>' : '') +
+      '<p class="muted">Googleログインだけでは家の使用権限にはなりません。ID・パスワードと連携済みの場合だけ権限が使えます。</p>' : '') +
     (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
   $('passwordLoginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -5158,7 +5190,7 @@ setAuthUser(authUser);
   if (buildingPlot) {
     teleportToBuilding(buildingPlot.buildingId);
     if (!state.rooms[buildingPlot.id].occupied) {
-      toast(buildingPlot.address + ' は空きです (直リンクは入居建物のみ発行)');
+      toast(buildingPlot.address + ' は空きです (直リンクは入居した家のみ発行)');
     }
   } else if (roomParam && /^\d{1,2}$/.test(roomParam)) {
     const num = clamp(parseInt(roomParam, 10), 1, 75);
