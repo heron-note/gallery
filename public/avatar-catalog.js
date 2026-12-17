@@ -13,20 +13,35 @@ export const AVATAR_CATALOG = {
   bottomType: [['longPants', '長ズボン'], ['widePants', 'ワイドパンツ'],
     ['leggings', 'レギンス'], ['shorts', '半ズボン'], ['miniSkirt', 'ミニスカート'],
     ['pleatedSkirt', 'プリーツスカート'], ['longSkirt', 'ロングスカート']],
-  accessory: [['none', 'なし'], ['bunnyWhite', 'うさみみ (白)'], ['bunnyPink', 'うさみみ (ピンク)'],
+  // 装備は部位ごとに独立した枠。頭・眼鏡・耳・首・持ち物を併用できる。
+  headAccessory: [['none', 'なし'], ['bunnyWhite', 'うさみみ (白)'], ['bunnyPink', 'うさみみ (ピンク)'],
     ['catEars', '猫耳'], ['crown', '王冠'], ['cap', 'キャップ'], ['strawHat', '麦わら帽子'],
     ['knitHat', 'ニット帽'], ['ribbon', 'リボン'], ['flower', '花飾り'],
-    ['glasses', '眼鏡'], ['sunglasses', 'サングラス'], ['earrings', 'イヤリング'],
-    ['necklace', 'ネックレス'], ['bag', 'バッグ'], ['headphones', 'ヘッドホン']],
+    ['headphones', 'ヘッドホン']],
+  eyewear: [['none', 'なし'], ['glasses', '眼鏡'], ['sunglasses', 'サングラス']],
+  earAccessory: [['none', 'なし'], ['earrings', 'イヤリング']],
+  neckAccessory: [['none', 'なし'], ['necklace', 'ネックレス']],
+  carryAccessory: [['none', 'なし'], ['bag', 'バッグ']],
   shoeType: [['sneaker', 'スニーカー'], ['boots', 'ブーツ'], ['heels', 'ヒール'],
     ['sandals', 'サンダル'], ['loafers', 'ローファー']],
   bodyType: [['slim', 'すらっと'], ['standard', 'ふつう'], ['soft', 'やわらか']],
 };
 export const AVATAR_DEFAULTS = {
   gender: 'female', hairStyle: 'bob', topStyle: 'hoodie',
-  bottomType: 'longPants', accessory: 'none', shoeType: 'sneaker',
-  shoeColor: '#5a4a6a', bodyType: 'standard',
+  bottomType: 'longPants', headAccessory: 'none', eyewear: 'none',
+  earAccessory: 'none', neckAccessory: 'none', carryAccessory: 'none',
+  shoeType: 'sneaker', shoeColor: '#5a4a6a', bodyType: 'standard',
 };
+// 旧1枠 accessory の移行先。保存済みデータで付けていたものが消えないようにする。
+export const ACCESSORY_SLOT_OF = {
+  bunnyWhite: 'headAccessory', bunnyPink: 'headAccessory', catEars: 'headAccessory',
+  crown: 'headAccessory', cap: 'headAccessory', strawHat: 'headAccessory',
+  knitHat: 'headAccessory', ribbon: 'headAccessory', flower: 'headAccessory',
+  headphones: 'headAccessory', glasses: 'eyewear', sunglasses: 'eyewear',
+  earrings: 'earAccessory', necklace: 'neckAccessory', bag: 'carryAccessory',
+};
+export const ACCESSORY_SLOTS = ['headAccessory', 'eyewear', 'earAccessory',
+  'neckAccessory', 'carryAccessory'];
 export function normalizeAvatarCatalog(raw) {
   const a = raw && typeof raw === 'object' ? raw : {};
   const out = {};
@@ -34,6 +49,11 @@ export function normalizeAvatarCatalog(raw) {
     out[field] = options.some(([id]) => id === a[field])
       ? a[field] : AVATAR_DEFAULTS[field];
   }
+  // 旧 accessory 1枠からの移行: 部位枠が未指定のときだけ該当部位へ移す。
+  const legacySlot = ACCESSORY_SLOT_OF[a.accessory];
+  if (legacySlot && a[legacySlot] === undefined) out[legacySlot] = a.accessory;
+  // 旧クライアント互換: accessory には代表1件 (頭優先) を入れておく。
+  out.accessory = ACCESSORY_SLOTS.map((f) => out[f]).find((v) => v !== 'none') || 'none';
   out.shoeColor = /^#[0-9a-fA-F]{6}$/.test(a.shoeColor || '')
     ? a.shoeColor.toLowerCase() : AVATAR_DEFAULTS.shoeColor;
   out.eyeColor = /^#[0-9a-fA-F]{6}$/.test(a.eyeColor || '')

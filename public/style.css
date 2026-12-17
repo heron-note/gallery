@@ -158,7 +158,7 @@ form.edit input[type=text],form.edit input[type=url],form.edit select{padding:8p
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 fieldset.ex{border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;gap:8px}
 fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
-.avatar-layout{display:grid;grid-template-columns:220px 1fr;gap:14px}
+.avatar-layout{display:grid;grid-template-columns:220px 1fr;gap:14px;align-items:start}
 #avatarPreview{width:220px;height:260px;border-radius:14px;background:linear-gradient(#cfe4f5,#f7ead2);border:1px solid var(--line)}
 .avatar-controls{display:grid;gap:9px;align-content:start}
 .avatar-controls label{display:grid;gap:4px;font-size:12.5px;font-weight:700}
@@ -187,7 +187,10 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   #toast{top:calc(116px + env(safe-area-inset-top))}
   .panel-body{max-height:34vh}
   .avatar-layout{grid-template-columns:1fr}
-  #avatarPreview{margin:0 auto}
+  .avatar-preview-wrap{top:-14px;margin:-14px -16px 0;padding:10px 16px 4px;
+    box-shadow:0 8px 14px rgba(43,36,56,.10)}
+  #avatarPreview{margin:0 auto;width:160px;height:190px}
+  .avatar-preview-wrap .muted{margin:2px 0 0}
   .grid2{grid-template-columns:1fr}
   .floor-grid{grid-template-columns:repeat(5,1fr)}
   .floor-grid button{padding:10px 2px;font-size:13px}
@@ -305,7 +308,21 @@ body.recording-hide #emoteWrap{display:none}
 .swatch-row{display:flex;gap:7px;margin-top:7px;flex-wrap:wrap}
 .swatch{width:38px;height:38px;border-radius:50%;border:2px solid var(--line);cursor:pointer}
 .color-field{display:grid;gap:4px;font-size:12.5px;font-weight:700}
-.avatar-preview-wrap{text-align:center}
+.avatar-preview-wrap{text-align:center;position:sticky;top:0;z-index:2;
+  background:var(--paper);padding-bottom:6px}
+#avatarPreview{cursor:grab}
+#avatarPreview:active{cursor:grabbing}
+.part-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.part-btn{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 4px;
+  border:2px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);
+  font:inherit;cursor:pointer;min-height:104px}
+.part-btn img{width:56px;height:62px;object-fit:cover;border-radius:8px;
+  background:linear-gradient(#eaf3f8,#f7ecd4)}
+.part-btn img.hidden{display:none}
+.part-name{font-size:12px;font-weight:800;color:var(--accent)}
+.part-current{font-size:11px;font-weight:700}
+.part-head{display:flex;align-items:center;gap:10px}
+.part-head h4{margin:6px 0}
 
 
 /* 順次ロード表示: 操作できるようになった後は小さなチップだけ出す */

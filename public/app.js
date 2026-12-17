@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-ui1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-ui1';
-import { skyStateAt } from './sky-time.js?v=20261218-ui1';
+} from './town-layout.js?v=20261218-avatar1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-avatar1';
+import { skyStateAt } from './sky-time.js?v=20261218-avatar1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-ui1';
+} from './town-life.js?v=20261218-avatar1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-ui1';
+} from './avatar-catalog.js?v=20261218-avatar1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-ui1';
+} from './asset-manifest.js?v=20261218-avatar1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-ui1';
+const BOOT_VERSION = '20261218-avatar1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1811,9 +1811,9 @@ function makeNameplate(cfg) {
   const plateH = 0.30;
   sp.scale.set(plateH * w / h, plateH, 1);
   // 頭頂 (約1.84) の少し上。耳・王冠があるときはその上に逃がす。
-  const acc = cfg.accessory || 'none';
-  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.52
-    : acc === 'catEars' || acc === 'crown' ? 2.34 : 2.16;
+  const acc = cfg.headAccessory || cfg.accessory || 'none';
+  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.38
+    : acc === 'catEars' || acc === 'crown' ? 2.20 : 2.02;
   sp.renderOrder = 5;
   return sp;
 }
@@ -1890,6 +1890,102 @@ function hairMaterial(color) {
   }
   return hairMatCache.get(color);
 }
+
+/* 自然なベース造形: 球・円柱の組み合わせではなく、プロファイル回転体と
+   先細りチューブ、顔は額・眉・目窩・頬・鼻筋・口元・顎を一続きの
+   曲面へ変形した頭を使う。顎と顎ライン、首へのつながりを持つ。 */
+function latheGeo(profile, seg) {
+  const pts = profile.map((q) => new THREE.Vector2(Math.max(q[0], 0.0001), q[1]));
+  const geo = new THREE.LatheGeometry(pts, seg || 36);
+  geo.computeVertexNormals();
+  return geo;
+}
+function taperedTubeGeo(points, r0, r1) {
+  const curve = new THREE.CatmullRomCurve3(
+    points.map((q) => new THREE.Vector3(q[0], q[1], q[2])));
+  const seg = 18, rad = 14, pos = [], idx = [];
+  for (let i = 0; i <= seg; i++) {
+    const t = i / seg, c = curve.getPoint(t), tan = curve.getTangent(t);
+    const side = new THREE.Vector3(0, 0, 1).cross(tan).normalize();
+    const up = tan.clone().cross(side).normalize();
+    const r = r0 + (r1 - r0) * t;
+    for (let k = 0; k <= rad; k++) {
+      const a = (k / rad) * Math.PI * 2;
+      const off = side.clone().multiplyScalar(Math.cos(a) * r)
+        .add(up.clone().multiplyScalar(Math.sin(a) * r));
+      pos.push(c.x + off.x, c.y + off.y, c.z + off.z);
+    }
+  }
+  for (let i = 0; i < seg; i++) for (let k = 0; k < rad; k++) {
+    const a = i * (rad + 1) + k, b = a + rad + 1;
+    idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  return geo;
+}
+const gaussF = (x, s) => Math.exp(-(x * x) / (s * s));
+const smoothF = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+let headGeoCache = null;
+function naturalHeadGeometry() {
+  if (headGeoCache) return headGeoCache;
+  const geo = new THREE.SphereGeometry(1, 72, 56);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const front = smoothF(-0.1, 0.55, z);
+    let px = x * 0.325, py = y * 0.415, pz = z * 0.335;
+    // 頬から顎先へ細くなる顎ライン (耳の下から顎へ)
+    const jawT = smoothF(-0.30, -1, y);
+    px *= 1 - 0.30 * jawT * jawT;
+    px *= 1 + 0.02 * gaussF(y + 0.18, 0.28) * Math.abs(x);
+    pz -= 0.05 * smoothF(0.25, 1, y) * front;              // 額の傾き
+    pz += 0.014 * gaussF(y - 0.30, 0.13) * gaussF(x, 0.62) * front; // 眉
+    pz -= 0.016 * (gaussF(x - 0.38, 0.30) + gaussF(x + 0.38, 0.30))
+      * gaussF(y - 0.10, 0.20) * front;                    // 目のくぼみ
+    pz += 0.020 * (gaussF(x - 0.58, 0.34) + gaussF(x + 0.58, 0.34))
+      * gaussF(y + 0.22, 0.30) * front;                    // 頬
+    pz += 0.068 * gaussF(x, 0.115) * gaussF(y + 0.16, 0.34) * front; // 鼻筋
+    pz += 0.042 * gaussF(x, 0.17) * gaussF(y + 0.42, 0.13) * front;  // 鼻先
+    pz += 0.016 * gaussF(x, 0.30) * gaussF(y + 0.62, 0.16) * front;  // 口元
+    pz += 0.05 * gaussF(x, 0.34) * gaussF(y + 0.88, 0.20) * front;   // 顎
+    if (y < 0) py *= 0.84;                                 // 口から顎先
+    py += 0.015 * jawT;
+    pos.setXYZ(i, px, py, pz);
+  }
+  geo.computeVertexNormals();
+  headGeoCache = geo;
+  return geo;
+}
+// 顔表面の近似。目・口・眼鏡を浮かせず、めり込ませない。
+function faceSurfaceZ(x, y) {
+  const nx = x / 0.325, ny = y < 0 ? y / (0.415 * 0.84) : y / 0.415;
+  let z = 0.335 * Math.sqrt(Math.max(0.02, 1 - nx * nx - ny * ny));
+  if (y > -0.15) z += 0.05 * gaussF(x, 0.05) * gaussF(y + 0.07, 0.15);
+  return z;
+}
+// 胴プロファイル (腰のくびれ・胸・肩の傾斜)。衣服の前面計算と共有。
+const TORSO_PROFILE = [[0.20, 0.52], [0.255, 0.58], [0.235, 0.66],
+  [0.205, 0.74], [0.215, 0.84], [0.24, 0.94], [0.235, 1.00], [0.17, 1.07]];
+function torsoRadiusAt(y) {
+  const pts = TORSO_PROFILE;
+  if (y <= pts[0][1]) return pts[0][0];
+  for (let i = 1; i < pts.length; i++) {
+    if (y <= pts[i][1]) {
+      const a = pts[i - 1], b = pts[i];
+      return a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]));
+    }
+  }
+  return pts[pts.length - 1][0];
+}
+function torsoFrontZ(x, y, lift) {
+  const r = torsoRadiusAt(y), rx = r * 1.12, rz = r * 0.8;
+  return rz * Math.sqrt(Math.max(0.02, 1 - (x / rx) ** 2)) + (lift || 0.012);
+}
 function buildAvatar(cfg) {
   cfg = Object.assign({}, cfg, normalizeAvatarCatalog(cfg));
   const bodyScale = cfg.bodyType === 'slim' ? 0.88 : cfg.bodyType === 'soft' ? 1.13 : 1;
@@ -1901,7 +1997,7 @@ function buildAvatar(cfg) {
   // 脚・下半身: 膝関節 (shin グループ) で曲げられる形。
   // 立位の見た目は従来どおり、座位では太ももを前へ、すねを下へ曲げる。
   const legL = new THREE.Group(), legR = new THREE.Group();
-  legL.position.set(-0.13, 0.52, 0); legR.position.set(0.13, 0.52, 0);
+  legL.position.set(-0.13, 0.58, 0); legR.position.set(0.13, 0.58, 0);
   const shoeColor = cfg.shoeColor || '#5a4a6a';
   const bt = cfg.bottomType || 'longPants';
   const dressLike = cfg.topStyle === 'dress' || cfg.topStyle === 'gown';
@@ -1953,16 +2049,19 @@ function buildAvatar(cfg) {
     }
   }
   function leg(group, covered, coverColor, wide) {
-    const r = wide ? 0.125 : covered ? 0.095 : 0.082;
-    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(r, 0.13, 8, 16),
+    // 太ももから膝へ細る一続きのチューブ。膝で曲げられる。
+    const thigh = new THREE.Mesh(taperedTubeGeo(
+      [[0, 0.04, 0], [0, -0.12, 0.005], [0, -0.28, 0.01]],
+      wide ? 0.125 : covered ? 0.105 : 0.092, wide ? 0.09 : 0.068),
       mat(covered ? coverColor : skin));
-    thigh.position.y = -0.115; thigh.scale.z = 1.08; group.add(thigh);
+    group.add(thigh);
     const shin = new THREE.Group();
-    shin.position.y = -0.24;
-    const shinMesh = new THREE.Mesh(
-      new THREE.CapsuleGeometry(wide ? 0.115 : covered ? 0.085 : 0.074, 0.12, 8, 16),
+    shin.position.y = -0.28;
+    const shinMesh = new THREE.Mesh(taperedTubeGeo(
+      [[0, 0.02, 0.01], [0, -0.12, 0.005], [0, -0.25, 0]],
+      wide ? 0.085 : covered ? 0.068 : 0.06, 0.042),
       mat(covered ? coverColor : skin));
-    shinMesh.position.y = -0.11; shinMesh.scale.z = 1.08; shin.add(shinMesh);
+    shin.add(shinMesh);
     makeShoe(shin);
     group.add(shin);
     return shin;
@@ -1972,7 +2071,7 @@ function buildAvatar(cfg) {
   const shinR = leg(legR, pantsLike, cfg.bottomColor, bt === 'widePants' && !dressLike);
   if (!dressLike && bt === 'shorts') {
     const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
-    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
+    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.60; g.add(shortsMesh);
   } else if (!dressLike && ['miniSkirt', 'longSkirt', 'pleatedSkirt'].includes(bt)) {
     const hgt = bt === 'longSkirt' ? 0.62 : bt === 'pleatedSkirt' ? 0.4 : 0.34;
     const hemR = bt === 'miniSkirt' ? 0.46 : bt === 'pleatedSkirt' ? 0.5 : 0.52;
@@ -1988,7 +2087,7 @@ function buildAvatar(cfg) {
       geo.computeVertexNormals();
     }
     skirtMesh = new THREE.Mesh(geo, fabricMat(cfg.bottomColor, { side: THREE.DoubleSide }));
-    skirtMesh.position.y = 0.72 - hgt / 2;
+    skirtMesh.position.y = 0.74 - hgt / 2;
     skirtMesh.userData.base = { y: skirtMesh.position.y, hgt };
     g.add(skirtMesh);
   }
@@ -2008,40 +2107,34 @@ function buildAvatar(cfg) {
       mat(cfg.bottomColor));
     sash.rotation.x = Math.PI / 2; sash.position.y = 0.68; g.add(sash);
   }
-  const torsoH = 1.02 - torsoBottom;
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), fabricMat(cfg.topColor));
-  torso.scale.set(bodyScale, 1, bodyScale * 0.94);
-  torso.position.y = torsoBottom + torsoH / 2;
+  // 胴: 腰のくびれ・胸・肩の傾斜を持つプロファイル回転体 (楕円断面)
+  const torsoProfile = [[0.001, torsoBottom - 0.03],
+    ...TORSO_PROFILE.filter((q) => q[1] > torsoBottom),
+    [0.085, 1.11], [0.001, 1.12]];
+  const torso = new THREE.Mesh(latheGeo(torsoProfile, 40), fabricMat(cfg.topColor));
+  torso.scale.set(1.12 * bodyScale, 1, 0.8 * bodyScale);
   g.add(torso);
-  // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
-  // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
-  // ズボンのときは腰もズボンの色 (下半身の色) になる。
-  // 腰は脚の付け根が自然につく程度の大きさにする。
-  // 上下に大きいと脚をまるっと覆い、小さすぎると脚が離れて見える。
-  // 接合面 (半径0.315) から脚の付け根へ向けて細く丸める。
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.26, 0.05, 22),
-    fabricMat(cfg.bottomColor));
-  waist.scale.set(bodyScale, 1, bodyScale);
-  waist.position.y = torsoBottom - 0.025;
-  g.add(waist);
-  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16),
-    mat(cfg.bottomColor));
-  waistBottom.scale.set(1, 0.22, 1); waistBottom.position.y = torsoBottom - 0.05;
-  g.add(waistBottom);
-  // 首と襟: 頭が浮かないよう全スタイルで付ける
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
-  neck.position.y = 1.06; g.add(neck);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 10, 22), mat(cfg.topColor));
-  collar.rotation.x = Math.PI / 2; collar.position.y = 1.00; g.add(collar);
-  // 肩のラインは胴の上端になじませる。大きな球を載せると付け根がぼこっと膨らみ体格が良く見える
-  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), fabricMat(cfg.topColor));
-  shoulders.scale.set(0.285 * bodyScale, 0.115, 0.235); shoulders.position.y = 0.98; g.add(shoulders);
+  // 腰まわり: 脚の付け根へ丸く細くなる。ズボン時は下衣の色。
+  if (!dressLike) {
+    const hips = new THREE.Mesh(latheGeo(
+      [[0.001, 0.46], [0.19, 0.48], [0.26, 0.55], [0.255, 0.62], [0.001, 0.64]], 36),
+      fabricMat(cfg.bottomColor));
+    hips.scale.set(1.1 * bodyScale, 1, 0.82 * bodyScale);
+    g.add(hips);
+  }
+  // 首: 顎の下から肩へ太くなり、頭と胴をつなぐ (丸顔を首に埋めない)
+  const neck = new THREE.Mesh(latheGeo(
+    [[0.001, 1.00], [0.09, 1.01], [0.072, 1.10], [0.066, 1.18], [0.001, 1.19]], 24),
+    mat(skin));
+  g.add(neck);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.032, 10, 22),
+    mat(cfg.topColor));
+  collar.rotation.x = Math.PI / 2; collar.position.y = 1.045; g.add(collar);
   if (cfg.topStyle === 'hoodie') {
     // カンガルーポケット: 四角い箱を貼らず、胴の円筒プロファイルに
     // 沿う一続きの面で作る。下は裾近くで縫い付け、上へ向けて
     // 少し膨らみ、両脇は斜めの差し込み口になる台形。
-    const pocketProfileR = (y) => 0.315
-      - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const pocketProfileR = (y) => torsoRadiusAt(y) * 1.05;
     const pocketPoint = (u, v) => {
       // u: -1..1 (左右), v: 0..1 (下..上)
       const y = 0.60 + v * 0.19;
@@ -2052,7 +2145,7 @@ function buildAvatar(cfg) {
       const lift = (0.010 + 0.038 * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.62))
         * (1 - 0.55 * edge);
       const r = pocketProfileR(y) + lift;
-      return new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r);
+      return new THREE.Vector3(Math.sin(th) * r * 1.12, y, Math.cos(th) * r * 0.8);
     };
     const pocketShade = new THREE.Color(cfg.topColor).multiplyScalar(0.86);
     {
@@ -2078,9 +2171,9 @@ function buildAvatar(cfg) {
         const u = -1 + (i / NU) * 2;
         const top = pocketPoint(u, 1);
         const th = u * 0.50;
-        const rIn = pocketProfileR(0.755) + 0.012;
+        const rIn = pocketProfileR(0.755) + 0.01;
         lipPos.push(top.x, top.y, top.z,
-          Math.sin(th) * rIn, 0.755, Math.cos(th) * rIn);
+          Math.sin(th) * rIn * 1.12, 0.755, Math.cos(th) * rIn * 0.8);
       }
       for (let i = 0; i < NU; i++) {
         const p = i * 2;
@@ -2127,8 +2220,7 @@ function buildAvatar(cfg) {
     g.add(hoodPouch);
   }
   if (['suit', 'leather', 'kimono'].includes(cfg.topStyle)) {
-    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
-    const frontZ = (x, y, lift) => Math.sqrt(Math.max(0.001, profileR(y) ** 2 - x * x)) + (lift || 0.012);
+    const frontZ = torsoFrontZ;
     const shade = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
     // 前身頃の曲面に沿う帯 (襟・ラペル・打ち合わせ)。板を貼らない。
     const frontRibbon = (pts, width, color, lift) => {
@@ -2215,9 +2307,7 @@ function buildAvatar(cfg) {
     }
   }
   if (['cardigan', 'denim', 'sweater', 'blouse', 'overalls'].includes(cfg.topStyle)) {
-    const profileR2 = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
-    const frontZ2 = (x, y, lift) =>
-      Math.sqrt(Math.max(0.001, profileR2(y) ** 2 - x * x)) + (lift || 0.012);
+    const frontZ2 = torsoFrontZ;
     const shade2 = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
     const ribbon2 = (pts, width, color, lift) => {
       const pos = [], idx = [];
@@ -2308,7 +2398,7 @@ function buildAvatar(cfg) {
     // 半径は胴のプロファイルに少しだけ足した値にする。
     const smooth01s = (x) => { x = Math.min(1, Math.max(0, x));
       return x * x * x * (x * (x * 6 - 15) + 10); };
-    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const profileR = (y) => torsoRadiusAt(y);
     // 角度 a (0=正面, π=後ろ) に対する高さ。点の間はなめらかにつなぐ。
     const byAngle = (pts, a) => {
       for (let i = 1; i < pts.length; i++) {
@@ -2332,7 +2422,7 @@ function buildAvatar(cfg) {
         for (let j = 0; j <= NV; j++) {
           const y = y0 + (y1 - y0) * (j / NV);
           const r = profileR(y) + lift;
-          pos.push(Math.sin(th) * r, y, Math.cos(th) * r * 0.92);
+          pos.push(Math.sin(th) * r * 1.12, y, Math.cos(th) * r * 0.8);
         }
       }
       for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
@@ -2359,86 +2449,66 @@ function buildAvatar(cfg) {
       tail.rotation.z = sx * 0.18; g.add(tail);
     }
   }
-  // 腕
+  // 腕: 肩から肘・手首へ細る一続きのチューブ。肘で曲げられる。
   const armL = new THREE.Group(), armR = new THREE.Group();
   let foreLRef = null, foreRRef = null;
-  armL.position.set(-0.27, 0.99, 0); armR.position.set(0.27, 0.99, 0);
-  // 手の標準位置は少し外側に広げる。まっすぐ下ろすとスカートの中に入る。
-  armL.rotation.z = -0.32; armR.rotation.z = 0.32;
+  armL.position.set(-0.25, 1.02, 0); armR.position.set(0.25, 1.02, 0);
+  armL.rotation.z = -0.16; armR.rotation.z = 0.16;
   for (const arm of [armL, armR]) {
-    // 肩の球は小さく潰して胴へ半分埋める。付け根の段差なく、膨らみも出さない
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 14), mat(cfg.topColor));
-    shoulder.scale.set(1, 0.92, 0.95);
-    shoulder.position.y = -0.03; arm.add(shoulder);
-    if (cfg.topStyle === 'tshirt') {
-      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.09, 8, 16), mat(cfg.topColor));
-      sleeve.position.y = -0.10; arm.add(sleeve);
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.18, 8, 14), mat(skin));
-      forearm.position.y = -0.28; arm.add(forearm);
-    } else if (cfg.topStyle === 'kimono') {
-      // 着物の袖: 袖口が広く垂れる形
-      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.17, 0.42, 16, 1, true),
+    const sx = arm === armL ? -1 : 1;
+    const shortSleeve = ['tshirt', 'blouse'].includes(cfg.topStyle);
+    const upper = new THREE.Mesh(taperedTubeGeo(
+      [[-sx * 0.06, 0.03, 0], [sx * 0.02, -0.12, 0.01], [sx * 0.05, -0.26, 0.02]],
+      0.082, 0.056), mat(cfg.topColor));
+    arm.add(upper);
+    if (cfg.topStyle === 'kimono') {
+      const sleeve = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.16, 0.4, 16, 1, true),
         mat(cfg.topColor, { side: THREE.DoubleSide }));
-      sleeve.position.y = -0.24; arm.add(sleeve);
-      const sleeveInner = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.2, 8, 12), mat(skin));
-      sleeveInner.position.y = -0.3; arm.add(sleeveInner);
+      sleeve.position.set(sx * 0.03, -0.22, 0.01); arm.add(sleeve);
     } else if (cfg.topStyle === 'blouse') {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), mat(cfg.topColor));
-      puff.position.y = -0.09; puff.scale.set(1, 0.9, 1); arm.add(puff);
-      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.16, 8, 14), mat(skin));
-      forearm.position.y = -0.27; arm.add(forearm);
-    } else {
-      const sleeveR = ['sweater', 'cardigan'].includes(cfg.topStyle) ? 0.088 : 0.072;
-      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(sleeveR, 0.24, 8, 16), mat(cfg.topColor));
-      sleeve.position.y = -0.17; arm.add(sleeve);
-      if (cfg.topStyle === 'suit') { // 白シャツのカフス
-        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.05, 14), mat('#ffffff'));
-        cuff.position.y = -0.345; arm.add(cuff);
-      } else if (cfg.topStyle === 'leather') { // 袖口バンド
-        const band = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.045, 14),
-          mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
-        band.position.y = -0.34; arm.add(band);
-      }
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12),
+        mat(cfg.topColor));
+      puff.position.set(sx * 0.01, -0.07, 0.01); puff.scale.set(1, 0.9, 1);
+      arm.add(puff);
     }
     const fore = new THREE.Group();
-    fore.position.y = -0.24;
-    const foreMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.058, 0.1, 8, 14),
-      mat(['tshirt', 'blouse'].includes(cfg.topStyle) ? skin : cfg.topColor));
-    foreMesh.position.y = -0.07; fore.add(foreMesh);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.072, 14, 12), mat(skin));
-    hand.scale.set(0.9, 1.12, 0.95);
-    hand.position.y = -0.19; fore.add(hand);
-    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), mat(skin));
-    thumb.position.set(arm === armL ? 0.055 : -0.055, -0.17, 0.035); fore.add(thumb);
+    fore.position.set(sx * 0.05, -0.26, 0.02);
+    const foreMesh = new THREE.Mesh(taperedTubeGeo(
+      [[0, 0.02, 0], [sx * 0.01, -0.10, 0.01], [sx * 0.015, -0.20, 0.02]],
+      0.052, 0.04), mat(shortSleeve ? skin : cfg.topColor));
+    fore.add(foreMesh);
+    if (cfg.topStyle === 'suit' || cfg.topStyle === 'leather') {
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.05, 14),
+        mat(cfg.topStyle === 'suit' ? '#ffffff'
+          : '#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
+      cuff.position.set(sx * 0.014, -0.185, 0.018); fore.add(cuff);
+    }
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat(skin));
+    hand.scale.set(0.048, 0.072, 0.052);
+    hand.position.set(sx * 0.017, -0.265, 0.025); fore.add(hand);
+    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), mat(skin));
+    thumb.position.set(-sx * 0.018, -0.245, 0.055); fore.add(thumb);
     arm.add(fore);
     if (arm === armL) foreLRef = fore; else foreRRef = fore;
   }
   g.add(armL, armR);
 
-  // 頭
+  // 頭: 額・眉・目窩・頬・鼻筋・口元・顎が一続きの曲面。
+  // 顎先は首の前に出て、顎ラインから首へつながる。
   const head = new THREE.Group();
-  head.position.y = 1.40;
-  head.scale.setScalar(0.94);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 20), mat(skin));
-  skull.scale.set(1, 0.94, 0.96);
+  head.position.y = 1.42;
+  const skull = new THREE.Mesh(naturalHeadGeometry(), mat(skin));
   head.add(skull);
-  // 耳
   for (const sx of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(skin));
-    ear.position.set(sx * 0.42, -0.02, 0.02); head.add(ear);
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), mat(skin));
+    ear.scale.set(0.032, 0.062, 0.048);
+    ear.position.set(sx * 0.31, -0.02, -0.01); head.add(ear);
   }
-  // 顔: 性別で部品を変える。部品は頭の楕円表面に半分埋め込む (浮かせない)
-  const headR = { x: 0.42, y: 0.42 * 0.94, z: 0.42 * 0.96 };
-  const surfaceZ = (x, y) => headR.z * Math.sqrt(Math.max(0.05,
-    1 - (x / headR.x) ** 2 - (y / headR.y) ** 2));
+  const surfaceZ = faceSurfaceZ;
   const onFace = (obj, x, y, lift) => {
-    const z = surfaceZ(x, y);
-    obj.position.set(x, y, z + (lift || 0));
-    // 部品は真正面ではなく、顔の楕円面の法線に合わせて斜めに傾ける。
-    // 真正面のままだと頬のような平面部品の一部が顔に刺さる。
-    const normal = new THREE.Vector3(x / (headR.x ** 2), y / (headR.y ** 2),
-      z / (headR.z ** 2)).normalize();
-    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+    obj.position.set(x, y, surfaceZ(x, y) + (lift || 0));
+    obj.rotation.y = x * 1.1;
     head.add(obj);
     return obj;
   };
@@ -2447,70 +2517,67 @@ function buildAvatar(cfg) {
     const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 1.12, 14, 12),
       mat('#ffffff', { roughness: 0.3 }));
     eyeWhite.scale.set(1, face.tall, 0.32);
-    onFace(eyeWhite, sx * face.eyeX, face.eyeY, -0.012);
+    onFace(eyeWhite, sx * face.eyeX * 0.88, 0.045 + face.eyeY, -0.010);
     const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.82, 14, 12),
       mat(cfg.eyeColor || face.eyeColor, { roughness: 0.22 }));
     eye.scale.set(1, face.tall, 0.38);
-    onFace(eye, sx * face.eyeX, face.eyeY, 0.004);
+    onFace(eye, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.004);
     const pupil = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.36, 10, 10),
       mat('#1a1420', { roughness: 0.2 }));
     pupil.scale.set(1, face.tall, 0.4);
-    onFace(pupil, sx * face.eyeX, face.eyeY, 0.016);
+    onFace(pupil, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.016);
     if (face.tilt) eye.rotateZ(sx * face.tilt);
     const hl = new THREE.Mesh(new THREE.SphereGeometry(face.sparkle ? 0.02 : 0.015, 8, 8),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-    onFace(hl, sx * face.eyeX + 0.018, face.eyeY + 0.035, 0.012);
+    onFace(hl, sx * face.eyeX * 0.88 + 0.015, 0.08 + face.eyeY, 0.014);
     if (face.sparkle) {
       const hl2 = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8),
         new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      onFace(hl2, sx * face.eyeX - 0.02, face.eyeY - 0.03, 0.012);
+      onFace(hl2, sx * face.eyeX * 0.88 - 0.017, 0.015 + face.eyeY, 0.014);
     }
     if (female && face.lash) { // まつ毛
       const lash = box(face.lash, 0.022, 0.015, '#2b2438', 0, 0, 0);
-      onFace(lash, sx * face.eyeX, face.eyeY + face.eye * face.tall + 0.02, -0.002);
+      onFace(lash, sx * face.eyeX * 0.88, 0.045 + face.eyeY + face.eye * face.tall + 0.018, 0.0);
       lash.rotateZ(sx * face.lashAngle);
     }
     if (face.brow) { // 眉 (男性は全パターン、女性はパターンにより)
       const brow = box(face.brow, face.browThick || 0.028, 0.015, hair, 0, 0, 0);
-      onFace(brow, sx * face.eyeX, face.browY || 0.14, -0.002);
+      onFace(brow, sx * face.eyeX * 0.88, 0.045 + (face.browY || 0.14), 0.002);
       brow.rotateZ(sx * (face.browAngle || 0));
     }
     if (face.cheek) { // ほっぺ
       const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek, 14),
         new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.75 }));
-      onFace(cheek, sx * 0.25, -0.12, 0.01);
+      onFace(cheek, sx * 0.20, -0.10, 0.004);
     }
   }
   // 口: パターンで形を変える
-  const mouthZ = surfaceZ(0, -0.13) - 0.004;
+  const mouthZ = surfaceZ(0, -0.205) + 0.006;
   if (face.mouth === 'open' || face.mouth === 'grin') {
     const mouth = new THREE.Mesh(new THREE.CircleGeometry(face.mouthSize, 16),
       new THREE.MeshBasicMaterial({ color: '#8a3a4a' }));
     mouth.scale.set(1, face.mouth === 'grin' ? 0.75 : 1.15, 1);
-    mouth.position.set(0, -0.14, mouthZ + 0.006);
+    mouth.position.set(0, -0.21, mouthZ + 0.004);
     head.add(mouth);
   } else if (face.mouth === 'flat') {
-    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.14, mouthZ + 0.004);
+    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.21, mouthZ + 0.002);
     head.add(mouth);
   } else if (face.mouth === 'cat') {
     for (const sx of [-1, 1]) {
       const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize * 0.62, 0.011, 8, 12, Math.PI),
         mat('#b05a6a'));
-      mouth.position.set(sx * face.mouthSize * 0.62, -0.125, mouthZ);
+      mouth.position.set(sx * face.mouthSize * 0.62, -0.195, mouthZ);
       mouth.rotation.z = Math.PI;
       head.add(mouth);
     }
   } else { // smile / small
     const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize, 0.013, 8, 14, Math.PI),
       mat('#b05a6a'));
-    mouth.position.set(0, -0.13, mouthZ);
+    mouth.position.set(0, -0.20, mouthZ);
     mouth.rotation.z = Math.PI;
     head.add(mouth);
   }
-  // 鼻: 表面に埋めた小さな丸み
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(face.nose, 10, 8), mat(skin));
-  nose.scale.set(1, 0.85, 0.6);
-  onFace(nose, 0, -0.045, -0.006);
+  // 鼻は頭の曲面自体に鼻筋から鼻先まで作ってある (貼らない)。
 
   // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
   // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
@@ -2526,78 +2593,64 @@ function buildAvatar(cfg) {
   // 毛先の山(ギザギザ)は残すが、山の先は横一線にそろえ、谷だけ浅く上げる。
   // 後ろ髪は頭の下半分が肌のまま見えないよう、うなじ付近まで下げる。
   // 髪型ごとの長さの違い (結んでいる髪型は短め、ボブ・ロングは長め) は保つ。
+  // 毛先の高さ (頭中心基準)。前髪は横一線、横は耳・顎ラインに沿い、
+  // 後ろはうなじから下へ。生え際は額の傾きに合わせる。
   const tipY = {
-    short:    { front: 0.15, side: -0.02, back: -0.30 },
-    bob:      { front: 0.125, side: -0.46, back: -0.64 },
-    long:     { front: 0.125, side: -0.92, back: -1.16 },
-    // 結んでいる髪型は後ろ髪を短くし、頭の形が出るようにする
-    twin:     { front: 0.125, side: -0.08, back: -0.20 },
-    ponytail: { front: 0.125, side: -0.18, back: -0.12 },
-    mohawk:   { front: 0.18, side: 0.10, back: -0.08 },
-  }[hs] || { front: 0.125, side: -0.46, back: -0.64 };
+    short:    { front: 0.22, side: 0.03, back: -0.21 },
+    bob:      { front: 0.20, side: -0.35, back: -0.50 },
+    long:     { front: 0.20, side: -0.74, back: -0.94 },
+    twin:     { front: 0.20, side: -0.02, back: -0.13 },
+    ponytail: { front: 0.20, side: -0.11, back: -0.06 },
+    mohawk:   { front: 0.20, side: 0.13, back: -0.02 },
+    bun:      { front: 0.20, side: -0.04, back: -0.16 },
+    sidetail: { front: 0.20, side: -0.04, back: -0.16 },
+  }[hs] || { front: 0.20, side: -0.35, back: -0.50 };
   const hairShell = () => {
-    const NA = 216, NV = 40, pos = [], idx = [];
-    // 髪の上部は頭と同じ楕円を少しだけ大きくした形にする。
-    // 頭 (半径 0.42 / 0.395 / 0.403) に対して各方向 +0.035 程度。
-    // 途中で半径を膨らませると、円にならず変に出っ張って見える。
-    const hairR = { x: 0.455, y: 0.43, z: 0.44 };
-    // 高さ y での水平方向の倍率。上部は楕円そのもの、
-    // 頭より下では毛先へ向けてわずかに細く落ちる。
-    const scaleAtY = (y) => {
-      if (y >= 0) return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
-      // 毛先が頭の範囲内にある髪型 (ショート・ツイン・ポニー等) は、
-      // うなじまで下げた後ろ髪が首から浮かないよう頭の楕円に沿わせる。
-      // ボブ・ロングは頭より下へ真っすぐ落ちるので、わずかに細くするだけ。
-      if (hs === 'bob' || hs === 'long') return 1 - 0.07 * smooth01(-y / 0.55);
-      return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
+    const NA = 180, NV = 36, pos = [], idx = [];
+    // 頭の変形曲面に沿う半径。顎の細りにも沿い、ボブ・ロングの
+    // 後ろ髪は頭より下で真っすぐ落ちる。
+    const radiusAt = (y) => {
+      const ny = y / 0.415;
+      let r = 0.345 * Math.sqrt(Math.max(0.001, 1 - ny * ny));
+      r *= 1 - 0.26 * Math.pow(smoothF(-0.12, -0.42, y), 2);
+      if ((hs === 'bob' || hs === 'long') && y < -0.30) {
+        r = Math.max(r, 0.30 - 0.05 * smoothF(-0.30, -0.95, y));
+      }
+      return r + 0.016;
     };
     for (let i = 0; i <= NA; i++) {
-      const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
+      const th = (i / NA) * Math.PI * 2;
       const signed = Math.atan2(Math.sin(th), Math.cos(th));
       const a = Math.abs(signed);
-      // 前髪の横一線から横髪へは、耳の後ろへ回り込む角度までかけて
-      // なめらかにつなぐ。急に落とすと2段でガタガタして見える。
-      // 耳の前では毛先を下げすぎず、耳が髪の前に出る形を保つ。
-      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.12) / 0.62);
-      tip += (tipY.back - tipY.side) * smoother01((a - 1.85) / 0.9);
-      // 前髪のギザギザ: 山の先は横一線(tipY.front)にそろえたまま、
-      // 山と山の谷だけを浅く上げる。前に突き出す張り出しは付けない。
-      // 横髪へ移る角度では徐々に消し、耳の前・横髪の形は変えない。
-      const bangFade = 1 - smoother01((a - 0.98) / 0.24);
+      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.08) / 0.6);
+      tip += (tipY.back - tipY.side) * smoother01((a - 1.8) / 0.9);
+      const bangFade = 1 - smoother01((a - 0.92) / 0.22);
       if (bangFade > 0) {
-        const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
-        tip += 0.06 * notch * bangFade;
+        tip += 0.045 * Math.abs(Math.sin(Math.PI * signed / 0.34)) * bangFade;
       }
-      // もみあげ付近の髪は、耳の上1/3くらいをなぞる位置まで
-      // 少し下へ延ばす (耳は y=-0.02・半径0.09、上1/3は y≈0.01)。
-      // 既にそれより下まで落ちている髪型 (ボブ・ロングの横髪) は変えない。
-      if (hs !== 'mohawk' && tip > 0.01) {
-        const burnWindow = smoother01((a - 1.14) / 0.20)
-          * (1 - smoother01((a - 1.52) / 0.24));
-        tip -= (tip - 0.01) * burnWindow;
+      // もみあげ付近は耳の上をなぞる高さまで
+      if (hs !== 'mohawk' && tip > 0.0) {
+        const w = smoother01((a - 1.14) / 0.2) * (1 - smoother01((a - 1.52) / 0.24));
+        tip -= tip * w;
       }
       if (a >= 1.68) {
-        // 横〜後ろの毛先には緩い波を付ける。
-        const lock = 0.5 + 0.5 * Math.cos(th * 9);
-        tip -= 0.03 * lock * smooth01((a - 1.68) / 0.3);
+        tip -= 0.025 * (0.5 + 0.5 * Math.cos(th * 9)) * smooth01((a - 1.68) / 0.3);
       }
-      const topY = hairR.y;
+      const topY = 0.428;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         const y = topY + (tip - topY) * v;
-        // 縦の毛束の溝は浅くする。深いと変に盛り上がって見える。
-        const groove = 1 - 0.015 * (0.5 + 0.5 * Math.cos(th * 12))
-          * smooth01((0.12 - y) / 0.3);
-        const r = scaleAtY(y) * groove;
-        // 前髪も含め、上部は頭の表面に沿わせて前に突き出させない。
-        pos.push(Math.sin(th) * hairR.x * r,
-          y,
-          Math.cos(th) * hairR.z * r - 0.01);
+        const groove = 1 - 0.014 * (0.5 + 0.5 * Math.cos(th * 12))
+          * smooth01((0.1 - y) / 0.3);
+        let r = radiusAt(y) * groove;
+        if (y > 0.40) r = Math.min(r, 0.10 * (0.428 - y) / 0.028 + 0.014);
+        pos.push(Math.sin(th) * r, y,
+          Math.cos(th) * r * 0.97 - 0.008 - 0.04 * smoothF(0.1, 0.45, y));
       }
     }
     for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
-      const p = i * (NV + 1) + j, q = p + NV + 1;
-      idx.push(p, q, p + 1, q, q + 1, p + 1);
+      const a2 = i * (NV + 1) + j, b2 = a2 + NV + 1;
+      idx.push(a2, b2, a2 + 1, b2, b2 + 1, a2 + 1);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -2622,7 +2675,7 @@ function buildAvatar(cfg) {
       // 耳の上端 (y=0.07) のすぐ下で、もみあげ付近の髪の毛先
       // (y≈0.01) より上まで髪本体へ重なるため、髪から伸びて見える。
       // 前後は耳の前面 (z=0.11) に接する z=0.115 に置く。
-      burn.position.set(sx * 0.41, 0.06 - len / 2, 0.115);
+      burn.position.set(sx * 0.29, 0.03 - len / 2, 0.10);
       head.add(burn);
     }
   }
@@ -2658,111 +2711,123 @@ function buildAvatar(cfg) {
   };
   if (hs === 'bun') {
     const bun = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), hairMat);
-    bun.position.set(0, 0.52, -0.14); bun.scale.set(1, 0.88, 1); head.add(bun);
+    bun.position.set(0, 0.48, -0.13); bun.scale.set(1, 0.88, 1); head.add(bun);
     const tie = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.035, 10, 20), mat('#e07856'));
-    tie.position.set(0, 0.42, -0.16); tie.rotation.x = 0.7; head.add(tie);
+    tie.position.set(0, 0.39, -0.15); tie.rotation.x = 0.7; head.add(tie);
   } else if (hs === 'sidetail') {
-    hairTail([[0.38, 0.24, -0.04], [0.56, 0.12, -0.02], [0.6, -0.3, 0.02],
-      [0.54, -0.72, 0.04], [0.48, -0.98, 0.05]], 0.16, 0.42);
+    hairTail([[0.31, 0.24, -0.04], [0.48, 0.12, -0.02], [0.52, -0.3, 0.02],
+      [0.47, -0.72, 0.04], [0.42, -0.98, 0.05]], 0.15, 0.42);
     const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 12), mat('#4a9eb8'));
-    tie.scale.set(1, 0.82, 1); tie.position.set(0.44, 0.22, -0.03); head.add(tie);
+    tie.scale.set(1, 0.82, 1); tie.position.set(0.37, 0.22, -0.03); head.add(tie);
   } else if (hs === 'twin') {
     for (const sx of [-1, 1]) {
       // 結び目は頭の横上。そこから外へ膨らんで、頬の横を通って落ちる。
-      hairTail([[sx * 0.36, 0.30, -0.03], [sx * 0.55, 0.22, -0.04],
-        [sx * 0.62, -0.08, -0.02], [sx * 0.60, -0.48, 0.0],
-        [sx * 0.54, -0.86, 0.02], [sx * 0.50, -1.08, 0.03]], 0.17, 0.42);
+      hairTail([[sx * 0.30, 0.30, -0.03], [sx * 0.47, 0.22, -0.04],
+        [sx * 0.53, -0.08, -0.02], [sx * 0.51, -0.48, 0.0],
+        [sx * 0.46, -0.86, 0.02], [sx * 0.43, -1.08, 0.03]], 0.16, 0.42);
       const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), mat('#e07856'));
-      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.43, 0.27, -0.03); head.add(tie);
+      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.36, 0.27, -0.03); head.add(tie);
     }
   } else if (hs === 'ponytail') {
     // 結び目で細く絞り、そこから下で膨らんで垂れる。後頭部から太く生やさない。
-    hairTail([[0, 0.42, -0.30], [0, 0.40, -0.47], [0, 0.30, -0.58],
-      [0, 0.02, -0.64], [0, -0.38, -0.60], [0, -0.72, -0.52], [0, -0.94, -0.46]], 0.185, 0.34);
+    hairTail([[0, 0.40, -0.26], [0, 0.38, -0.42], [0, 0.28, -0.52],
+      [0, 0.02, -0.57], [0, -0.38, -0.53], [0, -0.72, -0.46], [0, -0.94, -0.41]], 0.17, 0.34);
     const tie = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.038, 10, 20), mat('#4a7a9e'));
-    tie.position.set(0, 0.40, -0.47); tie.rotation.x = 0.45; head.add(tie);
+    tie.position.set(0, 0.38, -0.42); tie.rotation.x = 0.45; head.add(tie);
   } else if (hs === 'mohawk') {
     for (let i = 0; i < 5; i++) {
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
-      spike.position.set(0, 0.54, -0.28 + i * 0.15); spike.rotation.x = -0.25 + i * 0.1;
+      spike.position.set(0, 0.50, -0.25 + i * 0.13); spike.rotation.x = -0.25 + i * 0.1;
       head.add(spike);
     }
   }
-  // 頭アクセサリ: 髪の上部 (楕円 0.455/0.43/0.44) に沿わせ、浮かせない。
-  const acc = cfg.accessory || 'none';
+  // 装備は部位ごとに独立 (頭・眼鏡・耳・首・持ち物を併用できる)。
+  // 位置は新しい頭・耳・首に合わせ、浮かせない。
+  const acc = cfg.headAccessory || 'none';
+  const accEye = cfg.eyewear || 'none';
+  const accEar = cfg.earAccessory || 'none';
+  const accNeck = cfg.neckAccessory || 'none';
+  const accCarry = cfg.carryAccessory || 'none';
   if (acc === 'bunnyWhite' || acc === 'bunnyPink') {
     const c = acc === 'bunnyWhite' ? '#ffffff' : '#f7a8c4';
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.03, 8, 24, Math.PI), mat(c));
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.026, 8, 24, Math.PI), mat(c));
     band.position.y = 0.02; band.scale.set(1.08, 1.02, 1); head.add(band);
     for (const sx of [-1, 1]) {
-      const earG = new THREE.Group(); earG.position.set(sx * 0.2, 0.36, 0); earG.rotation.z = sx * -0.14;
+      const earG = new THREE.Group(); earG.position.set(sx * 0.17, 0.34, 0); earG.rotation.z = sx * -0.14;
       const outer = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 6, 12), mat(c));
       outer.position.y = 0.26; outer.scale.z = 0.45; earG.add(outer);
       const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.24, 6, 10), mat('#f7c8d8'));
       inner.position.set(0, 0.26, 0.035); inner.scale.z = 0.4; earG.add(inner);
       head.add(earG);
     }
-  } else if (acc === 'catEars') {
+  }
+  if (acc === 'catEars') {
     for (const sx of [-1, 1]) {
       const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.3, 4), mat(hair));
-      ear.position.set(sx * 0.27, 0.43, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
+      ear.position.set(sx * 0.22, 0.40, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
       head.add(ear);
       const inner = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 4), mat('#f7c8d8'));
-      inner.position.set(sx * 0.27, 0.41, 0.07); inner.rotation.y = Math.PI / 4; head.add(inner);
+      inner.position.set(sx * 0.22, 0.38, 0.06); inner.rotation.y = Math.PI / 4; head.add(inner);
     }
-  } else if (acc === 'crown') {
+  }
+  if (acc === 'crown') {
     const crownMat = mat('#f2c94c', { metalness: 0.65, roughness: 0.3 });
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.16, 18, 1, true),
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.23, 0.15, 18, 1, true),
       new THREE.MeshStandardMaterial({ color: '#f2c94c', metalness: 0.65, roughness: 0.3, side: THREE.DoubleSide }));
-    band.position.y = 0.40; band.rotation.z = 0.1; head.add(band);
+    band.position.y = 0.38; band.rotation.z = 0.1; head.add(band);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 6), crownMat);
-      spike.position.set(Math.sin(a) * 0.26, 0.53, Math.cos(a) * 0.26); head.add(spike);
+      spike.position.set(Math.sin(a) * 0.21, 0.50, Math.cos(a) * 0.21); head.add(spike);
     }
     const gem = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), mat('#c94f6d', { roughness: 0.2 }));
-    gem.position.set(0.03, 0.40, 0.28); head.add(gem);
-  } else if (acc === 'cap') {
+    gem.position.set(0.025, 0.38, 0.23); head.add(gem);
+  }
+  if (acc === 'cap') {
     const capMat = mat(cfg.topColor);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.46, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.365, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
     dome.scale.set(1, 0.82, 0.98); dome.position.y = 0.1; head.add(dome);
     const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.035, 20, 1, false, -0.9, 1.8),
       mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.82).getHexString()));
-    brim.position.set(0, 0.16, 0.34); brim.rotation.x = 0.12; brim.scale.set(1, 1, 1.25); head.add(brim);
+    brim.position.set(0, 0.15, 0.27); brim.rotation.x = 0.12; brim.scale.set(1, 1, 1.25); head.add(brim);
     const button = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), capMat);
-    button.position.y = 0.47; head.add(button);
-  } else if (acc === 'strawHat') {
+    button.position.y = 0.42; head.add(button);
+  }
+  if (acc === 'strawHat') {
     const straw = mat('#e8d29a');
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.7, 0.035, 28), straw);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.58, 0.035, 28), straw);
     brim.position.y = 0.2; brim.rotation.z = 0.05; head.add(brim);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.44, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.55), straw);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.355, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.55), straw);
     dome.scale.set(1, 0.8, 0.98); dome.position.y = 0.18; head.add(dome);
-    const ribbonBand = new THREE.Mesh(new THREE.CylinderGeometry(0.445, 0.45, 0.09, 24, 1, true),
+    const ribbonBand = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.365, 0.09, 24, 1, true),
       mat(cfg.bottomColor, { side: THREE.DoubleSide }));
     ribbonBand.position.y = 0.24; head.add(ribbonBand);
-  } else if (acc === 'knitHat') {
+  }
+  if (acc === 'knitHat') {
     const knit = mat(cfg.topColor);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.47, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), knit);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.375, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), knit);
     dome.scale.set(1, 0.9, 0.98); dome.position.y = 0.08; head.add(dome);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.47, 0.14, 24, 1, true),
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.365, 0.375, 0.14, 24, 1, true),
       mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.82).getHexString(),
         { side: THREE.DoubleSide }));
     band.position.y = 0.14; band.scale.z = 0.96; head.add(band);
     const pom = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 12), mat('#ffffff'));
-    pom.position.y = 0.52; head.add(pom);
-  } else if (acc === 'ribbon') {
+    pom.position.y = 0.46; head.add(pom);
+  }
+  if (acc === 'ribbon') {
     for (const sx of [-1, 1]) {
       const loop = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat('#c94f6d'));
       loop.scale.set(0.17, 0.1, 0.05);
-      loop.position.set(sx * 0.17, 0.44, 0.18);
+      loop.position.set(sx * 0.15, 0.42, 0.15);
       loop.rotation.z = sx * 0.4; loop.rotation.y = sx * -0.3; head.add(loop);
       const tail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.2, 0.025), mat('#c94f6d'));
-      tail.position.set(sx * 0.1, 0.28, 0.24); tail.rotation.z = sx * 0.25; head.add(tail);
+      tail.position.set(sx * 0.09, 0.27, 0.20); tail.rotation.z = sx * 0.25; head.add(tail);
     }
     const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 12, 10), mat('#a83a58'));
-    knot.position.set(0, 0.44, 0.22); head.add(knot);
-  } else if (acc === 'flower') {
-    const center = new THREE.Vector3(0.34, 0.3, 0.26);
+    knot.position.set(0, 0.42, 0.19); head.add(knot);
+  }
+  if (acc === 'flower') {
+    const center = new THREE.Vector3(0.28, 0.28, 0.21);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const petal = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mat('#f7a8c4'));
@@ -2772,44 +2837,48 @@ function buildAvatar(cfg) {
     }
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10), mat('#ffd166'));
     core.position.copy(center).z += 0.03; head.add(core);
-  } else if (acc === 'glasses' || acc === 'sunglasses') {
-    const frameColor = acc === 'glasses' ? '#3a3a44' : '#22222a';
+  }
+  if (accEye === 'glasses' || accEye === 'sunglasses') {
+    const frameColor = accEye === 'glasses' ? '#3a3a44' : '#22222a';
     for (const sx of [-1, 1]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.016, 8, 24), mat(frameColor));
-      ring.position.set(sx * face.eyeX, face.eyeY + 0.01, surfaceZ(sx * face.eyeX, face.eyeY) + 0.035);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.013, 8, 24), mat(frameColor));
+      ring.position.set(sx * face.eyeX * 0.88, 0.055 + face.eyeY, surfaceZ(sx * face.eyeX * 0.88, 0.045 + face.eyeY) + 0.045);
       head.add(ring);
-      if (acc === 'sunglasses') {
-        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.1, 24),
+      if (accEye === 'sunglasses') {
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.08, 24),
           new THREE.MeshStandardMaterial({ color: '#2a3444', roughness: 0.15, transparent: true, opacity: 0.82 }));
         lens.position.copy(ring.position); lens.position.z -= 0.005; head.add(lens);
       }
       const temple = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.42, 6), mat(frameColor));
       temple.rotation.x = Math.PI / 2;
-      temple.position.set(sx * (face.eyeX + 0.11), face.eyeY + 0.05, 0.18);
+      temple.position.set(sx * 0.225, 0.095 + face.eyeY, 0.13);
       head.add(temple);
     }
     const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.12, 6), mat(frameColor));
     bridge.rotation.z = Math.PI / 2;
-    bridge.position.set(0, face.eyeY + 0.05, surfaceZ(0, face.eyeY) + 0.03);
+    bridge.position.set(0, 0.095 + face.eyeY, surfaceZ(0, 0.09) + 0.04);
     head.add(bridge);
-  } else if (acc === 'earrings') {
+  }
+  if (accEar === 'earrings') {
     for (const sx of [-1, 1]) {
       const drop = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 10),
         mat('#c9a24d', { metalness: 0.65, roughness: 0.3 }));
       drop.scale.set(0.8, 1.35, 0.8);
-      drop.position.set(sx * 0.44, -0.16, 0.03); head.add(drop);
+      drop.position.set(sx * 0.32, -0.13, -0.01); head.add(drop);
       const stud = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), mat('#f7a8c4'));
-      stud.position.set(sx * 0.45, -0.06, 0.03); head.add(stud);
+      stud.position.set(sx * 0.32, -0.075, -0.01); head.add(stud);
     }
-  } else if (acc === 'necklace') {
-    const chain = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.014, 8, 28),
+  }
+  if (accNeck === 'necklace') {
+    const chain = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.013, 8, 28),
       mat('#c9a24d', { metalness: 0.65, roughness: 0.3 }));
     chain.rotation.x = Math.PI / 2 - 0.42;
-    chain.position.set(0, -0.34, 0.1); head.add(chain);
+    chain.position.set(0, -0.30, 0.08); head.add(chain);
     const pendant = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), mat('#c94f6d', { roughness: 0.25 }));
     pendant.scale.set(0.85, 1.15, 0.55);
-    pendant.position.set(0, -0.47, 0.3); head.add(pendant);
-  } else if (acc === 'bag') {
+    pendant.position.set(0, -0.43, 0.24); head.add(pendant);
+  }
+  if (accCarry === 'bag') {
     const strapCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.24, 1.0, 0.12), new THREE.Vector3(-0.05, 0.82, 0.3),
       new THREE.Vector3(0.18, 0.66, 0.28), new THREE.Vector3(0.34, 0.6, 0.1)]);
@@ -2821,16 +2890,17 @@ function buildAvatar(cfg) {
     flap.rotation.z = -0.08; g.add(flap);
     const clasp = box(0.07, 0.05, 0.03, '#c9a24d', 0.4, 0.52, 0.17);
     g.add(clasp);
-  } else if (acc === 'headphones') {
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.035, 10, 28, Math.PI), mat('#3a3a44'));
+  }
+  if (acc === 'headphones') {
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.032, 10, 28, Math.PI), mat('#3a3a44'));
     band.position.y = 0.04; band.scale.set(1, 1.02, 1); head.add(band);
     for (const sx of [-1, 1]) {
       const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 18), mat(cfg.topColor));
       cup.rotation.z = Math.PI / 2;
-      cup.position.set(sx * 0.46, -0.02, 0.02); head.add(cup);
+      cup.position.set(sx * 0.345, -0.02, -0.01); head.add(cup);
       const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.1, 18), mat('#2a2a33'));
       pad.rotation.z = Math.PI / 2;
-      pad.position.set(sx * 0.45, -0.02, 0.02); head.add(pad);
+      pad.position.set(sx * 0.335, -0.02, -0.01); head.add(pad);
     }
   }
   g.add(head);
@@ -7725,11 +7795,54 @@ function startAvatarPreview(canvas, cfg) {
   ground.rotation.x = -Math.PI / 2; s.add(ground);
   const cam = new THREE.PerspectiveCamera(38, 220 / 260, 0.1, 50);
   cam.position.set(0, 1.25, 4.4); cam.lookAt(0, 0.95, 0);
-  preview = { renderer: r, scene: s, camera: cam, avatar: null, raf: 0 };
+  preview = { renderer: r, scene: s, camera: cam, avatar: null, raf: 0,
+    yaw: 0, dist: 4.4, lastDrag: 0 };
   setPreviewAvatar(cfg);
+  // ドラッグで回転、ホイール/ピンチで拡大。操作中は自動回転を止める。
+  let dragging = null;
+  const pointers = new Map();
+  canvas.style.touchAction = 'none';
+  canvas.addEventListener('pointerdown', (e) => {
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    dragging = [e.clientX, e.clientY];
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId) || !preview) return;
+    const prev = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    preview.lastDrag = performance.now();
+    if (pointers.size === 2) {
+      const pts = [...pointers.values()];
+      const d = Math.hypot(pts[0][0] - pts[1][0], pts[0][1] - pts[1][1]);
+      if (preview.pinchD) {
+        preview.dist = clamp(preview.dist * preview.pinchD / Math.max(d, 1), 2.4, 5.6);
+      }
+      preview.pinchD = d;
+    } else if (dragging) {
+      preview.yaw += (e.clientX - prev[0]) * 0.012;
+    }
+  });
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (!pointers.size) { dragging = null; preview.pinchD = 0; }
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (preview) {
+      preview.dist = clamp(preview.dist + e.deltaY * 0.004, 2.4, 5.6);
+      preview.lastDrag = performance.now();
+    }
+  }, { passive: false });
   const tick = (t) => {
     if (!preview) return;
-    preview.avatar.rotation.y = Math.sin(t / 1600) * 0.55;
+    const sway = performance.now() - preview.lastDrag > 2500
+      ? Math.sin(t / 1600) * 0.35 : 0;
+    preview.avatar.rotation.y = preview.yaw + sway;
+    preview.camera.position.set(0, 1.25, preview.dist);
+    preview.camera.lookAt(0, 0.95, 0);
     animateAvatar(preview.avatar, t / 130, true, 0.016, t / 1000);
     preview.renderer.render(preview.scene, preview.camera);
     preview.raf = requestAnimationFrame(tick);
@@ -7791,111 +7904,141 @@ function avatarThumb(cfg, focus) {
     return '';
   }
 }
+// 部位ごとの専用ボタン。ボタン自体に現在のアイテム (サンプル画像+名前、
+// 未装備は「なし」) を出し、押すとその部位の一覧画面に切り替わる。
 const PICKER_CATEGORIES = [
   ['gender', '性別', 'full'], ['facePattern', '顔', 'face'],
-  ['hairStyle', '髪型', 'face'], ['topStyle', '上衣・ワンピース', 'torso'],
-  ['bottomType', '下衣', 'full'], ['accessory', 'アクセサリー', 'face'],
-  ['shoeType', '靴', 'feet'], ['bodyType', '体型', 'full'],
+  ['hairStyle', '髪', 'face'], ['headAccessory', '頭', 'face'],
+  ['eyewear', '眼鏡', 'face'], ['earAccessory', '耳', 'face'],
+  ['neckAccessory', '首', 'torso'], ['topStyle', '上衣', 'torso'],
+  ['bottomType', '下衣', 'full'], ['shoeType', '靴', 'feet'],
+  ['carryAccessory', '持ち物', 'full'], ['bodyType', '体型', 'full'],
+  ['colors', '色', 'full'],
 ];
 function openAvatarSettings() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
-  const cfg = Object.assign({}, state.avatar);
-  const col = (name, label) =>
-    '<label class="color-field">' + label +
-    '<input type="color" name="' + name + '" value="' + escapeHtml(cfg[name] || '#888888') + '"></label>';
-  const skinSwatches = ['#fff1e0', '#ffe0bd', '#f2c9a0', '#e0ac82', '#c98a5e', '#a86a42']
-    .map((c) => '<button type="button" class="swatch" data-skin="' + c +
-      '" style="background:' + c + '" aria-label="肌色 ' + c + '"></button>').join('');
+  const cfg = Object.assign({}, state.avatar, normalizeAvatarCatalog(state.avatar));
+  let activePart = null; // null=部位ボタン一覧
   openModal('アバター設定（全素材無料）',
     '<div class="avatar-layout"><div class="avatar-preview-wrap">' +
     '<canvas id="avatarPreview" width="220" height="260"></canvas>' +
-    '<p class="muted">サンプル画像を押して選べます</p></div>' +
+    '<p class="muted">ドラッグで回転・ホイール/ピンチで拡大</p></div>' +
     '<form class="avatar-controls" id="avatarForm">' +
     '<label>名前 (頭上に表示・空欄でゲスト名)<input type="text" name="name" maxlength="16" placeholder="' +
     escapeHtml(guestName()) + '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
     '<div id="pickerArea"></div>' +
-    '<div class="picker-cat"><h4>色</h4><div class="grid2">' +
-    col('hairColor', '髪色') + col('eyeColor', '目の色') +
-    col('topColor', '上衣の色') + col('bottomColor', '下衣の色') +
-    col('shoeColor', '靴の色') + col('skin', '肌色') +
-    '</div><div class="swatch-row">' + skinSwatches + '</div></div>' +
-    '<label>身長<input type="range" name="heightScale" min="0.92" max="1.08" step="0.01" value="' +
-    (cfg.heightScale || 1) + '"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">保存する</button></div>' +
     '</form></div>');
   startAvatarPreview($('avatarPreview'), cfg);
   const form = $('avatarForm');
   const area = $('pickerArea');
   let pickerGeneration = 0;
+  const optionsOf = (field) => field === 'facePattern'
+    ? FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female']
+        .map((f, i) => [String(i + 1), f.label])
+    : AVATAR_OPTIONS[field];
+  const labelOf = (field) => {
+    if (field === 'colors') return '髪・目・服・靴・肌';
+    const found = optionsOf(field).find(([v]) => v === String(cfg[field]));
+    return found ? found[1] : 'なし';
+  };
+  const queueThumb = (btn, sample, focus, generation) => {
+    const key = focus + '|' + JSON.stringify(sample);
+    const applyThumb = (url) => {
+      if (!url || generation !== pickerGeneration || !btn.isConnected) return;
+      const img = btn.querySelector('img');
+      const placeholder = btn.querySelector('.picker-thumb');
+      if (img) { img.src = url; img.classList.remove('hidden'); }
+      if (placeholder) placeholder.remove();
+    };
+    if (thumbCache.has(key)) applyThumb(thumbCache.get(key));
+    else {
+      queueAsset({
+        id: 'avatar-thumb:' + key, manifestId: 'avatar:thumbnail',
+        priority: PRIORITY.operation, label: 'アバターのサンプル', cache: false,
+        load: () => avatarThumb(sample, focus),
+      }).promise.then(applyThumb);
+    }
+  };
+  const applyCfg = () => {
+    Object.assign(cfg, normalizeAvatarCatalog(cfg));
+    setPreviewAvatar(cfg);
+    state.avatar = Object.assign({}, cfg);
+    refreshPlayerAvatar();
+  };
   const renderPickers = () => {
     const generation = ++pickerGeneration;
-    // 前回の未生成サンプルは取り消す (色や選択が変わった分を作らない)
     assetQueue.cancelWhere((task) => task.id.startsWith('avatar-thumb:'));
-    area.innerHTML = PICKER_CATEGORIES.map(([field, label, focus]) => {
-      const options = field === 'facePattern'
-        ? FACE_PATTERNS[cfg.gender === 'male' ? 'male' : 'female']
-            .map((f, i) => [String(i + 1), f.label])
-        : AVATAR_OPTIONS[field];
+    if (!activePart) {
+      // 部位ボタン一覧: 現在のアイテムを表示
+      area.innerHTML = '<div class="part-grid">' + PICKER_CATEGORIES.map(
+        ([field, label, focus]) =>
+          '<button type="button" class="part-btn" data-part="' + field + '">' +
+          '<span class="part-name">' + label + '</span>' +
+          '<span class="picker-thumb" aria-hidden="true">' +
+          escapeHtml(labelOf(field).slice(0, 1)) + '</span>' +
+          '<img alt="" class="hidden">' +
+          '<span class="part-current">' + escapeHtml(labelOf(field)) + '</span>' +
+          '</button>').join('') + '</div>';
+      area.querySelectorAll('.part-btn').forEach((btn) => {
+        const [field, , focus] = PICKER_CATEGORIES.find(([f]) => f === btn.dataset.part);
+        if (field !== 'colors') queueThumb(btn, Object.assign({}, cfg), focus, generation);
+        btn.addEventListener('click', () => { activePart = field; renderPickers(); });
+      });
+      return;
+    }
+    const [field, label, focus] = PICKER_CATEGORIES.find(([f]) => f === activePart);
+    let body = '';
+    if (field === 'colors') {
+      const col = (name, text) =>
+        '<label class="color-field">' + text +
+        '<input type="color" name="' + name + '" value="' +
+        escapeHtml(cfg[name] || '#888888') + '"></label>';
+      const skinSwatches = ['#fff1e0', '#ffe0bd', '#f2c9a0', '#e0ac82', '#c98a5e', '#a86a42']
+        .map((c) => '<button type="button" class="swatch" data-skin="' + c +
+          '" style="background:' + c + '" aria-label="肌色 ' + c + '"></button>').join('');
+      body = '<div class="grid2">' + col('hairColor', '髪色') + col('eyeColor', '目の色') +
+        col('topColor', '上衣の色') + col('bottomColor', '下衣の色') +
+        col('shoeColor', '靴の色') + col('skin', '肌色') + '</div>' +
+        '<div class="swatch-row">' + skinSwatches + '</div>';
+    } else {
       const current = String(cfg[field]);
-      return '<div class="picker-cat"><h4>' + label + '</h4><div class="picker-grid">' +
-        options.map(([v, t]) => {
-          return '<button type="button" class="picker-btn' +
-            (current === v ? ' selected' : '') + '" data-field="' + field +
-            '" data-value="' + v + '" data-focus="' + focus +
-            '" aria-pressed="' + (current === v) + '">' +
-            '<span class="picker-thumb" aria-hidden="true">' +
-            escapeHtml(t.slice(0, 1)) + '</span>' +
-            '<img alt="" class="hidden">' +
-            '<span>' + t + '</span></button>';
-        }).join('') + '</div></div>';
-    }).join('');
-    // サンプル画像は名前だけの簡略ボタンを先に出し、表示順に少しずつ生成する。
-    // 設定画面を閉じたり選択が変わったら未生成分は取り消される。
-    area.querySelectorAll('.picker-btn').forEach((btn, index) => {
-      const field = btn.dataset.field;
-      const sample = Object.assign({}, cfg);
-      sample[field] = field === 'facePattern'
-        ? Number(btn.dataset.value) : btn.dataset.value;
-      const focus = btn.dataset.focus;
-      const key = focus + '|' + JSON.stringify(sample);
-      const applyThumb = (url) => {
-        if (!url || generation !== pickerGeneration || !btn.isConnected) return;
-        const img = btn.querySelector('img');
-        const placeholder = btn.querySelector('.picker-thumb');
-        if (img) { img.src = url; img.classList.remove('hidden'); }
-        if (placeholder) placeholder.remove();
-      };
-      if (thumbCache.has(key)) applyThumb(thumbCache.get(key));
-      else {
-        queueAsset({
-          id: 'avatar-thumb:' + key, manifestId: 'avatar:thumbnail',
-          priority: PRIORITY.sample + Math.min(20, index),
-          label: 'アバターのサンプル', cache: false,
-          load: () => avatarThumb(sample, focus),
-        }).promise.then(applyThumb);
+      body = '<div class="picker-grid">' + optionsOf(field).map(([v, t]) =>
+        '<button type="button" class="picker-btn' + (current === v ? ' selected' : '') +
+        '" data-value="' + v + '" aria-pressed="' + (current === v) + '">' +
+        '<span class="picker-thumb" aria-hidden="true">' + escapeHtml(t.slice(0, 1)) +
+        '</span><img alt="" class="hidden"><span>' + t + '</span></button>').join('') +
+        '</div>';
+      if (field === 'bodyType') {
+        body += '<label>身長<input type="range" name="heightScale" min="0.92" max="1.08" step="0.01" value="' +
+          (cfg.heightScale || 1) + '"></label>';
       }
+    }
+    area.innerHTML = '<div class="picker-cat"><div class="part-head">' +
+      '<button type="button" class="btn" id="partBack">← 部位一覧</button>' +
+      '<h4>' + label + '</h4></div>' + body + '</div>';
+    $('partBack').addEventListener('click', () => { activePart = null; renderPickers(); });
+    area.querySelectorAll('.picker-btn').forEach((btn) => {
+      const sample = Object.assign({}, cfg);
+      sample[field] = field === 'facePattern' ? Number(btn.dataset.value) : btn.dataset.value;
+      queueThumb(btn, sample, focus, generation);
       btn.addEventListener('click', () => {
-        const field = btn.dataset.field;
         cfg[field] = field === 'facePattern' ? Number(btn.dataset.value) : btn.dataset.value;
         if (field === 'gender') cfg.facePattern = 1;
         applyCfg();
         renderPickers();
       });
     });
-  };
-  const applyCfg = () => {
-    setPreviewAvatar(cfg);
-    state.avatar = Object.assign({}, cfg);
-    refreshPlayerAvatar();
+    area.querySelectorAll('.swatch').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cfg.skin = btn.dataset.skin;
+        const input = area.querySelector('input[name="skin"]');
+        if (input) input.value = cfg.skin;
+        applyCfg();
+      });
+    });
   };
   renderPickers();
-  form.querySelectorAll('.swatch').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      cfg.skin = btn.dataset.skin;
-      form.querySelector('input[name="skin"]').value = cfg.skin;
-      applyCfg();
-    });
-  });
   form.addEventListener('input', (e) => {
     if (e.target && e.target.name === 'name') cfg.nameCustom = true;
     const fd = new FormData(form);
@@ -7903,13 +8046,15 @@ function openAvatarSettings() {
       const v = fd.get(k);
       if (v !== null) cfg[k] = String(v);
     }
-    cfg.heightScale = clamp(Number(fd.get('heightScale')) || 1, 0.92, 1.08);
+    const hs = fd.get('heightScale');
+    if (hs !== null) cfg.heightScale = clamp(Number(hs) || 1, 0.92, 1.08);
     applyCfg();
   });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     cfg.name = String(cfg.name || '').trim().slice(0, 16);
     if (!cfg.name) { cfg.name = guestName(); cfg.nameCustom = false; }
+    Object.assign(cfg, normalizeAvatarCatalog(cfg));
     state.avatar = Object.assign({}, cfg);
     refreshPlayerAvatar();
     saveState(true);
@@ -9095,7 +9240,9 @@ function avatarSummaryText(avatar) {
   return [
     labelOf('gender'), '髪: ' + labelOf('hairStyle'),
     '上: ' + labelOf('topStyle'), '下: ' + labelOf('bottomType'),
-    '小物: ' + labelOf('accessory'), '靴: ' + labelOf('shoeType'),
+    '頭: ' + labelOf('headAccessory'), '眼鏡: ' + labelOf('eyewear'),
+    '耳: ' + labelOf('earAccessory'), '首: ' + labelOf('neckAccessory'),
+    '持ち物: ' + labelOf('carryAccessory'), '靴: ' + labelOf('shoeType'),
     '体型: ' + labelOf('bodyType'),
   ].join('／');
 }
