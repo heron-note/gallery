@@ -171,7 +171,7 @@ function customizeChecks() {
   // クライアント側の入口: 無料表示・家具・形・時刻表示があり、
   // ロックや価格の表示はない
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  for (const needle of ['すべて無料で使えます', 'FURNITURE_CATALOG',
+  for (const needle of ['選んで使えます', 'FURNITURE_CATALOG',
     'shapeWidth', 'shapePorch', 'shapeBayWindow', 'shapeTower',
     'skyStateAt', 'updateServerClock', '玄関ガス灯']) {
     assert.ok(app.includes(needle), 'app.js missing: ' + needle);

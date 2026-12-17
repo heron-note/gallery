@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-plants1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-plants1';
-import { skyStateAt } from './sky-time.js?v=20261218-plants1';
+} from './town-layout.js?v=20261218-plants2';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-plants2';
+import { skyStateAt } from './sky-time.js?v=20261218-plants2';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-plants1';
+} from './town-life.js?v=20261218-plants2';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-plants1';
+} from './avatar-catalog.js?v=20261218-plants2';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-plants1';
+} from './asset-manifest.js?v=20261218-plants2';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-plants1';
+const BOOT_VERSION = '20261218-plants2';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -7376,7 +7376,7 @@ function openHelp() {
     '<p><b>増築と家の形</b>: 自分の家は3階建てまで増築でき、間口・奥行き・階の高さ・屋根の形・ポーチ・出窓・バルコニーも変えられます。階段は家の中の右壁沿いで、各階に展示8枠があります。</p>' +
     '<p><b>時間と天候</b>: 実時間1時間でアプリ内1日が進みます。夜はガス灯と窓明かり、星空が見えます。天候も晴れ・曇り・雨・雪・霧と移り変わります。</p>' +
     '<p><b>エモーションと座る</b>: 右下の顔ボタンから手を振る・おじぎ・ダンス等ができます。ベンチや椅子に近づくと「座る」ボタンが出ます。家のドアは近づくと開きます。</p>' +
-    '<p><b>編集</b>: 自分の家では設定ボタンから展示8枠・BGM・看板・壁紙・家具・外観・形と階数を設定できます。素材と部品はすべて無料です。</p>' +
+    '<p><b>編集</b>: 自分の家では設定ボタンから展示8枠・BGM・看板・壁紙・家具・外観・形と階数を設定できます。素材と部品は選んで使えます。</p>' +
     '<p><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
     '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>');
 }
@@ -7431,7 +7431,7 @@ async function openEdit(kind, id, editFloor) {
   const shownUrl = (u) => (/^\/api\//.test(u || '') ? '' : (u || ''));
   const urlPlaceholder = (u) => (/^\/api\//.test(u || '') ? '設定済み（変更する場合のみ入力）' : 'https://...');
   let html = '<form class="edit" id="editForm">' +
-    '<p class="free-note">素材・部品・家具はすべて無料で使えます。</p>' +
+    '<p class="free-note">素材・部品・家具は選んで使えます。</p>' +
     '<div class="grid2">' +
     '<label>' + (kind === 'room' ? '家の名前' : 'ブース名') +
     '<input type="text" name="name" value="' +
@@ -7470,7 +7470,7 @@ async function openEdit(kind, id, editFloor) {
         '</div>';
       if (isRoom) {
         out += '<fieldset class="ex"><legend>家具の配置（' + floor +
-          'F・すべて無料）</legend>' +
+          'F）</legend>' +
           '<div class="check-grid">' +
           Object.entries(FURNITURE_CATALOG).map(([fid, item]) =>
             '<button type="button" class="btn furniture-add" ' +
@@ -8002,7 +8002,7 @@ function openAvatarSettings() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   const cfg = Object.assign({}, state.avatar, normalizeAvatarCatalog(state.avatar));
   let activePart = null; // null=部位ボタン一覧
-  openModal('アバター設定（全素材無料）',
+  openModal('アバター設定',
     '<div class="avatar-layout"><div class="avatar-preview-wrap">' +
     '<canvas id="avatarPreview" width="220" height="260"></canvas>' +
     '<p class="muted">ドラッグで回転・ホイール/ピンチで拡大</p></div>' +

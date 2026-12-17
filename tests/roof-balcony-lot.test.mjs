@@ -159,7 +159,7 @@ assert.ok(app.includes('Object.entries(FURNITURE_CATALOG)'));
 assert.ok(!app.includes('FURNITURE_CATALOG.map'));
 assert.ok(!app.includes('FURNITURE_CATALOG\n            .filter'));
 // 全素材無料の表示
-assert.ok(app.includes('素材・部品・家具はすべて無料で使えます'));
+assert.ok(app.includes('素材・部品・家具は選んで使えます'));
 
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');
