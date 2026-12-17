@@ -201,6 +201,7 @@ export function publicUser({ provider, name, sub, superuser, account }) {
     displayName: account ? account.displayName : null,
     roomId: account ? account.roomId : null,
     googleLinked: account ? account.googleLinked === true : false,
+    needsHouse: !!(account && !account.roomId && account.status === 'active'),
   };
 }
 // 新規セッション発行 = 同一アカウントの旧セッション失効 (後勝ち1セッション)
@@ -226,6 +227,7 @@ export function authFailureReason(session) {
   if (!session || session.status === 'invalid') return 'login-required';
   if (session.status === 'replaced') return 'session-replaced';
   if (session.status === 'credentials-changed') return 'credentials-changed';
+  if (session.status === 'account-banned') return 'account-banned';
   if (session.status === 'account-suspended') return 'account-suspended';
   if (session.status === 'expired') return 'session-expired';
   return 'login-required';

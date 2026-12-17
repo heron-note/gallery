@@ -469,6 +469,8 @@ function accountFromRow(r, includeHash) {
     memo: r.memo || '', roomId: r.room_id || null,
     releasedRoomId: r.released_room_id || null, status: r.status,
     googleLinked: r.google_linked === true,
+    banReason: r.ban_reason || '', bannedAt: r.banned_at || null,
+    bannedBy: r.banned_by || '',
     createdAt: r.created_at || null, lastLoginAt: r.last_login_at || null,
     passwordChangedAt: r.password_changed_at || null,
   };
@@ -547,6 +549,9 @@ class NeonStore {
           ON account_audit_log (created_at DESC)`;
         await sql`CREATE INDEX IF NOT EXISTS account_audit_target_idx
           ON account_audit_log (target_account_id, created_at DESC)`;
+        await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ban_reason text NOT NULL DEFAULT ''`;
+        await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS banned_at timestamptz`;
+        await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS banned_by text NOT NULL DEFAULT ''`;
         await sql`CREATE TABLE IF NOT EXISTS mcp_tokens (
           token_id text PRIMARY KEY, token_hash text NOT NULL UNIQUE,
           account_id text, is_superuser boolean NOT NULL DEFAULT false,
@@ -663,7 +668,7 @@ class NeonStore {
       SELECT s.user_key, s.is_superuser, s.expires_at, s.revoked_at, s.revoke_reason,
              a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
-             a.password_changed_at,
+             a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
                      WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
       FROM user_sessions s
@@ -681,6 +686,9 @@ class NeonStore {
       return { status: reason, ...base };
     }
     if (new Date(r.expires_at).getTime() <= Date.now()) return { status: 'expired', ...base };
+    if (base.account && base.account.status === 'banned') {
+      return { status: 'account-banned', ...base };
+    }
     if (base.account && base.account.status !== 'active') {
       return { status: 'account-suspended', ...base };
     }
@@ -706,7 +714,7 @@ class NeonStore {
     await this.ensure();
     const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
-             a.password_changed_at,
+             a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
                      WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
       FROM accounts a WHERE a.login_id = ${loginId}`;
@@ -716,7 +724,7 @@ class NeonStore {
     await this.ensure();
     const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
-             a.password_changed_at,
+             a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
                      WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
       FROM accounts a WHERE a.account_id = ${accountId}`;
@@ -726,7 +734,7 @@ class NeonStore {
     await this.ensure();
     const rows = await this.sql`SELECT a.account_id, a.login_id, a.display_name, a.memo, a.password_hash,
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
-             a.password_changed_at,
+             a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
                      WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
       FROM accounts a ORDER BY a.created_at ASC`;
@@ -767,6 +775,100 @@ class NeonStore {
     const rows = results[1];
     if (!rows.length) return { error: 'no-vacancy' };
     return { account: await this.getAccountById(rows[0].account_id) };
+  }
+
+  // Googleログイン用: 家なしアカウントを作る (家は地図で選んで取得)。
+  // パスワードは使えないランダム値のハッシュ相当を入れ、ID/passでは入れない。
+  async createAccountWithoutRoom({ displayName, loginId }) {
+    await this.ensure();
+    const accountId = randomUUID();
+    await this.sql`INSERT INTO accounts
+      (account_id, login_id, display_name, memo, password_hash, room_id)
+      VALUES (${accountId}, ${loginId}, ${displayName}, 'Googleログイン',
+        ${'disabled:' + hashToken(randomUUID())}, NULL)`;
+    return { account: await this.getAccountById(accountId) };
+  }
+  // 空き家を1つ取得する。同時取得はロックで直列化し、後から確定した側へ
+  // room-taken を返す。1アカウント1家。
+  async claimRoom(accountId, roomId) {
+    await this.ensure();
+    const sql = this.sql;
+    const account = await this.getAccountById(accountId);
+    if (!account) return { error: 'account-not-found' };
+    if (account.status !== 'active') return { error: 'account-not-active' };
+    if (account.roomId) return { error: 'already-has-room', roomId: account.roomId };
+    const state = (await this.getState()).state;
+    const existing = (state.rooms || {})[roomId];
+    const space = existing && !existing.occupied
+      ? { ...clone(existing), occupied: true, owner: account.displayName,
+          name: account.displayName + 'の家', sign: account.displayName + 'の家' }
+      : defaultSpace(account.displayName + 'の家', account.displayName, true);
+    const results = await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+      sql`WITH free AS (
+          SELECT 1 WHERE NOT EXISTS (
+              SELECT 1 FROM accounts a
+              WHERE a.room_id = ${roomId} AND a.status <> 'released')
+            AND COALESCE((
+              SELECT (kv.value -> 'rooms' -> ${roomId} ->> 'occupied')::boolean
+              FROM kv WHERE kv.key = ${STATE_KEY}), false) = false
+        ), upd AS (
+          UPDATE accounts SET room_id = ${roomId}, updated_at = now()
+          WHERE account_id = ${accountId} AND room_id IS NULL
+            AND status = 'active' AND EXISTS (SELECT 1 FROM free)
+          RETURNING account_id
+        ), kvupd AS (
+          UPDATE kv SET value = jsonb_set(
+            jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+            ARRAY['rooms', ${roomId}], ${JSON.stringify(space)}::jsonb, true)
+          WHERE key = ${STATE_KEY} AND EXISTS (SELECT 1 FROM upd)
+          RETURNING value
+        )
+        SELECT account_id FROM upd`,
+    ]);
+    if (!results[1].length) {
+      const fresh = await this.getAccountById(accountId);
+      if (fresh && fresh.roomId) {
+        return { error: 'already-has-room', roomId: fresh.roomId };
+      }
+      return { error: 'room-taken' };
+    }
+    return { account: await this.getAccountById(accountId), roomId };
+  }
+  // BAN: 家を取り上げて空き家に戻し、設定をクリアする。解除しても戻らない。
+  async setBan(accountId, banned, reason, actor) {
+    await this.ensure();
+    if (banned) {
+      const before = await this.getAccountById(accountId);
+      const roomId = before ? before.roomId : null;
+      const cleared = roomId ? defaultSpace('部屋' + roomId, '', false) : null;
+      const sql = this.sql;
+      const queries = [
+        sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+        sql`UPDATE accounts SET status = 'banned',
+          ban_reason = ${String(reason || '').slice(0, 500)},
+          banned_at = now(), banned_by = ${String(actor || '').slice(0, 120)},
+          released_room_id = ${roomId}, room_id = NULL,
+          updated_at = now() WHERE account_id = ${accountId}`,
+      ];
+      if (roomId) {
+        queries.push(sql`UPDATE kv SET value = jsonb_set(
+          jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+          ARRAY['rooms', ${roomId}], ${JSON.stringify(cleared)}::jsonb, true)
+          WHERE key = ${STATE_KEY}`);
+      }
+      await sql.transaction(queries);
+      await this.revokeUserSessions('account:' + accountId,
+        { reason: 'account-suspended' });
+      const after = await this.getAccountById(accountId);
+      if (after) after.takenRoomId = roomId;
+      return after;
+    } else {
+      await this.sql`UPDATE accounts SET status = 'active', ban_reason = '',
+        banned_at = NULL, banned_by = '', updated_at = now()
+        WHERE account_id = ${accountId} AND status = 'banned'`;
+    }
+    return this.getAccountById(accountId);
   }
   async updateAccountPassword(accountId, passwordHash) {
     await this.ensure();
@@ -1311,6 +1413,8 @@ class MemoryStore {
       status: a.status,
       googleLinked: [...this.identities.values()]
         .some((i) => i.accountId === a.accountId && i.provider === 'Google'),
+      banReason: a.banReason || '', bannedAt: a.bannedAt || null,
+      bannedBy: a.bannedBy || '',
       createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
       passwordChangedAt: a.passwordChangedAt,
     };
@@ -1334,6 +1438,7 @@ class MemoryStore {
       return { status: reason, ...base };
     }
     if (s.expiresAt <= Date.now()) return { status: 'expired', ...base };
+    if (account && account.status === 'banned') return { status: 'account-banned', ...base };
     if (account && account.status !== 'active') return { status: 'account-suspended', ...base };
     return { status: 'valid', ...base };
   }
@@ -1389,6 +1494,66 @@ class MemoryStore {
     this.accounts.set(account.accountId, account);
     this.state.rooms[roomId] = defaultSpace(displayName + 'の部屋', displayName, true);
     return { account: this.accountView(account, false) };
+  }
+
+  async createAccountWithoutRoom({ displayName, loginId }) {
+    for (const a of this.accounts.values()) {
+      if (a.loginId === loginId) {
+        const e = new Error('login-id-taken'); e.code = '23505'; throw e;
+      }
+    }
+    const now = new Date().toISOString();
+    const account = {
+      accountId: randomUUID(), loginId, displayName, memo: 'Googleログイン',
+      passwordHash: 'disabled:' + hashToken(randomUUID()),
+      roomId: null, releasedRoomId: null, status: 'active',
+      banReason: '', bannedAt: null, bannedBy: '',
+      createdAt: now, lastLoginAt: null, passwordChangedAt: now,
+    };
+    this.accounts.set(account.accountId, account);
+    return { account: this.accountView(account, false) };
+  }
+  async claimRoom(accountId, roomId) {
+    // await を挟まないため同時取得でも二重割り当てしない
+    const a = this.accounts.get(accountId);
+    if (!a) return { error: 'account-not-found' };
+    if (a.status !== 'active') return { error: 'account-not-active' };
+    if (a.roomId) return { error: 'already-has-room', roomId: a.roomId };
+    const taken = [...this.accounts.values()]
+      .some((x) => x.roomId === roomId && x.status !== 'released');
+    const existing = this.state.rooms[roomId];
+    if (taken || (existing && existing.occupied)) return { error: 'room-taken' };
+    a.roomId = roomId;
+    this.state.rooms[roomId] = existing
+      ? { ...clone(existing), occupied: true, owner: a.displayName,
+          name: a.displayName + 'の家', sign: a.displayName + 'の家' }
+      : defaultSpace(a.displayName + 'の家', a.displayName, true);
+    return { account: this.accountView(a, false), roomId };
+  }
+  async setBan(accountId, banned, reason, actor) {
+    const a = this.accounts.get(accountId);
+    if (!a) return null;
+    if (banned) {
+      const takenRoomId = a.roomId;
+      a.status = 'banned';
+      a.banReason = String(reason || '').slice(0, 500);
+      a.bannedAt = new Date().toISOString();
+      a.bannedBy = String(actor || '').slice(0, 120);
+      a.releasedRoomId = takenRoomId;
+      a.roomId = null;
+      if (takenRoomId) {
+        this.state.rooms[takenRoomId] =
+          defaultSpace('部屋' + takenRoomId, '', false);
+      }
+      await this.revokeUserSessions('account:' + accountId,
+        { reason: 'account-suspended' });
+      const view = this.accountView(a, false);
+      view.takenRoomId = takenRoomId;
+      return view;
+    } else if (a.status === 'banned') {
+      a.status = 'active'; a.banReason = ''; a.bannedAt = null; a.bannedBy = '';
+    }
+    return this.accountView(a, false);
   }
   async updateAccountPassword(accountId, passwordHash) {
     const a = this.accounts.get(accountId);

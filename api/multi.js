@@ -114,6 +114,7 @@ export default async function handler(req, res) {
         await store.deletePresence(input.sessionId);
         const reason = session.status === 'replaced' ? 'session-replaced'
           : session.status === 'credentials-changed' ? 'credentials-changed'
+          : session.status === 'account-banned' ? 'account-banned'
           : session.status === 'account-suspended' ? 'account-suspended'
           : session.status === 'expired' ? 'session-expired' : 'login-required';
         const issued = session.status === 'replaced' && session.userKey

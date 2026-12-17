@@ -1,8 +1,8 @@
 // Vercel Function: /api/profile
 // ログインと個人設定。ログイン方法は ID/pass (発行制・部屋権限付き) と
 // Google / Apple。どちらもアカウント単位で、後勝ち1セッション。
-// Googleログインだけでは部屋使用権限にならない。ID/passアカウントへ
-// Googleを連携すると、権限・プロフィールごとGoogleでも入れる。
+// Googleログインでアカウントが作られ、地図から空き家を選んで持てる。
+// ID/passアカウントへGoogleを連携した場合は同じ家を引き継ぐ。
 //
 //   POST {action:'login', provider:'Google'|'Apple', credential}
 //   POST {action:'login-password', loginId, password}
@@ -12,7 +12,8 @@
 //   POST {action:'unlink-google'}             (要アカウントログイン)
 //   POST {action:'logout'}                    (要ログイン)
 //   GET / PUT 個人設定 (要ログイン、DB優先)
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { buildTownPlots } from '../public/town-layout.js';
 import { getStore, sanitizeDbError } from './_store.js';
 import {
   accountUserKey, authFailureReason, bearerToken, clientIp, dummyPasswordHash,
@@ -141,6 +142,10 @@ export default async function handler(req, res) {
       }
       const superuser = isSuperuserClaims(provider, claims);
       const linked = await resolveIdentityAccount(store, provider, String(claims.sub));
+      if (linked && linked.status === 'banned' && !superuser) {
+        send(res, 403, { ok: false, reason: 'account-banned' });
+        return;
+      }
       if (linked && linked.status === 'active') {
         await loginSuccess(store, res, {
           userKey: accountUserKey(linked.accountId), superuser,
@@ -152,10 +157,51 @@ export default async function handler(req, res) {
         send(res, 401, { ok: false, reason: 'invalid-credential' });
         return;
       }
-      // 未連携Google: プロフィール保存のみ。部屋使用権限は付かない。
+      if (superuser) {
+        await loginSuccess(store, res, {
+          userKey: provider + ':' + claims.sub, superuser,
+          account: null, provider, name: claims.name || '', sub: String(claims.sub),
+        });
+        return;
+      }
+      // 未連携Google: アカウントを作って連携し、家は地図で選んでもらう。
+      // メールアドレスは保存も表示もしない (識別子 sub のみ)。
+      const displayName = String(claims.name || 'ゲスト')
+        .replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) || 'ゲスト';
+      let created = null;
+      for (let i = 0; i < 5 && !created; i++) {
+        try {
+          created = await store.createAccountWithoutRoom({
+            displayName,
+            loginId: 'g' + randomBytes(6).toString('hex'),
+          });
+        } catch (e) { if (!e || e.code !== '23505') throw e; }
+      }
+      if (!created) { send(res, 500, { ok: false, reason: 'server-error' }); return; }
+      const linkResult = await linkIdentity(
+        store, created.account.accountId, provider, String(claims.sub));
+      if (!linkResult.ok) {
+        // 同時ログインで先に作られたアカウントを使う
+        const raced = await resolveIdentityAccount(store, provider, String(claims.sub));
+        if (raced && raced.status === 'active') {
+          await loginSuccess(store, res, {
+            userKey: accountUserKey(raced.accountId), superuser,
+            account: raced, provider, name: claims.name || '', sub: String(claims.sub),
+          });
+          return;
+        }
+        send(res, 409, { ok: false, reason: 'identity-already-linked' });
+        return;
+      }
+      const fresh = await store.getAccountById(created.account.accountId);
+      await store.recordAudit({
+        actor: 'google-login', action: 'google-account',
+        accountId: fresh.accountId, roomId: null,
+        detail: { displayName: fresh.displayName },
+      }).catch(() => {});
       await loginSuccess(store, res, {
-        userKey: provider + ':' + claims.sub, superuser,
-        account: null, provider, name: claims.name || '', sub: String(claims.sub),
+        userKey: accountUserKey(fresh.accountId), superuser,
+        account: fresh, provider, name: claims.name || '', sub: String(claims.sub),
       });
       return;
     }
@@ -167,6 +213,63 @@ export default async function handler(req, res) {
       send(res, 401, {
         ok: false, reason: authFailureReason(session),
         ...(followToken ? { followToken } : {}),
+      });
+      return;
+    }
+
+    if (action === 'house-map' || action === 'claim-house') {
+      if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
+      if (session.account.status === 'banned') {
+        send(res, 403, { ok: false, reason: 'account-banned' }); return;
+      }
+      if (action === 'house-map') {
+        const accounts = await store.listAccounts();
+        const taken = new Set(accounts
+          .filter((a) => a.roomId && a.status !== 'released')
+          .map((a) => a.roomId));
+        const { state } = await store.getState();
+        const plots = buildTownPlots().map((pl) => {
+          const space = (state.rooms || {})[pl.roomId];
+          const occupied = taken.has(pl.roomId) || !!(space && space.occupied);
+          return {
+            roomId: pl.roomId, street: pl.street, address: pl.address,
+            x: pl.x, z: pl.z, vacant: !occupied,
+            mine: session.account.roomId === pl.roomId,
+          };
+        });
+        send(res, 200, {
+          ok: true, plots, myRoomId: session.account.roomId || null,
+          vacantCount: plots.filter((x) => x.vacant).length,
+        });
+        return;
+      }
+      const roomId = String(body.roomId || '');
+      const plot = buildTownPlots().find((pl) => pl.roomId === roomId);
+      if (!plot) { send(res, 400, { ok: false, reason: 'unknown-house' }); return; }
+      const result = await store.claimRoom(session.account.accountId, roomId);
+      if (result.error === 'room-taken') {
+        send(res, 409, {
+          ok: false, reason: 'room-taken',
+          message: '先に決まりました。別の空き家を選んでください。',
+        });
+        return;
+      }
+      if (result.error === 'already-has-room') {
+        send(res, 409, { ok: false, reason: 'already-has-room', roomId: result.roomId });
+        return;
+      }
+      if (result.error) { send(res, 403, { ok: false, reason: result.error }); return; }
+      await store.recordAudit({
+        actor: 'google-login', action: 'google-house-claim',
+        accountId: session.account.accountId, roomId,
+        detail: { address: plot.address },
+      }).catch(() => {});
+      send(res, 200, {
+        ok: true, roomId,
+        user: publicUser({
+          provider: 'Google', name: result.account.displayName, sub: '',
+          superuser: session.superuser, account: result.account,
+        }),
       });
       return;
     }

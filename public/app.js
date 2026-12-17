@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-mcp1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-mcp1';
-import { skyStateAt } from './sky-time.js?v=20261218-mcp1';
+} from './town-layout.js?v=20261218-house1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-house1';
+import { skyStateAt } from './sky-time.js?v=20261218-house1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-mcp1';
+} from './town-life.js?v=20261218-house1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-mcp1';
+} from './avatar-catalog.js?v=20261218-house1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-mcp1';
+} from './asset-manifest.js?v=20261218-house1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-mcp1';
+const BOOT_VERSION = '20261218-house1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -8912,6 +8912,7 @@ async function handleAuthSuccess(data) {
   renderRoomPanel();
   clearTimeout(multiTimer);
   pollMulti();
+  if (authUser && authUser.needsHouse) openHouseMap();
 }
 async function completeLogin(provider, credential) {
   const claims = decodeJwtPayload(credential);
@@ -8933,7 +8934,8 @@ async function completeLogin(provider, credential) {
     applyVolume();
     refreshPlayerAvatar();
   } else {
-    toast(provider + 'ログインに失敗しました');
+    toast(data.reason === 'account-banned'
+      ? 'このアカウントはBANされています' : provider + 'ログインに失敗しました');
     return false;
   }
   return true;
@@ -9023,7 +9025,7 @@ const accountAdminState = {
   accounts: [], total: 0, pages: 1, vacantCount: null,
 };
 const ACCOUNT_STATUS_LABEL = {
-  active: '有効', suspended: '停止中', released: '解放済み',
+  active: '有効', suspended: '停止中', released: '解放済み', banned: 'BAN中',
 };
 const AUDIT_ACTION_LABEL = {
   issue: 'ID・パスワード発行', reissue: 'パスワード再発行',
@@ -9036,6 +9038,9 @@ const AUDIT_ACTION_LABEL = {
   'mcp-set-house-name-sign': 'MCP名前・看板変更',
   'mcp-set-floors': 'MCP階数変更',
   'mcp-apply-note-exhibits': 'MCP note展示差し替え',
+  ban: 'BAN（家取り上げ・設定クリア）', unban: 'BAN解除',
+  'google-account': 'Googleアカウント作成',
+  'google-house-claim': 'Googleログインで家を取得',
 };
 function formatAdminDate(v) {
   if (!v) return '—';
@@ -9069,7 +9074,7 @@ async function openAccountAdmin() {
       escapeHtml(accountAdminState.q) + '"></label>' +
     '<label>状態<select id="acctStatus">' +
       '<option value="">すべて</option><option value="active">有効</option>' +
-      '<option value="suspended">停止中</option><option value="released">解放済み</option></select></label>' +
+      '<option value="suspended">停止中</option><option value="released">解放済み</option><option value="banned">BAN中</option></select></label>' +
     '<label>Google連携<select id="acctGoogle">' +
       '<option value="">すべて</option><option value="linked">連携あり</option>' +
       '<option value="unlinked">連携なし</option></select></label>' +
@@ -9240,6 +9245,11 @@ function accountActionButtons(a) {
         escapeHtml(a.accountId) + '">再開</button>';
     html += '<button class="btn danger" data-acct="release" data-id="' +
       escapeHtml(a.accountId) + '">家を解放</button>';
+    html += a.status === 'banned'
+      ? '<button class="btn" data-acct="unban" data-id="' +
+        escapeHtml(a.accountId) + '">BAN解除</button>'
+      : '<button class="btn danger" data-acct="ban" data-id="' +
+        escapeHtml(a.accountId) + '">BAN</button>';
   }
   html += '<button class="btn" data-acct="reassign" data-id="' +
     escapeHtml(a.accountId) + '">家を再割り当て</button>';
@@ -9319,7 +9329,16 @@ async function handleAccountAction(action, accountId) {
   if (action === 'reissue' && !window.confirm(
     label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
   if (action === 'resume' && !window.confirm(label + ' の権限を再開しますか。')) return;
-  const result = await authApi('/api/accounts', { action, accountId });
+  let reason = '';
+  if (action === 'ban') {
+    if (!window.confirm(label + ' をBANしますか。家を取り上げて空き家に戻し、' +
+      '展示・BGM・外観・内装・家具・看板・階数等の設定をクリアします。' +
+      '解除しても家と設定は戻りません。')) return;
+    reason = window.prompt('BAN理由（記録されます）', '') || '';
+  }
+  if (action === 'unban' && !window.confirm(
+    label + ' のBANを解除しますか。取り上げた家と設定は戻りません。')) return;
+  const result = await authApi('/api/accounts', { action, accountId, reason });
   if (!result.data.ok) { toast('処理に失敗しました'); return; }
   if (action === 'reissue') showIssuedCredential(result.data);
   else toast('処理しました');
@@ -9348,6 +9367,7 @@ function auditEntryHtml(e) {
   } else if (detail.roomId) bits.push('家' + detail.roomId);
   if (detail.address) bits.push(detail.address);
   if (detail.toAddress) bits.push(detail.toAddress);
+  if (detail.reason) bits.push('理由: ' + detail.reason);
   if (detail.roomId && detail.tool) bits.push('家' + detail.roomId);
   if (detail.noteUrl) bits.push(detail.noteUrl + ' から' + (detail.applied || 0) + '件');
   return '<div class="audit-entry">' +
@@ -9478,8 +9498,8 @@ async function openLogin() {
         '（ID: ' + escapeHtml(authUser.loginId || '') + '）</p>' +
         '<p class="muted">Google連携: ' + (authUser.googleLinked ? '連携済み' : '未連携') + '</p>';
     } else if (!authUser.superuser) {
-      html += '<p class="muted">Googleログインだけでは家の使用権限にはなりません。' +
-        '発行されたID・パスワードがある場合は下から連携してください。</p>';
+      html += '<p class="muted">Googleログインでアカウントが作られます。' +
+        '家がまだない場合は地図から空き家を選べます。</p>';
     }
     if (authSessionExpired) {
       html += '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>';
@@ -9487,6 +9507,9 @@ async function openLogin() {
     html += '<div class="btn-row">';
     if (authUser.superuser) {
       html += '<button class="btn primary" id="btnAccountAdmin">ユーザー管理</button>';
+    }
+    if (authUser.needsHouse) {
+      html += '<button class="btn primary" id="btnPickHouse">地図から空き家を選ぶ</button>';
     }
     if (isAccount) {
       html += '<button class="btn" id="btnChangePassword">パスワード変更</button>';
@@ -9506,6 +9529,8 @@ async function openLogin() {
     openModal('ログイン中', html);
     const admin = $('btnAccountAdmin');
     if (admin) admin.addEventListener('click', openAccountAdmin);
+    const pick = $('btnPickHouse');
+    if (pick) pick.addEventListener('click', openHouseMap);
     const change = $('btnChangePassword');
     if (change) change.addEventListener('click', openChangePassword);
     const unlink = $('btnUnlinkGoogle');
@@ -9565,14 +9590,17 @@ async function openLogin() {
   try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
   openModal('ログイン',
     '<p class="muted">ログインしなくても展示室は閲覧できます。' +
-    '家の編集は、発行されたID・パスワードでログインした入居者だけです。</p>' +
+    'Googleログインすると地図から空き家を選んで持てます。</p>' +
     '<h3>ID・パスワードでログイン</h3>' +
     '<form class="edit" id="passwordLoginForm">' +
     '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
     '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
     (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
-      '<p class="muted">Googleログインだけでは家の使用権限にはなりません。ID・パスワードと連携済みの場合だけ権限が使えます。</p>' : '') +
+      '<p class="muted">Googleログインするとアカウントが作られ、空き家を選んで持てます。' +
+      'メールアドレスは保存も表示もされません。</p>' : '') +
+    '<p class="muted"><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
+    '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>' +
     (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
   $('passwordLoginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -9581,14 +9609,14 @@ async function openLogin() {
       String(fd.get('loginId') || '').trim(), String(fd.get('password') || ''))) {
       closeModal();
       toast('ログインしました');
-      if (!state.avatar.nameCustom) openNamePrompt();
+      if (!state.avatar.nameCustom && !(authUser && authUser.needsHouse)) openNamePrompt();
     }
   });
   if (cfg.googleClientId) {
     renderGoogleButton($('googleBtn'), async (resp) => {
       if (await completeLogin('Google', resp.credential)) {
         closeModal(); toast('Googleでログインしました');
-        if (!state.avatar.nameCustom) openNamePrompt();
+        if (!state.avatar.nameCustom && !(authUser && authUser.needsHouse)) openNamePrompt();
       }
     });
   }
@@ -9598,6 +9626,89 @@ async function openLogin() {
       '&response_mode=fragment&scope=name%20email&client_id=' + encodeURIComponent(cfg.appleClientId) +
       '&redirect_uri=' + encodeURIComponent(redirect);
     location.href = url;
+  });
+}
+/* ---- 地図から空き家を選ぶ (Googleログイン後) ---- */
+async function openHouseMap() {
+  if (!authUser || !authUser.sessionToken) { openLogin(); return; }
+  const { data } = await authApi('/api/profile', { action: 'house-map' });
+  if (!data.ok) { toast('空き家情報を取得できませんでした'); return; }
+  if (data.myRoomId) {
+    setAuthUser(Object.assign({}, authUser,
+      { roomId: data.myRoomId, needsHouse: false }));
+    toast('あなたの家は家' + data.myRoomId + 'です');
+    return;
+  }
+  if (!data.vacantCount) {
+    openModal('空き家を選ぶ',
+      '<p>現在、空き家がありません。地区が増えるか家が空いたら、' +
+      'ログイン画面の「地図から空き家を選ぶ」から選べます。</p>');
+    return;
+  }
+  const plots = data.plots;
+  const xs = plots.map((x) => x.x), zs = plots.map((x) => x.z);
+  const minX = Math.min(...xs) - 8, maxX = Math.max(...xs) + 8;
+  const minZ = Math.min(...zs) - 8, maxZ = Math.max(...zs) + 8;
+  const W = 640, H = 440;
+  const px = (x) => ((x - minX) / (maxX - minX)) * W;
+  const pz = (z) => ((z - minZ) / (maxZ - minZ)) * H;
+  const streets = [...new Map(plots.map((x) => [x.street, x.z])).entries()];
+  let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" ' +
+    'style="width:100%;height:auto;background:#e8f0e2;border-radius:10px" ' +
+    'role="img" aria-label="空き家マップ">';
+  for (const [name, z] of streets) {
+    svg += '<line x1="0" y1="' + pz(z) + '" x2="' + W + '" y2="' + pz(z) +
+      '" stroke="#c9c2b4" stroke-width="10"/>' +
+      '<text x="6" y="' + (pz(z) - 8) + '" font-size="13" fill="#5a5142">' +
+      escapeHtml(name) + '</text>';
+  }
+  for (const pl of plots) {
+    svg += '<g ' + (pl.vacant
+      ? 'data-house="' + pl.roomId + '" style="cursor:pointer"' : '') + '>' +
+      '<rect x="' + (px(pl.x) - 11) + '" y="' + (pz(pl.z) - 9) +
+      '" width="22" height="18" rx="3" fill="' +
+      (pl.vacant ? '#7fc97f' : '#b9b3a6') + '" stroke="#5a5142"/>' +
+      '<text x="' + px(pl.x) + '" y="' + (pz(pl.z) + 4) +
+      '" font-size="10" text-anchor="middle" fill="#26303a">' +
+      escapeHtml(pl.roomId) + '</text>' +
+      '<title>' + escapeHtml(pl.address) +
+      (pl.vacant ? '（空き家）' : '（入居中）') + '</title></g>';
+  }
+  svg += '</svg>';
+  openModal('地図から空き家を選ぶ',
+    '<p class="muted">緑が空き家です。選んで確定すると、あなたの家になります（1アカウント1家）。</p>' +
+    svg + '<p id="housePickInfo">空き家をタップしてください。</p>' +
+    '<div class="btn-row"><button class="btn primary" id="btnClaimHouse" disabled>この家に決める</button></div>');
+  let selected = null;
+  document.querySelectorAll('[data-house]').forEach((el) => {
+    el.addEventListener('click', () => {
+      selected = plots.find((x) => x.roomId === el.dataset.house);
+      document.querySelectorAll('[data-house] rect').forEach((r) =>
+        r.setAttribute('stroke-width', '1'));
+      el.querySelector('rect').setAttribute('stroke-width', '3');
+      $('housePickInfo').textContent =
+        selected.address + '（家' + selected.roomId + '）を選びました。';
+      $('btnClaimHouse').disabled = false;
+    });
+  });
+  $('btnClaimHouse').addEventListener('click', async () => {
+    if (!selected) return;
+    const result = await authApi('/api/profile', {
+      action: 'claim-house', roomId: selected.roomId,
+    });
+    if (result.data.ok) {
+      setAuthUser(Object.assign({}, authUser, result.data.user,
+        { sessionToken: authUser.sessionToken }));
+      closeModal();
+      toast(selected.address + 'があなたの家になりました');
+      renderRoomPanel();
+    } else if (result.data.reason === 'room-taken') {
+      toast('先に決まりました。別の空き家を選んでください。');
+      openHouseMap();
+    } else if (result.data.reason === 'already-has-room') {
+      toast('すでに家を持っています');
+      closeModal();
+    } else toast('取得に失敗しました');
   });
 }
 function openChangePassword() {

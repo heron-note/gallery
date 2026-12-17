@@ -25,6 +25,8 @@ function publicAccount(a) {
     address: addressOfRoom(a.roomId),
     releasedAddress: addressOfRoom(a.releasedRoomId),
     status: a.status, googleLinked: a.googleLinked,
+    banReason: a.banReason || '', bannedAt: a.bannedAt || null,
+    bannedBy: a.bannedBy || '',
     createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
     passwordChangedAt: a.passwordChangedAt || null,
   };
@@ -46,7 +48,7 @@ export function filterAccounts(accounts, params = {}) {
       a.roomId ? '家' + a.roomId : '',
     ].join('\n').toLowerCase().includes(q));
   }
-  if (['active', 'suspended', 'released'].includes(status)) {
+  if (['active', 'suspended', 'released', 'banned'].includes(status)) {
     rows = rows.filter((a) => a.status === status);
   }
   if (google === 'linked') rows = rows.filter((a) => a.googleLinked);
@@ -306,6 +308,19 @@ export default async function handler(req, res) {
         wasReleased: account.status === 'released',
       });
       send(res, 200, { ok: true, account: publicAccount(result.account) });
+      return;
+    }
+    if (action === 'ban' || action === 'unban') {
+      const reason = String(body.reason || '').trim().slice(0, 500);
+      const updated = await store.setBan(
+        accountId, action === 'ban', reason, actor);
+      await audit(action, updated, {
+        roomId: (updated && updated.takenRoomId) || account.roomId || null,
+        address: addressOfRoom(
+          (updated && updated.takenRoomId) || account.roomId),
+        reason: action === 'ban' ? reason : '',
+      });
+      send(res, 200, { ok: true, account: publicAccount(updated) });
       return;
     }
     if (action === 'suspend' || action === 'resume' || action === 'release') {

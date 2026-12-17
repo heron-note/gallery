@@ -510,3 +510,46 @@ AIから家の設定を操作するための MCP サーバー。`POST /api/mcp`
 4. 確認できたら `apply_note_exhibits` (`confirm: true`) で差し替える。
    手動で固定した枠は `keepIndexes` で守る。
    操作記録には出典note URLと入れた件数が残る。
+
+## Googleログインで家を持つ・BAN
+
+- Googleログインするとアカウントが作られ、地図 (通り・住所・空き／入居中)
+  から空き家を選んで持てる。1アカウント1家。同時に同じ家を選んだ場合は
+  後から確定した側に「先に決まりました」と表示され、別の家を選べる。
+- ID・パスワード入居者がGoogle連携した場合は同じ家を引き継ぐ。
+  メールアドレスは表示も保存もしない (Googleの識別子 sub のみ)。
+- 空き家がない場合はその旨を表示する。地区を増やすと地図に自動で出る
+  (区画定義 `public/town-layout.js` から生成)。
+- BAN (ユーザー管理画面、スーパーユーザーのみ): 家を取り上げて空き家に
+  戻し、設定 (展示・BGM・外観・内装・家具・看板・階数等) をクリアする。
+  ログイン・編集・チャット等の操作は止まる。解除しても家と設定は
+  戻らず、空き家選択から取り直す。実行前に確認を出し、理由・日時・
+  操作者・取り上げた家を操作記録に残す。
+
+## Googleログイン公開準備 (本番反映とGoogle側切り替えは別途確認後)
+
+サイト内にプライバシーポリシー `/privacy` と利用条件 `/terms` を置き、
+ログイン画面からリンクする。どちらもログインなしで読める。
+連絡先は note プロフィール (個人メールは公開しない)。
+
+Google Cloud の OAuth 同意画面・認証情報へ、本番URLで登録する値:
+
+- アプリのホームページ: `https://gallery-ruby-seven.vercel.app/`
+- プライバシーポリシー: `https://gallery-ruby-seven.vercel.app/privacy`
+- 利用条件: `https://gallery-ruby-seven.vercel.app/terms`
+- 承認済みドメイン: `gallery-ruby-seven.vercel.app`
+  (独自ドメイン `gallery.heron-note.com` が使えるようになったら
+  そちらへ差し替えて `heron-note.com` を登録する)
+- 承認済みの JavaScript 生成元:
+  `https://gallery-ruby-seven.vercel.app`
+  (開発確認用に develop プレビュー origin も認証情報側へ残してよいが、
+  公開用の同意画面URLには開発版URLを使わない)
+- リダイレクト URI: Google Identity Services の IDトークン方式のため
+  不要 (Appleログインを使う場合のみ別途必要)
+
+独自ドメイン未完了の間も、本番の Vercel URL で上記は成立する
+(ホームページ・ポリシー・利用条件・生成元・承認済みドメインすべて
+本番URLで登録可能)。成立しない項目はない。ただしドメイン名が
+`vercel.app` のまま表示されるため、独自ドメインが通ったら
+差し替えるのが望ましい。公開切り替え (同意画面の「公開」) と
+main へのマージは、確認後に別途行う。
