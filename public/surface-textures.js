@@ -17,7 +17,19 @@ function rng(seed) {
 }
 const pick = (r, arr) => arr[Math.min(arr.length - 1, Math.floor(r() * arr.length))];
 
+// 品質設定。スマホでは解像度・描画密度・異方性を落とし、凹凸は色マップを
+// 共有して生成とGPU転送を半分にする。PCでは従来の質を保つ。
+// app.js のブートストラップが最初に setSurfaceQuality を呼ぶ。
+let SURFACE_QUALITY = { sizeScale: 1, density: 1, anisotropy: 4,
+  sharedBump: false, cacheLimit: 40, materialLimit: 220 };
+export function setSurfaceQuality(q) {
+  SURFACE_QUALITY = { ...SURFACE_QUALITY, ...(q || {}) };
+}
+export function surfaceQuality() { return { ...SURFACE_QUALITY }; }
+const densityCount = (n) => Math.max(1, Math.round(n * SURFACE_QUALITY.density));
+
 function speckle(ctx, w, h, r, count, colors, maxSize, alpha) {
+  count = densityCount(count);
   for (let i = 0; i < count; i++) {
     ctx.globalAlpha = alpha * (0.4 + r() * 0.6);
     ctx.fillStyle = pick(r, colors);
@@ -27,6 +39,7 @@ function speckle(ctx, w, h, r, count, colors, maxSize, alpha) {
   ctx.globalAlpha = 1;
 }
 function blotches(ctx, w, h, r, count, colors, alpha) {
+  count = densityCount(count);
   for (let i = 0; i < count; i++) {
     ctx.globalAlpha = alpha * (0.4 + r() * 0.6);
     ctx.fillStyle = pick(r, colors);
@@ -563,7 +576,7 @@ function paintGravel(ctx, w, h, bump) {
   ctx.fillRect(0, 0, w, h);
   blotches(ctx, w, h, r, 20,
     bump ? ['#7c7c7c', '#9c9c9c'] : ['#87765e', '#aa9a7e', '#7a6a54'], 0.4);
-  for (let i = 0; i < 950; i++) {
+  for (let i = 0; i < densityCount(950); i++) {
     const x = r() * w, y = r() * h, s = 2 + r() * 5.5;
     ctx.fillStyle = bump ? 'rgba(40,40,40,.55)' : 'rgba(70,58,44,.5)';
     ctx.beginPath(); ctx.ellipse(x + 1, y + 1.6, s, s * 0.72, r() * 3, 0, 7); ctx.fill();
@@ -584,7 +597,7 @@ function paintGrass(ctx, w, h, bump) {
   ctx.fillRect(0, 0, w, h);
   blotches(ctx, w, h, r, 24,
     bump ? ['#989898', '#b8b8b8'] : ['#6f9e54', '#93c074', '#87b868', '#a8b06a'], 0.4);
-  for (let i = 0; i < 2600; i++) {
+  for (let i = 0; i < densityCount(2600); i++) {
     const x = r() * w, y = r() * h, len = 3 + r() * 6;
     ctx.strokeStyle = bump
       ? pick(r, ['#c8c8c8', '#8a8a8a', '#e0e0e0'])
@@ -704,6 +717,7 @@ function leafCluster(ctx, w, h, bump, seed, count, leafW, leafH, palette) {
   // 奥の影になる葉群
   blotches(ctx, w, h, r, 30,
     bump ? ['#5e5e5e', '#6e6e6e'] : [palette[1], palette[2]], 0.55);
+  count = densityCount(count);
   for (let i = 0; i < count; i++) {
     const x = r() * w, y = r() * h;
     const a = r() * Math.PI * 2;
@@ -742,9 +756,11 @@ function paintHedgeLeaf(ctx, w, h, bump) {
 }
 
 // world: テクスチャ1枚の実寸 (m)。size: canvas解像度。
-function paintHairStrands(ctx, size, rnd) {
-  ctx.fillStyle = '#e8e2da'; ctx.fillRect(0, 0, size, size);
-  for (let i = 0; i < 220; i++) {
+function paintHairStrands(ctx, w, h, bump) {
+  const size = w;
+  const rnd = rng(bump ? 2425 : 2424);
+  ctx.fillStyle = bump ? '#b8b8b8' : '#e8e2da'; ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < densityCount(220); i++) {
     const x = rnd() * size;
     const tone = 168 + Math.floor(rnd() * 80);
     ctx.strokeStyle = 'rgb(' + tone + ',' + (tone - 8) + ',' + (tone - 18) + ')';
@@ -792,85 +808,113 @@ export const SURFACE_DEFS = {
 
 const textureCache = new Map();
 const materialCache = new Map();
+export const SURFACE_IDS = Object.keys(SURFACE_DEFS);
+export function surfaceCacheStats() {
+  return { textures: textureCache.size, materials: materialCache.size,
+           quality: surfaceQuality() };
+}
+function trimCache(cache, limit, dispose) {
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    const value = cache.get(oldest);
+    cache.delete(oldest);
+    // GPU側だけ解放する。canvas画像は残るため、使用中でも再転送で戻る。
+    try { dispose(value); } catch { /* ignore */ }
+  }
+}
 
 function surfaceTextures(THREE, id) {
-  if (!textureCache.has(id)) {
-    const def = SURFACE_DEFS[id] || SURFACE_DEFS.plaster;
-    const make = (bump) => {
-      const c = document.createElement('canvas');
-      c.width = def.size; c.height = def.size;
-      def.paint(c.getContext('2d'), def.size, def.size, bump);
-      const t = new THREE.CanvasTexture(c);
-      t.wrapS = THREE.RepeatWrapping;
-      t.wrapT = THREE.RepeatWrapping;
-      t.anisotropy = 4;
-      if (!bump) t.colorSpace = THREE.SRGBColorSpace;
-      return t;
-    };
-    textureCache.set(id, { map: make(false), bump: make(true) });
+  const existing = textureCache.get(id);
+  if (existing) {
+    textureCache.delete(id);
+    textureCache.set(id, existing); // LRU: 最近使ったものとして末尾へ
+    return existing;
   }
-  return textureCache.get(id);
+  const def = SURFACE_DEFS[id] || SURFACE_DEFS.plaster;
+  const size = Math.max(96, Math.round(def.size * SURFACE_QUALITY.sizeScale));
+  const make = (bump) => {
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    def.paint(c.getContext('2d'), size, size, bump);
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = SURFACE_QUALITY.anisotropy;
+    if (!bump) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const map = make(false);
+  // スマホでは凹凸専用マップを作らず色マップを共有する (生成・転送が半分)。
+  const bump = SURFACE_QUALITY.sharedBump ? map : make(true);
+  const pair = { map, bump };
+  textureCache.set(id, pair);
+  trimCache(textureCache, SURFACE_QUALITY.cacheLimit, (pair2) => {
+    if (pair2.map) pair2.map.dispose();
+    if (pair2.bump && pair2.bump !== pair2.map) pair2.bump.dispose();
+  });
+  return pair;
 }
 
 // opts: { color, repeat:[x,y], instanced, side }
-// instanced のときはシェーダーで実寸からUVを決める (repeat は使わない)。
+// テクスチャは複製せず共有する。繰り返しはシェーダー側のUV変換で行うため、
+// repeat が違っても同じGPUテクスチャを使い回せる (旧実装は repeat ごとに
+// clone して同じ画像を何度もGPUへ転送していた)。
+// instanced のときはインスタンス実寸からUVを決め、実寸を保つ。
 // 返るマテリアルは共有物 (破棄しない)。
 export function surfaceMaterial(THREE, id, opts) {
   const o = opts || {};
   const def = SURFACE_DEFS[id] || SURFACE_DEFS.plaster;
   const color = o.color || '#ffffff';
   const repeat = o.repeat || [1, 1];
-  const key = [id, color, o.instanced ? 'i' : repeat.map((v) => v.toFixed(2)).join('x'),
-    o.side || 0].join('|');
-  if (!materialCache.has(key)) {
-    const pair = surfaceTextures(THREE, id);
-    const cloneTex = (t) => {
-      if (o.instanced) return t;
-      const c = t.clone();
-      c.wrapS = THREE.RepeatWrapping;
-      c.wrapT = THREE.RepeatWrapping;
-      c.repeat.set(repeat[0], repeat[1]);
-      c.needsUpdate = true;
-      return c;
-    };
-    const m = new THREE.MeshStandardMaterial({
-      color,
-      map: cloneTex(pair.map),
-      bumpMap: cloneTex(pair.bump),
-      bumpScale: def.bumpScale,
-      roughnessMap: cloneTex(pair.bump),
-      roughness: def.roughness,
-      metalness: def.metalness || 0,
-      side: o.side || THREE.FrontSide,
-    });
-    if (o.instanced) {
-      const world = def.world;
-      m.onBeforeCompile = (shader) => {
-        shader.uniforms.uSurfaceWorld = { value: new THREE.Vector2(world[0], world[1]) };
-        shader.vertexShader = 'uniform vec2 uSurfaceWorld;\n' + shader.vertexShader.replace(
-          '#include <uv_vertex>',
-          `#include <uv_vertex>
-          #ifdef USE_INSTANCING
-            vec3 iScale = vec3(length(instanceMatrix[0].xyz),
-              length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
-            vec2 faceSize = abs(normal.x) > 0.5 ? iScale.zy
-              : (abs(normal.y) > 0.5 ? iScale.xz : iScale.xy);
-            vec2 surfaceUv = uv * faceSize / uSurfaceWorld;
-            #ifdef USE_MAP
-              vMapUv = surfaceUv;
-            #endif
-            #ifdef USE_BUMPMAP
-              vBumpMapUv = surfaceUv;
-            #endif
-            #ifdef USE_ROUGHNESSMAP
-              vRoughnessMapUv = surfaceUv;
-            #endif
-          #endif`);
-      };
-      m.customProgramCacheKey = () => 'surface-instanced-v1';
-    }
-    m.userData.shared = true;
-    materialCache.set(key, m);
+  const key = [id, color, o.instanced ? 'i'
+    : repeat.map((v) => v.toFixed(2)).join('x'), o.side || 0].join('|');
+  const existing = materialCache.get(key);
+  if (existing) {
+    materialCache.delete(key);
+    materialCache.set(key, existing);
+    return existing;
   }
-  return materialCache.get(key);
+  const pair = surfaceTextures(THREE, id);
+  const m = new THREE.MeshStandardMaterial({
+    color,
+    map: pair.map,
+    bumpMap: pair.bump,
+    bumpScale: def.bumpScale,
+    roughnessMap: pair.bump,
+    roughness: def.roughness,
+    metalness: def.metalness || 0,
+    side: o.side || THREE.FrontSide,
+  });
+  const world = def.world;
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uSurfaceWorld = { value: new THREE.Vector2(world[0], world[1]) };
+    shader.uniforms.uSurfaceRepeat = { value: new THREE.Vector2(repeat[0], repeat[1]) };
+    shader.vertexShader = 'uniform vec2 uSurfaceWorld;\nuniform vec2 uSurfaceRepeat;\n' +
+      shader.vertexShader.replace(
+        '#include <uv_vertex>',
+        `#include <uv_vertex>
+        vec2 surfaceUv = uv * uSurfaceRepeat;
+        #ifdef USE_INSTANCING
+          vec3 iScale = vec3(length(instanceMatrix[0].xyz),
+            length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+          vec2 faceSize = abs(normal.x) > 0.5 ? iScale.zy
+            : (abs(normal.y) > 0.5 ? iScale.xz : iScale.xy);
+          surfaceUv = uv * faceSize / uSurfaceWorld;
+        #endif
+        #ifdef USE_MAP
+          vMapUv = surfaceUv;
+        #endif
+        #ifdef USE_BUMPMAP
+          vBumpMapUv = surfaceUv;
+        #endif
+        #ifdef USE_ROUGHNESSMAP
+          vRoughnessMapUv = surfaceUv;
+        #endif`);
+  };
+  m.customProgramCacheKey = () => 'surface-shared-v2';
+  m.userData.shared = true;
+  materialCache.set(key, m);
+  trimCache(materialCache, SURFACE_QUALITY.materialLimit, (mat) => mat.dispose());
+  return m;
 }

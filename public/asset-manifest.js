@@ -1,0 +1,494 @@
+// 素材マニフェストと優先順位付き順次ローダー。
+//
+// 目的: 素材・コンテンツを大量に追加しても、初期ロードが重くならないこと。
+// - 追加は原則このマニフェスト (または各カタログ) への登録だけで済ませ、
+//   中心の大きなコード (app.js) を毎回触らない。
+// - 読み込み/生成は AssetQueue が優先順位順に少しずつ実行する。
+//   近くのもの・空の状態・操作に必要なものを先にし、遠いもの・
+//   設定画面用サンプルは後回しにする。
+// - 同時実行数と1ターンあたりの処理時間に上限があり、操作や描画を止めない。
+// - 不要になった読み込みは取り消せる。同じ素材は重複して読まない。
+// - キャッシュには上限があり、古いもの・遠いものから捨てられる。
+//   版 (version) が変わった素材だけ読み直す。
+// - 読み込みに失敗しても全体は止まらず、代替表示 (placeholder) で続ける。
+//
+// このモジュールは THREE に依存しない純粋な仕組みで、テストからも読める。
+// 実際の生成関数 (loader) は呼び出し側が登録時に渡す。
+
+export const ASSET_MANIFEST_VERSION = 3;
+
+// 優先順位の帯。数字が小さいほど先に読む。
+export const PRIORITY = {
+  bootstrap: 0,   // 骨組み・ロード表示・基本の空・プレイヤー
+  near: 10,       // プレイヤーの近くにある素材 (家・街灯・木・看板)
+  visible: 20,    // 画面に出るもの
+  operation: 30,  // 操作に必要なもの (入室先の室内・開いた設定画面)
+  background: 50, // 余裕があるときの先読み
+  far: 80,        // 遠い地区・遠景
+  sample: 90,     // アバター設定用サンプル等
+};
+
+// 素材の種類ごとの既定ポリシー。新しい種類を足すときはここへ1行足す。
+// cacheLimit: その種類のキャッシュ上限 (件数)。byteLimit: 目安バイト上限。
+// concurrency: 同時実行の上限。distance: 距離で優先順位を決める種類か。
+export const ASSET_KINDS = {
+  sky:        { cacheLimit: 8,    concurrency: 1, distance: false },
+  district:   { cacheLimit: 24,   concurrency: 1, distance: true },
+  house:      { cacheLimit: 96,   concurrency: 1, distance: true },
+  interior:   { cacheLimit: 10,   concurrency: 1, distance: true },
+  street:     { cacheLimit: 64,   concurrency: 1, distance: true },
+  sign:       { cacheLimit: 48,   concurrency: 1, distance: true },
+  surface:    { cacheLimit: 40,   concurrency: 1, distance: false },
+  exhibit:    { cacheLimit: 32,   concurrency: 2, distance: true },
+  bgm:        { cacheLimit: 4,    concurrency: 1, distance: false },
+  avatar:     { cacheLimit: 24,   concurrency: 1, distance: false },
+  thumbnail:  { cacheLimit: 140,  concurrency: 1, distance: false },
+  furniture:  { cacheLimit: 64,   concurrency: 1, distance: true },
+  catalog:    { cacheLimit: 32,   concurrency: 1, distance: false },
+  generic:    { cacheLimit: 128,  concurrency: 2, distance: false },
+};
+
+// マニフェスト本体。素材を増やすときは、ここへ登録するか、
+// 各カタログ (town-layout / avatar-catalog / surface-textures / town-life)
+// へ定義を足す。登録だけでは初期ロードに入らない。実際に必要になった
+// とき (近づいた・開いた・使った) に AssetQueue へ積まれて初めて読まれる。
+// module を持つエントリは将来の動的 import 用で、初期 JS には含めない。
+export const ASSET_MANIFEST = [
+  { id: 'sky:basic', kind: 'sky', version: 1, priority: PRIORITY.bootstrap,
+    label: '空の状態', placeholder: 'color' },
+  { id: 'sky:detail', kind: 'sky', version: 1, priority: PRIORITY.background,
+    label: '星空・雲・天候の粒子', placeholder: 'none' },
+  { id: 'town:core', kind: 'district', version: 1, priority: PRIORITY.bootstrap,
+    label: '広場と地面', placeholder: 'color' },
+  { id: 'town:cell', kind: 'house', version: 1, priority: PRIORITY.near,
+    label: '近くの家', placeholder: 'simple-house', distance: true },
+  { id: 'town:street-furniture', kind: 'street', version: 1,
+    priority: PRIORITY.near, label: '街灯と木', placeholder: 'simple-tree',
+    distance: true },
+  { id: 'town:sign', kind: 'sign', version: 1, priority: PRIORITY.near,
+    label: '看板', placeholder: 'blank-board', distance: true },
+  { id: 'town:interior', kind: 'interior', version: 1,
+    priority: PRIORITY.operation, label: '室内', placeholder: 'closed-door',
+    distance: true },
+  { id: 'surface:procedural', kind: 'surface', version: 2,
+    priority: PRIORITY.near, label: '質感', placeholder: 'flat-color' },
+  { id: 'exhibit:image', kind: 'exhibit', version: 1,
+    priority: PRIORITY.visible, label: '展示画像', placeholder: 'color-panel',
+    distance: true },
+  { id: 'bgm:track', kind: 'bgm', version: 1, priority: PRIORITY.background,
+    label: 'BGM', placeholder: 'silent' },
+  { id: 'avatar:body', kind: 'avatar', version: 1, priority: PRIORITY.near,
+    label: 'アバター', placeholder: 'capsule' },
+  { id: 'avatar:thumbnail', kind: 'thumbnail', version: 1,
+    priority: PRIORITY.sample, label: 'アバターのサンプル',
+    placeholder: 'label-button' },
+  { id: 'catalog:avatar', kind: 'catalog', version: 1,
+    priority: PRIORITY.background, label: '衣服・アクセサリー一覧',
+    module: './avatar-catalog.js' },
+  { id: 'catalog:town', kind: 'catalog', version: 1,
+    priority: PRIORITY.bootstrap, label: '街の区画一覧',
+    module: './town-layout.js' },
+  { id: 'catalog:surface', kind: 'catalog', version: 2,
+    priority: PRIORITY.near, label: '質感一覧',
+    module: './surface-textures.js' },
+  { id: 'catalog:town-life', kind: 'catalog', version: 1,
+    priority: PRIORITY.near, label: '家具・樹木一覧',
+    module: './town-life.js' },
+];
+
+const manifestById = new Map(ASSET_MANIFEST.map((e) => [e.id, e]));
+export function manifestEntry(id) {
+  return manifestById.get(id) || null;
+}
+
+// 距離から優先順位を決める。近いほど小さい (先に読む)。
+// base は種類の帯。距離が遠いものは background/far へ落ちる。
+export function priorityForDistance(base, distance) {
+  if (!Number.isFinite(distance)) return base;
+  if (distance <= 18) return Math.min(base, PRIORITY.near);
+  if (distance <= 34) return Math.min(base + 6, PRIORITY.visible);
+  if (distance <= 55) return Math.max(base, PRIORITY.background);
+  if (distance <= 90) return Math.max(base, PRIORITY.far - 10);
+  return Math.max(base, PRIORITY.far);
+}
+
+// 上限付き LRU キャッシュ。件数と目安バイトの両方で上限を持ち、
+// 古いもの (最後に使われてから時間が経ったもの) から捨てる。
+// dispose は捨てるときに呼ばれる (GPU テクスチャ解放など)。
+export class LruCache {
+  constructor({ limit = 128, byteLimit = 0, onEvict = null } = {}) {
+    this.limit = Math.max(1, limit);
+    this.byteLimit = byteLimit || 0;
+    this.onEvict = onEvict;
+    this.map = new Map(); // key -> { value, bytes, version, lastUsed }
+    this.bytes = 0;
+    this.clock = 0;
+    this.stats = { hits: 0, misses: 0, evictions: 0, sets: 0 };
+  }
+  get size() { return this.map.size; }
+  has(key, version) {
+    const e = this.map.get(key);
+    if (!e) return false;
+    if (version !== undefined && e.version !== version) return false;
+    return true;
+  }
+  get(key, version) {
+    const e = this.map.get(key);
+    if (!e || (version !== undefined && e.version !== version)) {
+      this.stats.misses++;
+      return undefined;
+    }
+    e.lastUsed = ++this.clock;
+    this.map.delete(key);
+    this.map.set(key, e);
+    this.stats.hits++;
+    return e.value;
+  }
+  set(key, value, { bytes = 0, version = 1 } = {}) {
+    const old = this.map.get(key);
+    if (old) {
+      this.bytes -= old.bytes;
+      this.map.delete(key);
+      if (old.value !== value && this.onEvict) {
+        try { this.onEvict(key, old.value, 'replaced'); } catch { /* ignore */ }
+      }
+    }
+    this.map.set(key, { value, bytes, version, lastUsed: ++this.clock });
+    this.bytes += bytes;
+    this.stats.sets++;
+    this.trim();
+    return value;
+  }
+  delete(key, reason = 'deleted') {
+    const e = this.map.get(key);
+    if (!e) return false;
+    this.map.delete(key);
+    this.bytes -= e.bytes;
+    if (this.onEvict) {
+      try { this.onEvict(key, e.value, reason); } catch { /* ignore */ }
+    }
+    return true;
+  }
+  // 距離が遠いものから捨てるための補助。distanceOf(key) が大きい順に捨てる。
+  evictFar(distanceOf, keepWithin) {
+    let removed = 0;
+    for (const key of [...this.map.keys()]) {
+      const d = distanceOf(key);
+      if (Number.isFinite(d) && d > keepWithin) {
+        if (this.delete(key, 'far')) removed++;
+      }
+    }
+    return removed;
+  }
+  trim() {
+    while (this.map.size > this.limit ||
+           (this.byteLimit && this.bytes > this.byteLimit && this.map.size > 1)) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey === undefined) break;
+      if (!this.delete(oldestKey, 'lru')) break;
+      this.stats.evictions++;
+    }
+  }
+  clear() {
+    for (const key of [...this.map.keys()]) this.delete(key, 'clear');
+  }
+  keys() { return [...this.map.keys()]; }
+}
+
+// 優先順位付き順次ローダー。
+//
+// register({ id, kind, version, priority, distance, label, load, placeholder,
+//            bytes, cache }) で素材を登録する。load は
+//   - 通常の関数: 戻り値 (または Promise) が素材
+//   - ジェネレータ関数: yield ごとに区切って少しずつ進める (重い生成用)
+// のどちらでもよい。ジェネレータは1ターンあたりの時間予算内で進み、
+// 予算を超えたら次のターンへ回るので描画や操作を止めない。
+//
+// pump(budgetMs) を毎フレーム呼ぶ。優先順位の小さいものから、
+// 同時実行数の上限まで進める。非同期 load は完了を待たずに次へ進むが、
+// 同時実行数には数える。
+export class AssetQueue {
+  constructor({
+    concurrency = 2,
+    budgetMs = 6,
+    now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+    onProgress = null,
+    cacheLimits = null,
+  } = {}) {
+    this.concurrency = Math.max(1, concurrency);
+    this.budgetMs = Math.max(1, budgetMs);
+    this.now = now;
+    this.onProgress = onProgress;
+    this.pending = new Map();  // id -> task (未開始)
+    this.active = new Map();   // id -> task (実行中)
+    this.caches = new Map();   // kind -> LruCache
+    this.cacheLimits = cacheLimits || {};
+    this.seq = 0;
+    this.stats = {
+      registered: 0, completed: 0, failed: 0, cancelled: 0,
+      deduped: 0, cacheHits: 0, turns: 0, maxTurnMs: 0,
+    };
+    this.currentLabel = '';
+  }
+  cacheFor(kind) {
+    if (!this.caches.has(kind)) {
+      const policy = ASSET_KINDS[kind] || ASSET_KINDS.generic;
+      const limit = this.cacheLimits[kind] || policy.cacheLimit;
+      this.caches.set(kind, new LruCache({
+        limit,
+        byteLimit: policy.byteLimit || 0,
+        onEvict: (key, value) => {
+          if (value && typeof value.dispose === 'function') value.dispose();
+          else if (value && value.texture &&
+                   typeof value.texture.dispose === 'function') {
+            value.texture.dispose();
+          }
+        },
+      }));
+    }
+    return this.caches.get(kind);
+  }
+  // 登録。同じ id・同じ版が既にあれば重複させず、優先順位だけ上げる。
+  // 戻り値は { id, promise, cancel } 。promise は素材 (失敗時は placeholder)。
+  register(entry) {
+    const manifest = manifestEntry(entry.manifestId || entry.id);
+    const kind = entry.kind || (manifest && manifest.kind) || 'generic';
+    const version = entry.version !== undefined
+      ? entry.version : (manifest ? manifest.version : 1);
+    const id = entry.id;
+    const cache = entry.cache === false ? null : this.cacheFor(kind);
+    if (cache && cache.has(id, version)) {
+      this.stats.cacheHits++;
+      return { id, cached: true, promise: Promise.resolve(cache.get(id, version)),
+               cancel: () => false };
+    }
+    const existing = this.pending.get(id) || this.active.get(id);
+    if (existing && existing.version === version && !existing.cancelled) {
+      this.stats.deduped++;
+      if (entry.priority !== undefined) {
+        existing.priority = Math.min(existing.priority, entry.priority);
+      }
+      if (entry.distance !== undefined) existing.distance = entry.distance;
+      return existing.handle;
+    }
+    const basePriority = entry.priority !== undefined
+      ? entry.priority : (manifest ? manifest.priority : PRIORITY.background);
+    const task = {
+      id, kind, version,
+      priority: entry.distance !== undefined
+        ? priorityForDistance(basePriority, entry.distance) : basePriority,
+      basePriority,
+      distance: entry.distance,
+      label: entry.label || (manifest && manifest.label) || id,
+      load: entry.load,
+      placeholder: entry.placeholder !== undefined
+        ? entry.placeholder : (manifest ? manifest.placeholder : null),
+      bytes: entry.bytes || 0,
+      onCancel: entry.onCancel || null,
+      cache,
+      seq: this.seq++,
+      cancelled: false,
+      generator: null,
+      started: false,
+      resolve: null,
+      handle: null,
+    };
+    task.handle = {
+      id,
+      cached: false,
+      promise: new Promise((resolve) => { task.resolve = resolve; }),
+      cancel: () => this.cancel(id),
+    };
+    this.pending.set(id, task);
+    this.stats.registered++;
+    this.emitProgress();
+    return task.handle;
+  }
+  // 移動に合わせて優先順位を付け直す。distanceOf(task) が距離を返す。
+  // 遠くなった未開始タスクは cancelBeyond より遠ければ取り消す。
+  reprioritize(distanceOf, { cancelBeyond = Infinity } = {}) {
+    let cancelled = 0;
+    for (const task of [...this.pending.values()]) {
+      const d = distanceOf(task);
+      if (!Number.isFinite(d)) continue;
+      task.distance = d;
+      task.priority = priorityForDistance(task.basePriority, d);
+      if (d > cancelBeyond && task.basePriority >= PRIORITY.background) {
+        if (this.cancel(task.id)) cancelled++;
+      }
+    }
+    return cancelled;
+  }
+  cancel(id) {
+    const task = this.pending.get(id) || this.active.get(id);
+    if (!task || task.cancelled) return false;
+    task.cancelled = true;
+    this.pending.delete(id);
+    this.active.delete(id);
+    this.stats.cancelled++;
+    if (task.generator && typeof task.generator.return === 'function') {
+      try { task.generator.return(); } catch { /* ignore */ }
+    }
+    if (typeof task.onCancel === 'function') {
+      try { task.onCancel(); } catch { /* ignore */ }
+    }
+    task.resolve(task.placeholder);
+    this.emitProgress();
+    return true;
+  }
+  cancelWhere(predicate) {
+    let n = 0;
+    for (const task of [...this.pending.values(), ...this.active.values()]) {
+      if (predicate(task) && this.cancel(task.id)) n++;
+    }
+    return n;
+  }
+  get pendingCount() { return this.pending.size; }
+  get activeCount() { return this.active.size; }
+  get busy() { return this.pending.size > 0 || this.active.size > 0; }
+  sortedPending() {
+    return [...this.pending.values()].sort((a, b) =>
+      (a.priority - b.priority) || (a.seq - b.seq));
+  }
+  emitProgress() {
+    if (!this.onProgress) return;
+    const next = this.sortedPending()[0];
+    const active = [...this.active.values()][0];
+    this.currentLabel = (active && active.label) || (next && next.label) || '';
+    try {
+      this.onProgress({
+        pending: this.pending.size,
+        active: this.active.size,
+        completed: this.stats.completed,
+        failed: this.stats.failed,
+        currentLabel: this.currentLabel,
+      });
+    } catch { /* 表示側の失敗で読み込みを止めない */ }
+  }
+  finish(task, value, failed) {
+    this.active.delete(task.id);
+    this.pending.delete(task.id);
+    if (task.cancelled) return;
+    if (failed) {
+      this.stats.failed++;
+      task.resolve(task.placeholder);
+    } else {
+      this.stats.completed++;
+      if (task.cache && value !== undefined && value !== null) {
+        task.cache.set(task.id, value,
+          { bytes: task.bytes, version: task.version });
+      }
+      task.resolve(value);
+    }
+    this.emitProgress();
+  }
+  // 1ターン分だけ進める。budgetMs を超えたら残りは次のターンへ。
+  // 同期タスクとジェネレータはこの中で進み、非同期タスクは開始だけする。
+  pump(budgetMs) {
+    const budget = budgetMs !== undefined ? budgetMs : this.budgetMs;
+    const start = this.now();
+    this.stats.turns++;
+    let progressed = false;
+    // 実行中のジェネレータを先に進める (開始済みを終わらせる)
+    for (const task of [...this.active.values()]) {
+      if (this.now() - start >= budget) break;
+      if (task.generator) {
+        progressed = true;
+        this.stepGenerator(task, start + budget);
+      }
+    }
+    while (this.active.size < this.concurrency && this.pending.size > 0) {
+      if (this.now() - start >= budget && progressed) break;
+      const task = this.sortedPending()[0];
+      if (!task) break;
+      this.pending.delete(task.id);
+      this.active.set(task.id, task);
+      progressed = true;
+      this.startTask(task, start + budget);
+      // 同期で終わったタスクは active から消えているので次へ進める。
+      // 非同期タスクが残っている場合は同時実行数の上限で止まる。
+      if (this.now() - start >= budget) break;
+    }
+    const turnMs = this.now() - start;
+    if (turnMs > this.stats.maxTurnMs) this.stats.maxTurnMs = turnMs;
+    return { progressed, turnMs, pending: this.pending.size,
+             active: this.active.size };
+  }
+  startTask(task, deadline) {
+    task.started = true;
+    this.emitProgress();
+    let result;
+    try {
+      result = typeof task.load === 'function' ? task.load(task) : task.load;
+    } catch (err) {
+      this.finish(task, null, true);
+      return;
+    }
+    if (result && typeof result.next === 'function') {
+      task.generator = result;
+      this.stepGenerator(task, deadline);
+      return;
+    }
+    if (result && typeof result.then === 'function') {
+      result.then(
+        (value) => this.finish(task, value, false),
+        () => this.finish(task, null, true));
+      return;
+    }
+    this.finish(task, result, false);
+  }
+  stepGenerator(task, deadline) {
+    try {
+      let step = task.generator.next();
+      while (!step.done) {
+        if (task.cancelled) return;
+        if (this.now() >= deadline) return; // 続きは次のターン
+        step = task.generator.next();
+      }
+      this.finish(task, step.value, false);
+    } catch (err) {
+      this.finish(task, null, true);
+    }
+  }
+  // キャッシュ整理: 種類ごとに上限へ収め、遠いものを捨てる。
+  trimCaches(distanceOf, keepWithin) {
+    let removed = 0;
+    for (const cache of this.caches.values()) {
+      cache.trim();
+      if (distanceOf && keepWithin !== undefined) {
+        removed += cache.evictFar(distanceOf, keepWithin);
+      }
+    }
+    return removed;
+  }
+  summary() {
+    const caches = {};
+    for (const [kind, cache] of this.caches) {
+      caches[kind] = { size: cache.size, limit: cache.limit,
+                       bytes: cache.bytes, evictions: cache.stats.evictions };
+    }
+    return {
+      pending: this.pending.size,
+      active: this.active.size,
+      currentLabel: this.currentLabel,
+      stats: { ...this.stats },
+      caches,
+      manifestVersion: ASSET_MANIFEST_VERSION,
+      manifestEntries: ASSET_MANIFEST.length,
+    };
+  }
+}
+
+// 大量登録しても初期表示までに読む量が増えないことを示すための補助。
+// 登録済みエントリのうち、初期表示 (bootstrap+near) に入るものだけを返す。
+export function initialSelection(entries, focus, radius = 34) {
+  return entries.filter((e) => {
+    const base = e.priority !== undefined ? e.priority : PRIORITY.background;
+    if (base <= PRIORITY.bootstrap) return true;
+    if (focus && Number.isFinite(e.x) && Number.isFinite(e.z)) {
+      const d = Math.hypot(e.x - focus.x, e.z - focus.z);
+      return priorityForDistance(base, d) <= PRIORITY.visible && d <= radius;
+    }
+    return false;
+  });
+}

@@ -54,6 +54,48 @@ export function seedState() {
   ];
   return { version: 1, rooms: { '01': room }, booths: {} };
 }
+// ブートストラップ取得用: アップロード画像・BGMの本体 (dataUrl) を外し、
+// 有無だけを hasDataUrl で残す。素材が増えても初期取得が重くならない。
+// 本体は /api/state?space=room:01 のように1件ずつ必要時に取る。
+function stripHeavySpace(space) {
+  if (!space || typeof space !== 'object') return space;
+  const stripFloor = (fd) => {
+    if (!fd || typeof fd !== 'object') return;
+    if (fd.bgm && fd.bgm.dataUrl) {
+      fd.bgm = { ...fd.bgm, dataUrl: '', hasDataUrl: true };
+    }
+    if (Array.isArray(fd.exhibits)) {
+      fd.exhibits = fd.exhibits.map((ex) => ex && ex.dataUrl
+        ? { ...ex, dataUrl: '', hasDataUrl: true } : ex);
+    }
+  };
+  stripFloor(space);
+  const upper = space.building && space.building.upper;
+  if (upper && typeof upper === 'object') {
+    for (const fd of Object.values(upper)) stripFloor(fd);
+  }
+  return space;
+}
+export function stripHeavyState(state) {
+  if (!state || typeof state !== 'object') return state;
+  const out = clone(state);
+  for (const section of ['rooms', 'booths']) {
+    if (!out[section]) continue;
+    for (const space of Object.values(out[section])) stripHeavySpace(space);
+  }
+  out.bootstrap = true;
+  return out;
+}
+export function spaceHasHeavy(space) {
+  if (!space || typeof space !== 'object') return false;
+  const floorHas = (fd) => !!fd && (
+    !!(fd.bgm && fd.bgm.hasDataUrl) ||
+    (Array.isArray(fd.exhibits) && fd.exhibits.some((ex) => ex && ex.hasDataUrl)));
+  if (floorHas(space)) return true;
+  const upper = space.building && space.building.upper;
+  return !!upper && Object.values(upper).some(floorHas);
+}
+
 export function stripPersonal(state) {
   if (state && typeof state === 'object' && !Array.isArray(state)) {
     delete state.avatar; delete state.volume; delete state.muted;
@@ -255,6 +297,7 @@ function sanitizeFloorData(raw) {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),
       dataUrl: cleanDataUrl(bgm.dataUrl, ['audio'], 9 * 1024 * 1024),
+      hasDataUrl: bgm.hasDataUrl === true,
     },
     exhibits: emptyExhibits().map((d, i) => {
       const ex = (exhibits[i] && typeof exhibits[i] === 'object') ? exhibits[i] : {};
@@ -263,6 +306,7 @@ function sanitizeFloorData(raw) {
         url: cleanUrl(ex.url),
         imageUrl: cleanUrl(ex.imageUrl),
         dataUrl: cleanDataUrl(ex.dataUrl, ['image'], 4 * 1024 * 1024),
+        hasDataUrl: ex.hasDataUrl === true,
         color: cleanColor(ex.color, d.color),
       };
     }),
@@ -293,6 +337,33 @@ export function sanitizeBuilding(raw) {
 export function mergePreservedSpace(existing, incoming) {
   if (!existing || typeof existing !== 'object') return incoming;
   const out = { ...incoming };
+  // ブートストラップ取得 (本体なし・hasDataUrl のみ) のまま保存されても
+  // アップロード素材を消さない。本体を読み込んで削除した場合は
+  // hasDataUrl が落ちているので、その削除はそのまま通る。
+  const restoreHeavy = (prevFd, nextFd) => {
+    if (!prevFd || !nextFd) return;
+    if (nextFd.bgm && !nextFd.bgm.dataUrl && nextFd.bgm.hasDataUrl &&
+        prevFd.bgm && prevFd.bgm.dataUrl) {
+      nextFd.bgm = { ...nextFd.bgm, dataUrl: prevFd.bgm.dataUrl };
+    }
+    if (Array.isArray(nextFd.exhibits) && Array.isArray(prevFd.exhibits)) {
+      nextFd.exhibits = nextFd.exhibits.map((ex, i) => {
+        const prev = prevFd.exhibits[i];
+        return ex && !ex.dataUrl && ex.hasDataUrl && prev && prev.dataUrl
+          ? { ...ex, dataUrl: prev.dataUrl } : ex;
+      });
+    }
+  };
+  restoreHeavy(existing, out);
+  if (out.building && out.building.upper && existing.building &&
+      existing.building.upper) {
+    out.building = { ...out.building, upper: { ...out.building.upper } };
+    for (const [f, fd] of Object.entries(out.building.upper)) {
+      const copy = { ...fd };
+      restoreHeavy(existing.building.upper[f], copy);
+      out.building.upper[f] = copy;
+    }
+  }
   if (!out.building && existing.building) out.building = clone(existing.building);
   else if (out.building && existing.building && existing.building.upper) {
     // 階ごとに既存を下敷きにし、内装質感を送らない旧保存でも消えないようにする
@@ -371,6 +442,7 @@ export function sanitizeSpace(raw) {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),
       dataUrl: cleanDataUrl(bgm.dataUrl, ['audio'], 9 * 1024 * 1024),
+      hasDataUrl: bgm.hasDataUrl === true,
     },
     exhibits: emptyExhibits().map((d, i) => {
       const ex = (exhibits[i] && typeof exhibits[i] === 'object') ? exhibits[i] : {};
@@ -379,6 +451,7 @@ export function sanitizeSpace(raw) {
         url: cleanUrl(ex.url),
         imageUrl: cleanUrl(ex.imageUrl),
         dataUrl: cleanDataUrl(ex.dataUrl, ['image'], 4 * 1024 * 1024),
+        hasDataUrl: ex.hasDataUrl === true,
         color: cleanColor(ex.color, d.color),
       };
     }),
