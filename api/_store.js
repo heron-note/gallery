@@ -25,12 +25,22 @@ export function defaultSpace(name, owner, occupied) {
   return {
     name: name || '', owner: owner || '', occupied: occupied === true,
     sign: occupied ? (name || '') : '', wallColor: '#efe6d8',
+    // 街モードの建物外観。旧コードが読んでも展示は消えず、未知フィールドとして無視される。
+    // 質感IDが空文字は「自動」(クライアントが家番号・プリセットで割り当てる)
+    exterior: { v: 2, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: '', roofMaterial: '', parts: null },
+    // 内装の質感 (床材・壁材)。空文字は自動割り当て。
+    interior: { floorMaterial: '', wallMaterial: '' },
+    // 増築: floors=現在の階数 (1-3)。upper は2F/3Fの展示・壁紙・BGM。
+    // 減築しても upper は保持され、再増築で戻る。
+    building: { v: 1, floors: 1, upper: {} },
     bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits(),
   };
 }
 export function seedState() {
   const room = defaultSpace('へろんの部屋', 'へろん', true);
   room.wallColor = '#f3e2c7';
+  room.exterior = { v: 2, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: 'plaster', roofMaterial: 'tile', parts: null };
+  room.interior = { floorMaterial: 'oak', wallMaterial: 'plaster' };
   room.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   room.exhibits = [
     { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
@@ -68,18 +78,85 @@ function cleanDataUrl(v, kinds, max) {
   return m && kinds.includes(m[1].toLowerCase().split('/')[0]) ? url : '';
 }
 const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLowerCase() : fallback);
-// 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
-// この形では受け付けないため、差分検証は構造的に行われる。
-export function sanitizeSpace(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const bgm = (raw.bgm && typeof raw.bgm === 'object') ? raw.bgm : {};
-  const exhibits = Array.isArray(raw.exhibits) ? raw.exhibits : [];
+// 建物外観の部品カタログID (クライアント側 PART_CATALOG と一致させる)。
+// 未知部品は捨てるが、建物自体は preset から生成されて表示される。
+export const BUILDING_PRESETS = ['gallery', 'cafe', 'house', 'shop'];
+// 質感ID (クライアント側の選択肢と一致させる)。未知IDは '' (自動) になる。
+export const WALL_MATERIALS = ['brick', 'wood', 'plaster', 'stone'];
+export const ROOF_MATERIALS = ['tile', 'shingle', 'metal'];
+export const FLOOR_MATERIALS = ['oak', 'walnut', 'parquet', 'stonefloor'];
+export const INTERIOR_WALL_MATERIALS = ['plaster', 'cloth', 'brick', 'wood'];
+export function sanitizeInterior(raw) {
+  const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   return {
-    name: cleanText(raw.name, 60),
-    owner: cleanText(raw.owner, 40),
-    occupied: raw.occupied === true,
-    sign: cleanText(raw.sign, 60),
-    wallColor: cleanColor(raw.wallColor, '#efe6d8'),
+    floorMaterial: FLOOR_MATERIALS.includes(e.floorMaterial) ? e.floorMaterial : '',
+    wallMaterial: INTERIOR_WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
+  };
+}
+export const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
+  'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
+  'planter', 'lamp'];
+export function sanitizeBuildingParts(raw) {
+  if (!Array.isArray(raw)) return null;
+  const num = (v, lo, hi, dflt) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  const vec = (v, lo, hi, dflt) => [0, 1, 2].map((i) =>
+    num(Array.isArray(v) ? v[i] : undefined, lo, hi, dflt[i]));
+  const parts = [];
+  for (const item of raw.slice(0, 96)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    if (!BUILDING_PART_IDS.includes(item.part)) continue;
+    parts.push({
+      part: item.part,
+      variant: /^[a-z0-9-]{1,24}$/.test(item.variant || '') ? item.variant : '',
+      color: /^#[0-9a-fA-F]{6}$/.test(item.color || '') ? item.color.toLowerCase() : '',
+      // at: x/z は敷地内、y は3階建ての屋根まで。scale は壁の実寸まで許す
+      at: [num(Array.isArray(item.at) ? item.at[0] : undefined, -6, 6, 0),
+        num(Array.isArray(item.at) ? item.at[1] : undefined, -1, 14, 0),
+        num(Array.isArray(item.at) ? item.at[2] : undefined, -6, 6, 0)],
+      scale: [num(Array.isArray(item.scale) ? item.scale[0] : undefined, 0.1, 8, 1),
+        num(Array.isArray(item.scale) ? item.scale[1] : undefined, 0.1, 4, 1),
+        num(Array.isArray(item.scale) ? item.scale[2] : undefined, 0.1, 9, 1)],
+      ry: num(item.ry, -Math.PI, Math.PI, 0),
+    });
+  }
+  return parts.length ? parts : null;
+}
+export function sanitizeExterior(raw) {
+  const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  return {
+    v: 2,
+    preset: BUILDING_PRESETS.includes(e.preset) ? e.preset : 'gallery',
+    wallColor: cleanColor(e.wallColor, '#f7e3c3'),
+    roofColor: cleanColor(e.roofColor, '#e07856'),
+    roofStyle: ['gable', 'hip', 'flat'].includes(e.roofStyle) ? e.roofStyle : 'gable',
+    wallMaterial: WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
+    roofMaterial: ROOF_MATERIALS.includes(e.roofMaterial) ? e.roofMaterial : '',
+    options: sanitizeExteriorOptions(e.options),
+    parts: sanitizeBuildingParts(e.parts),
+  };
+}
+export const MAX_BUILDING_FLOORS = 3;
+function sanitizeExteriorOptions(raw) {
+  const o = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
+  return {
+    awning: pick(o.awning, ['standard', 'wide', 'striped', 'none'], 'standard'),
+    window: pick(o.window, ['standard', 'large', 'round', 'small'], 'standard'),
+    fence: pick(o.fence, ['none', 'wood', 'hedge'], 'none'),
+  };
+}
+function sanitizeFloorData(raw) {
+  const f = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const bgm = (f.bgm && typeof f.bgm === 'object') ? f.bgm : {};
+  const exhibits = Array.isArray(f.exhibits) ? f.exhibits : [];
+  return {
+    wallColor: cleanColor(f.wallColor, ''),
+    // 階ごとの床材・壁材。無い場合は null (1階の内装を継承)
+    interior: (f.interior && typeof f.interior === 'object' && !Array.isArray(f.interior))
+      ? sanitizeInterior(f.interior) : null,
     bgm: {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),
@@ -96,6 +173,109 @@ export function sanitizeSpace(raw) {
       };
     }),
   };
+}
+// 増築データ。floors は1-3に丸める。upper (2F/3F) は floors より上の階も
+// 保持する (減築で展示を消さない)。未知形式でも1階建てとして読める。
+export function sanitizeBuilding(raw) {
+  const b = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const upperRaw = (b.upper && typeof b.upper === 'object' && !Array.isArray(b.upper))
+    ? b.upper : {};
+  const upper = {};
+  for (let f = 2; f <= MAX_BUILDING_FLOORS; f++) {
+    if (upperRaw[String(f)] && typeof upperRaw[String(f)] === 'object') {
+      upper[String(f)] = sanitizeFloorData(upperRaw[String(f)]);
+    }
+  }
+  const floors = Math.trunc(Number(b.floors));
+  return {
+    v: 1,
+    floors: floors >= 1 && floors <= MAX_BUILDING_FLOORS ? floors : 1,
+    upper,
+  };
+}
+// 旧クライアント (増築・外観を知らない) の保存で新フィールドが消えないよう、
+// 既存値とマージする。incoming に無い building/exterior は既存を保持し、
+// building.upper は階ごとに既存を下敷きにする (省略された階は消えない)。
+export function mergePreservedSpace(existing, incoming) {
+  if (!existing || typeof existing !== 'object') return incoming;
+  const out = { ...incoming };
+  if (!out.building && existing.building) out.building = clone(existing.building);
+  else if (out.building && existing.building && existing.building.upper) {
+    // 階ごとに既存を下敷きにし、内装質感を送らない旧保存でも消えないようにする
+    const upper = clone(existing.building.upper);
+    for (const [f, floorData] of Object.entries(out.building.upper || {})) {
+      const prev = upper[f] || {};
+      upper[f] = {
+        ...prev, ...floorData,
+        interior: (floorData && floorData.interior) || prev.interior || null,
+      };
+    }
+    out.building = { ...out.building, upper };
+  }
+  if (!out.exterior && existing.exterior) out.exterior = clone(existing.exterior);
+  else if (out.exterior && existing.exterior) {
+    out.exterior = { ...out.exterior };
+    // 質感を知らない旧保存 (空文字) では既存の質感を保持する
+    if (!out.exterior.wallMaterial && existing.exterior.wallMaterial) {
+      out.exterior.wallMaterial = existing.exterior.wallMaterial;
+    }
+    if (!out.exterior.roofMaterial && existing.exterior.roofMaterial) {
+      out.exterior.roofMaterial = existing.exterior.roofMaterial;
+    }
+    if (!out.exterior.parts && existing.exterior.parts &&
+        out.exterior.preset === existing.exterior.preset) {
+      // 部品列を送らない旧保存では既存部品を保持する
+      out.exterior.parts = clone(existing.exterior.parts);
+    }
+  }
+  if (!out.interior && existing.interior) out.interior = clone(existing.interior);
+  else if (out.interior && existing.interior) {
+    out.interior = {
+      floorMaterial: out.interior.floorMaterial || existing.interior.floorMaterial || '',
+      wallMaterial: out.interior.wallMaterial || existing.interior.wallMaterial || '',
+    };
+  }
+  return out;
+}
+// 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
+// この形では受け付けないため、差分検証は構造的に行われる。
+export function sanitizeSpace(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const bgm = (raw.bgm && typeof raw.bgm === 'object') ? raw.bgm : {};
+  const hasExterior = raw.exterior && typeof raw.exterior === 'object' && !Array.isArray(raw.exterior);
+  const hasBuilding = raw.building && typeof raw.building === 'object' && !Array.isArray(raw.building);
+  const hasInterior = raw.interior && typeof raw.interior === 'object' && !Array.isArray(raw.interior);
+  const exhibits = Array.isArray(raw.exhibits) ? raw.exhibits : [];
+  const out = {
+    name: cleanText(raw.name, 60),
+    owner: cleanText(raw.owner, 40),
+    occupied: raw.occupied === true,
+    sign: cleanText(raw.sign, 60),
+    wallColor: cleanColor(raw.wallColor, '#efe6d8'),
+    // 無い場合は undefined のままにし、putSpace のマージで既存値を保持する
+    exterior: hasExterior ? sanitizeExterior(raw.exterior) : undefined,
+    building: hasBuilding ? sanitizeBuilding(raw.building) : undefined,
+    interior: hasInterior ? sanitizeInterior(raw.interior) : undefined,
+    bgm: {
+      title: cleanText(bgm.title, 120),
+      url: cleanUrl(bgm.url),
+      dataUrl: cleanDataUrl(bgm.dataUrl, ['audio'], 9 * 1024 * 1024),
+    },
+    exhibits: emptyExhibits().map((d, i) => {
+      const ex = (exhibits[i] && typeof exhibits[i] === 'object') ? exhibits[i] : {};
+      return {
+        title: cleanText(ex.title, 160),
+        url: cleanUrl(ex.url),
+        imageUrl: cleanUrl(ex.imageUrl),
+        dataUrl: cleanDataUrl(ex.dataUrl, ['image'], 4 * 1024 * 1024),
+        color: cleanColor(ex.color, d.color),
+      };
+    }),
+  };
+  if (!out.exterior) delete out.exterior;
+  if (!out.building) delete out.building;
+  if (!out.interior) delete out.interior;
+  return out;
 }
 
 function accountFromRow(r, includeHash) {
@@ -184,6 +364,10 @@ class NeonStore {
         await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS cam_dist double precision NOT NULL DEFAULT 6.2`;
         await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS first_person boolean NOT NULL DEFAULT false`;
         await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS touring boolean NOT NULL DEFAULT false`;
+        // 街の増築対応: y=高さ、zone=在室区画 (town / bld-...:階)。
+        // 建物・階が違う相手とは在室・チャットを混ぜない。
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS y double precision NOT NULL DEFAULT 0`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS zone text NOT NULL DEFAULT ''`;
         await sql`CREATE TABLE IF NOT EXISTS follow_tokens (
           token_hash text PRIMARY KEY, user_key text NOT NULL, account_id text,
           presence_session_id text, expires_at timestamptz NOT NULL,
@@ -201,6 +385,7 @@ class NeonStore {
           ON chat_messages (created_at)`;
         await sql`CREATE INDEX IF NOT EXISTS chat_messages_session_idx
           ON chat_messages (session_id, created_at)`;
+        await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS zone text NOT NULL DEFAULT ''`;
         await sql`INSERT INTO kv (key, value) VALUES (${STATE_KEY}, ${JSON.stringify(seedState())}::jsonb)
           ON CONFLICT (key) DO NOTHING`;
       })().catch((e) => { this.ready = null; throw e; });
@@ -217,6 +402,13 @@ class NeonStore {
   async putSpace(kind, id, space) {
     await this.ensure();
     const section = kind === 'room' ? 'rooms' : 'booths';
+    // 旧クライアント保存で増築・外観が消えないよう既存値とマージする
+    const current = await this.getState();
+    const existing = current.state[section] && current.state[section][id];
+    space = mergePreservedSpace(existing, space);
+    if (kind === 'room' && !space.building) space.building = { v: 1, floors: 1, upper: {} };
+    if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
+    if (!space.interior) space.interior = sanitizeInterior(null);
     const rows = await this.sql`
       UPDATE kv SET value = jsonb_set(
         jsonb_set(value, ARRAY[${section}], COALESCE(value -> ${section}, '{}'::jsonb), true),
@@ -518,7 +710,8 @@ class NeonStore {
       WHERE user_key = ${userKey} AND revoked_at IS NULL AND expires_at > now() LIMIT 1`;
     const targets = await sql`
       SELECT session_id, name, avatar, floor, x, z, yaw, moving,
-             pitch, cam_yaw, cam_dist, first_person, touring, updated_at
+             pitch, cam_yaw, cam_dist, first_person, touring, updated_at,
+             COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone
       FROM presence WHERE account_hash = ${accountHash}
         AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
       ORDER BY updated_at DESC LIMIT 1`;
@@ -540,14 +733,17 @@ class NeonStore {
     }
     const target = {
       sessionId: targetRow.session_id, name: targetRow.name, avatar: targetRow.avatar,
-      floor: targetRow.floor, x: targetRow.x, z: targetRow.z, yaw: targetRow.yaw,
+      floor: targetRow.floor, x: targetRow.x, y: targetRow.y || 0, z: targetRow.z,
+      zone: targetRow.zone || '', yaw: targetRow.yaw,
       moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.cam_yaw,
       camDist: targetRow.cam_dist, firstPerson: targetRow.first_person,
       touring: targetRow.touring,
     };
     const peers = await sql`
-      SELECT session_id, name, avatar, floor, x, z, yaw, moving FROM presence
+      SELECT session_id, name, avatar, floor, x, z, yaw, moving,
+             COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone FROM presence
       WHERE session_id <> ${target.sessionId} AND floor = ${target.floor}
+        AND COALESCE(zone, '') = ${target.zone || ''}
         AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
         AND account_hash IS DISTINCT FROM ${accountHash}
       ORDER BY updated_at DESC LIMIT 100`;
@@ -557,7 +753,7 @@ class NeonStore {
     const chats = input.lastChatId < 0 ? [] : await sql`
       SELECT id, session_id, name, text FROM chat_messages
       WHERE id > ${input.lastChatId} AND session_id <> ${target.sessionId}
-        AND floor = ${target.floor}
+        AND floor = ${target.floor} AND COALESCE(zone, '') = ${target.zone || ''}
         AND (x - ${target.x}) * (x - ${target.x}) + (z - ${target.z}) * (z - ${target.z})
             <= ${CHAT_RADIUS * CHAT_RADIUS}
         AND created_at > now() - interval '20 seconds'
@@ -566,7 +762,7 @@ class NeonStore {
       ok: true, source: 'neon', follow: { status: 'active', target },
       peers: peers.map((pp) => ({
         sessionId: pp.session_id, name: pp.name, avatar: pp.avatar, floor: pp.floor,
-        x: pp.x, z: pp.z, yaw: pp.yaw, moving: pp.moving,
+        x: pp.x, y: pp.y || 0, z: pp.z, zone: pp.zone || '', yaw: pp.yaw, moving: pp.moving,
       })),
       chats: chats.map((c) => ({
         id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
@@ -596,14 +792,15 @@ class NeonStore {
     }
     queries.push(sql`INSERT INTO presence
       (session_id, name, avatar, floor, x, z, yaw, moving, account_hash,
-       pitch, cam_yaw, cam_dist, first_person, touring, updated_at)
+       pitch, cam_yaw, cam_dist, first_person, touring, y, zone, updated_at)
       VALUES (${input.sessionId}, ${input.name}, ${JSON.stringify(input.avatar)}::jsonb,
               ${input.floor}, ${input.x}, ${input.z}, ${input.yaw}, ${input.moving},
               ${accountHash || null}, ${input.pitch}, ${input.camYaw}, ${input.camDist},
-              ${input.firstPerson}, ${input.touring}, now())
+              ${input.firstPerson}, ${input.touring}, ${input.y || 0}, ${input.zone || ''}, now())
       ON CONFLICT (session_id) DO UPDATE SET
         name = EXCLUDED.name, avatar = EXCLUDED.avatar, floor = EXCLUDED.floor,
-        x = EXCLUDED.x, z = EXCLUDED.z, yaw = EXCLUDED.yaw,
+        x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, zone = EXCLUDED.zone,
+        yaw = EXCLUDED.yaw,
         moving = EXCLUDED.moving, account_hash = EXCLUDED.account_hash,
         pitch = EXCLUDED.pitch, cam_yaw = EXCLUDED.cam_yaw, cam_dist = EXCLUDED.cam_dist,
         first_person = EXCLUDED.first_person, touring = EXCLUDED.touring,
@@ -617,9 +814,9 @@ class NeonStore {
     if (input.chatText) {
       chatIndex = queries.length;
       queries.push(sql`
-        INSERT INTO chat_messages (session_id, name, text, floor, x, z)
+        INSERT INTO chat_messages (session_id, name, text, floor, x, z, zone)
         SELECT ${input.sessionId}, ${input.name}, ${input.chatText},
-               ${input.floor}, ${input.x}, ${input.z}
+               ${input.floor}, ${input.x}, ${input.z}, ${input.zone || ''}
         WHERE NOT EXISTS (
           SELECT 1 FROM chat_messages WHERE session_id = ${input.sessionId}
             AND created_at > now() - (${CHAT_MIN_INTERVAL_MS} * interval '1 millisecond'))
@@ -629,8 +826,10 @@ class NeonStore {
     }
     const peersIndex = queries.length;
     queries.push(sql`
-      SELECT session_id, name, avatar, floor, x, z, yaw, moving FROM presence
+      SELECT session_id, name, avatar, floor, x, z, yaw, moving,
+             COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone FROM presence
       WHERE session_id <> ${input.sessionId} AND floor = ${input.floor}
+        AND COALESCE(zone, '') = ${input.zone || ''}
         AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
         AND (${accountHash || null}::text IS NULL OR account_hash IS DISTINCT FROM ${accountHash || null})
       ORDER BY updated_at DESC LIMIT 100`);
@@ -645,7 +844,7 @@ class NeonStore {
       queries.push(sql`
         SELECT id, session_id, name, text FROM chat_messages
         WHERE id > ${input.lastChatId} AND session_id <> ${input.sessionId}
-          AND floor = ${input.floor}
+          AND floor = ${input.floor} AND COALESCE(zone, '') = ${input.zone || ''}
           AND (x - ${input.x}) * (x - ${input.x}) + (z - ${input.z}) * (z - ${input.z})
               <= ${CHAT_RADIUS * CHAT_RADIUS}
           AND created_at > now() - interval '20 seconds'
@@ -663,7 +862,7 @@ class NeonStore {
       followers: results[followersIndex][0].n,
       peers: results[peersIndex].map((p) => ({
         sessionId: p.session_id, name: p.name, avatar: p.avatar, floor: p.floor,
-        x: p.x, z: p.z, yaw: p.yaw, moving: p.moving,
+        x: p.x, y: p.y || 0, z: p.z, zone: p.zone || '', yaw: p.yaw, moving: p.moving,
       })),
       chats: (chatsIndex >= 0 ? results[chatsIndex] : []).map((c) => ({
         id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
@@ -698,6 +897,10 @@ class MemoryStore {
   async putSpace(kind, id, space) {
     const section = kind === 'room' ? 'rooms' : 'booths';
     if (!this.state[section]) this.state[section] = {};
+    space = mergePreservedSpace(this.state[section][id], space);
+    if (kind === 'room' && !space.building) space.building = { v: 1, floors: 1, upper: {} };
+    if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
+    if (!space.interior) space.interior = sanitizeInterior(null);
     this.state[section][id] = clone(space);
     return stripPersonal(clone(this.state));
   }
@@ -935,7 +1138,8 @@ class MemoryStore {
     }
     const target = {
       sessionId: targetRow.sessionId, name: targetRow.name, avatar: targetRow.avatar,
-      floor: targetRow.floor, x: targetRow.x, z: targetRow.z, yaw: targetRow.yaw,
+      floor: targetRow.floor, x: targetRow.x, y: targetRow.y || 0, z: targetRow.z,
+      zone: targetRow.zone || '', yaw: targetRow.yaw,
       moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.camYaw,
       camDist: targetRow.camDist, firstPerson: targetRow.firstPerson,
       touring: targetRow.touring,
@@ -944,15 +1148,16 @@ class MemoryStore {
       .filter((pp) => now - pp.updatedAt <= PRESENCE_VISIBLE_SEC * 1000);
     const peers = visible
       .filter((pp) => pp.sessionId !== target.sessionId && pp.floor === target.floor &&
-        pp.accountHash !== accountHash)
+        (pp.zone || '') === (target.zone || '') && pp.accountHash !== accountHash)
       .slice(0, 100)
       .map((pp) => ({
         sessionId: pp.sessionId, name: pp.name, avatar: pp.avatar, floor: pp.floor,
-        x: pp.x, z: pp.z, yaw: pp.yaw, moving: pp.moving,
+        x: pp.x, y: pp.y || 0, z: pp.z, zone: pp.zone || '', yaw: pp.yaw, moving: pp.moving,
       }));
     const chats = input.lastChatId < 0 ? [] : this.chats
       .filter((c) => c.id > input.lastChatId && c.sessionId !== target.sessionId &&
-        c.floor === target.floor && now - c.createdAt < 20 * 1000 &&
+        c.floor === target.floor && (c.zone || '') === (target.zone || '') &&
+        now - c.createdAt < 20 * 1000 &&
         (c.x - target.x) ** 2 + (c.z - target.z) ** 2 <= CHAT_RADIUS * CHAT_RADIUS)
       .slice(0, 50)
       .map((c) => ({ id: c.id, sessionId: c.sessionId, name: c.name, text: c.text }));
@@ -991,7 +1196,8 @@ class MemoryStore {
       if (now - last >= CHAT_MIN_INTERVAL_MS && recent < CHAT_MAX_PER_MINUTE) {
         this.chats.push({
           id: this.nextChatId++, sessionId: input.sessionId, name: input.name,
-          text: input.chatText, floor: input.floor, x: input.x, z: input.z, createdAt: now,
+          text: input.chatText, floor: input.floor, x: input.x, z: input.z,
+          zone: input.zone || '', createdAt: now,
         });
         chatAccepted = true;
       }
@@ -1000,16 +1206,18 @@ class MemoryStore {
       .filter((p) => now - p.updatedAt <= PRESENCE_VISIBLE_SEC * 1000);
     const peers = visible
       .filter((p) => p.sessionId !== input.sessionId && p.floor === input.floor &&
+        (p.zone || '') === (input.zone || '') &&
         (!accountHash || p.accountHash !== accountHash))
       .slice(0, 100)
       .map((p) => ({
         sessionId: p.sessionId, name: p.name, avatar: p.avatar, floor: p.floor,
-        x: p.x, z: p.z, yaw: p.yaw, moving: p.moving,
+        x: p.x, y: p.y || 0, z: p.z, zone: p.zone || '', yaw: p.yaw, moving: p.moving,
       }));
     const latestChatId = this.chats.length ? this.chats[this.chats.length - 1].id : 0;
     const chats = input.lastChatId < 0 ? [] : this.chats
       .filter((c) => c.id > input.lastChatId && c.sessionId !== input.sessionId &&
-        c.floor === input.floor && now - c.createdAt < 20 * 1000 &&
+        c.floor === input.floor && (c.zone || '') === (input.zone || '') &&
+        now - c.createdAt < 20 * 1000 &&
         (c.x - input.x) ** 2 + (c.z - input.z) ** 2 <= CHAT_RADIUS * CHAT_RADIUS)
       .slice(0, 50)
       .map((c) => ({ id: c.id, sessionId: c.sessionId, name: c.name, text: c.text }));
