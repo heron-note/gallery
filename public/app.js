@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-house1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-house1';
-import { skyStateAt } from './sky-time.js?v=20261218-house1';
+} from './town-layout.js?v=20261218-fb1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-fb1';
+import { skyStateAt } from './sky-time.js?v=20261218-fb1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-house1';
+} from './town-life.js?v=20261218-fb1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-house1';
+} from './avatar-catalog.js?v=20261218-fb1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-house1';
+} from './asset-manifest.js?v=20261218-fb1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-house1';
+const BOOT_VERSION = '20261218-fb1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -9516,6 +9516,9 @@ async function openLogin() {
       html += authUser.googleLinked
         ? '<button class="btn" id="btnUnlinkGoogle">Google連携を解除</button>'
         : '<span id="linkGoogleBtn"></span>';
+      html += authUser.facebookLinked
+        ? '<button class="btn" id="btnUnlinkFacebook">Facebook連携を解除</button>'
+        : '<button class="btn hidden" id="btnLinkFacebook">Facebookを連携</button>';
     }
     if (authSessionExpired) html += '<button class="btn primary" id="btnRelogin">再ログイン</button>';
     html += '<button class="btn" id="btnLogout">ログアウト</button></div>';
@@ -9543,6 +9546,27 @@ async function openLogin() {
         openLogin();
       } else toast('解除に失敗しました');
     });
+    const unlinkFb = $('btnUnlinkFacebook');
+    if (unlinkFb) unlinkFb.addEventListener('click', async () => {
+      if (!window.confirm('Facebook連携を解除しますか。')) return;
+      const { data } = await authApi('/api/profile', { action: 'unlink-facebook' });
+      if (data.ok) {
+        setAuthUser(Object.assign({}, authUser, data.user,
+          { sessionToken: authUser.sessionToken }));
+        toast('Facebook連携を解除しました');
+        openLogin();
+      } else toast('解除に失敗しました');
+    });
+    const linkFb = $('btnLinkFacebook');
+    if (linkFb) {
+      fetch('/api/config').then((r) => r.json()).then((cfg) => {
+        if (cfg.facebookConfigured) linkFb.classList.remove('hidden');
+      }).catch(() => {});
+      linkFb.addEventListener('click', () => {
+        location.href = '/api/facebook?action=start&mode=link&session=' +
+          encodeURIComponent(authUser.sessionToken || '');
+      });
+    }
     const linkBtn = $('linkGoogleBtn');
     if (linkBtn) {
       renderGoogleButton(linkBtn, async (resp) => {
@@ -9601,6 +9625,11 @@ async function openLogin() {
       'メールアドレスは保存も表示もされません。</p>' : '') +
     '<p class="muted"><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
     '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>' +
+    (cfg.facebookConfigured
+      ? '<h3>Facebookでログイン</h3><div class="btn-row">' +
+        '<button class="btn" id="facebookBtn">Facebookでログイン</button></div>' +
+        '<p class="muted">Facebookログインでも空き家を選んで持てます。' +
+        'メールアドレスや実名は取得も保存もされません。</p>' : '') +
     (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
   $('passwordLoginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -9620,6 +9649,10 @@ async function openLogin() {
       }
     });
   }
+  const fbBtn = $('facebookBtn');
+  if (fbBtn) fbBtn.addEventListener('click', () => {
+    location.href = '/api/facebook?action=start';
+  });
   if (cfg.appleClientId) $('appleBtn').addEventListener('click', () => {
     const redirect = cfg.appleRedirectUri || (location.origin + location.pathname);
     const url = 'https://appleid.apple.com/auth/authorize?response_type=code%20id_token' +
@@ -9753,6 +9786,17 @@ $('btnFollowLogin').addEventListener('click', async () => {
   history.replaceState(null, '', location.pathname + location.search);
 })();
 setAuthUser(authUser);
+if (pendingFacebookLogin && pendingFacebookLogin.sessionToken) {
+  const fbData = pendingFacebookLogin;
+  pendingFacebookLogin = null;
+  setTimeout(async () => {
+    await handleAuthSuccess({
+      sessionToken: fbData.sessionToken, user: fbData.user,
+      profile: fbData.profile,
+    });
+    toast('Facebookでログインしました');
+  }, 600);
+}
 
 /* ---------------- 計測用 ---------------- */
 window.__galleryPerf = {

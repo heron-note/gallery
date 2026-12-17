@@ -353,6 +353,20 @@ export default async function handler(req, res) {
       return;
     }
 
+    if (action === 'unlink-facebook') {
+      if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
+      await store.unlinkIdentity(session.account.accountId, 'Facebook');
+      const account = await store.getAccountById(session.account.accountId);
+      send(res, 200, {
+        ok: true,
+        user: publicUser({
+          provider: 'ID/pass', name: account.displayName, sub: '',
+          superuser: session.superuser, account,
+        }),
+      });
+      return;
+    }
+
     if (action === 'unlink-google') {
       if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
       await store.unlinkIdentity(session.account.accountId, 'Google');

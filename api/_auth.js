@@ -201,6 +201,7 @@ export function publicUser({ provider, name, sub, superuser, account }) {
     displayName: account ? account.displayName : null,
     roomId: account ? account.roomId : null,
     googleLinked: account ? account.googleLinked === true : false,
+    facebookLinked: account ? account.facebookLinked === true : false,
     needsHouse: !!(account && !account.roomId && account.status === 'active'),
   };
 }

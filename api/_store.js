@@ -469,6 +469,7 @@ function accountFromRow(r, includeHash) {
     memo: r.memo || '', roomId: r.room_id || null,
     releasedRoomId: r.released_room_id || null, status: r.status,
     googleLinked: r.google_linked === true,
+    facebookLinked: r.facebook_linked === true,
     banReason: r.ban_reason || '', bannedAt: r.banned_at || null,
     bannedBy: r.banned_by || '',
     createdAt: r.created_at || null, lastLoginAt: r.last_login_at || null,
@@ -552,6 +553,9 @@ class NeonStore {
         await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ban_reason text NOT NULL DEFAULT ''`;
         await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS banned_at timestamptz`;
         await sql`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS banned_by text NOT NULL DEFAULT ''`;
+        await sql`CREATE TABLE IF NOT EXISTS data_deletion_requests (
+          code text PRIMARY KEY, status text NOT NULL DEFAULT 'completed',
+          created_at timestamptz NOT NULL DEFAULT now())`;
         await sql`CREATE TABLE IF NOT EXISTS mcp_tokens (
           token_id text PRIMARY KEY, token_hash text NOT NULL UNIQUE,
           account_id text, is_superuser boolean NOT NULL DEFAULT false,
@@ -670,7 +674,9 @@ class NeonStore {
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
              a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
-                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked,
+             EXISTS (SELECT 1 FROM account_identities i2
+                     WHERE i2.account_id = a.account_id AND i2.provider = 'Facebook') AS facebook_linked
       FROM user_sessions s
       LEFT JOIN accounts a ON a.account_id = s.account_id
       WHERE s.token_hash = ${hashToken(token)}`;
@@ -716,7 +722,9 @@ class NeonStore {
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
              a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
-                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked,
+             EXISTS (SELECT 1 FROM account_identities i2
+                     WHERE i2.account_id = a.account_id AND i2.provider = 'Facebook') AS facebook_linked
       FROM accounts a WHERE a.login_id = ${loginId}`;
     return rows.length ? accountFromRow(rows[0], true) : null;
   }
@@ -726,7 +734,9 @@ class NeonStore {
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
              a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
-                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked,
+             EXISTS (SELECT 1 FROM account_identities i2
+                     WHERE i2.account_id = a.account_id AND i2.provider = 'Facebook') AS facebook_linked
       FROM accounts a WHERE a.account_id = ${accountId}`;
     return rows.length ? accountFromRow(rows[0], true) : null;
   }
@@ -736,7 +746,9 @@ class NeonStore {
              a.room_id, a.released_room_id, a.status, a.created_at, a.last_login_at,
              a.password_changed_at, a.ban_reason, a.banned_at, a.banned_by,
              EXISTS (SELECT 1 FROM account_identities i
-                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked
+                     WHERE i.account_id = a.account_id AND i.provider = 'Google') AS google_linked,
+             EXISTS (SELECT 1 FROM account_identities i2
+                     WHERE i2.account_id = a.account_id AND i2.provider = 'Facebook') AS facebook_linked
       FROM accounts a ORDER BY a.created_at ASC`;
     return rows.map((r) => accountFromRow(r, false));
   }
@@ -869,6 +881,48 @@ class NeonStore {
         WHERE account_id = ${accountId} AND status = 'banned'`;
     }
     return this.getAccountById(accountId);
+  }
+
+  // データ削除要求: 家を空き家に戻して設定クリア、プロフィール・
+  // セッション・MCPトークン・連携・アカウントを削除する。
+  async deleteAccountData(accountId) {
+    await this.ensure();
+    const account = await this.getAccountById(accountId);
+    if (!account) return { deleted: false };
+    const roomId = account.roomId;
+    const cleared = roomId ? defaultSpace('部屋' + roomId, '', false) : null;
+    const sql = this.sql;
+    const queries = [
+      sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+      sql`DELETE FROM mcp_tokens WHERE account_id = ${accountId}`,
+      sql`DELETE FROM user_sessions WHERE account_id = ${accountId}`,
+      sql`DELETE FROM user_profiles WHERE user_key = ${'account:' + accountId}`,
+      sql`DELETE FROM presence WHERE account_hash = ${accountHashOf('account:' + accountId)}`,
+      sql`DELETE FROM account_identities WHERE account_id = ${accountId}`,
+      sql`DELETE FROM accounts WHERE account_id = ${accountId}`,
+    ];
+    if (roomId) {
+      queries.push(sql`UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+        ARRAY['rooms', ${roomId}], ${JSON.stringify(cleared)}::jsonb, true)
+        WHERE key = ${STATE_KEY}`);
+    }
+    await sql.transaction(queries);
+    return { deleted: true, roomId };
+  }
+  async recordDeletionRequest(code) {
+    await this.ensure();
+    await this.sql`INSERT INTO data_deletion_requests (code, status)
+      VALUES (${code}, 'completed') ON CONFLICT (code) DO NOTHING`;
+    return { code, status: 'completed' };
+  }
+  async getDeletionRequest(code) {
+    await this.ensure();
+    const rows = await this.sql`SELECT code, status, created_at
+      FROM data_deletion_requests WHERE code = ${code}`;
+    return rows.length
+      ? { code: rows[0].code, status: rows[0].status, createdAt: rows[0].created_at }
+      : null;
   }
   async updateAccountPassword(accountId, passwordHash) {
     await this.ensure();
@@ -1413,6 +1467,8 @@ class MemoryStore {
       status: a.status,
       googleLinked: [...this.identities.values()]
         .some((i) => i.accountId === a.accountId && i.provider === 'Google'),
+      facebookLinked: [...this.identities.values()]
+        .some((i) => i.accountId === a.accountId && i.provider === 'Facebook'),
       banReason: a.banReason || '', bannedAt: a.bannedAt || null,
       bannedBy: a.bannedBy || '',
       createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
@@ -1554,6 +1610,38 @@ class MemoryStore {
       a.status = 'active'; a.banReason = ''; a.bannedAt = null; a.bannedBy = '';
     }
     return this.accountView(a, false);
+  }
+
+  async deleteAccountData(accountId) {
+    const a = this.accounts.get(accountId);
+    if (!a) return { deleted: false };
+    const roomId = a.roomId;
+    if (roomId) {
+      this.state.rooms[roomId] = defaultSpace('部屋' + roomId, '', false);
+    }
+    for (const [k, v] of this.mcpTokens) {
+      if (v.accountId === accountId) this.mcpTokens.delete(k);
+    }
+    for (const [k, v] of this.sessions) {
+      if (v.accountId === accountId) this.sessions.delete(k);
+    }
+    this.profiles.delete('account:' + accountId);
+    for (const [k, v] of this.identities) {
+      if (v.accountId === accountId) this.identities.delete(k);
+    }
+    this.accounts.delete(accountId);
+    return { deleted: true, roomId };
+  }
+  async recordDeletionRequest(code) {
+    if (!this.deletionRequests) this.deletionRequests = new Map();
+    if (!this.deletionRequests.has(code)) {
+      this.deletionRequests.set(code,
+        { code, status: 'completed', createdAt: new Date().toISOString() });
+    }
+    return this.deletionRequests.get(code);
+  }
+  async getDeletionRequest(code) {
+    return (this.deletionRequests && this.deletionRequests.get(code)) || null;
   }
   async updateAccountPassword(accountId, passwordHash) {
     const a = this.accounts.get(accountId);

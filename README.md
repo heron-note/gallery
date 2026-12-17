@@ -553,3 +553,39 @@ Google Cloud の OAuth 同意画面・認証情報へ、本番URLで登録する
 `vercel.app` のまま表示されるため、独自ドメインが通ったら
 差し替えるのが望ましい。公開切り替え (同意画面の「公開」) と
 main へのマージは、確認後に別途行う。
+
+## Facebookログイン (Meta)
+
+Googleと同じ扱い: ログインでアカウントが作られ、家がなければ地図から
+空き家を選んで持てる。1アカウント1家、BAN・同時ログイン後勝ち・
+追従・録画は共通。ID・パスワード／Google連携済みアカウントへ
+Facebookを連携・解除でき、同じ家とプロフィールを使う。
+
+- 認証はサーバー側検証: 認可コード交換 → `debug_token` で
+  自アプリ向け・有効を確認 → 識別子のみ取得。state で往復の
+  すり替えを防ぐ。scope は `public_profile` のみで、
+  メールアドレスや実名は取得・保存・表示しない。
+- 環境変数 `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET` で受け取る
+  (秘密はコード・READMEに書かない)。未設定の間はボタンを表示しない。
+- データ削除: `POST /api/facebook?action=data-deletion` が
+  Metaの signed_request を検証し、家を空き家に戻して設定クリア、
+  プロフィール・セッション・MCPトークン・連携・アカウントを削除して
+  確認コード付き状況URL (`/data-deletion?code=...`) を返す。
+
+Meta側で作るもの (公開用は本番URLで登録、開発版URLを使わない):
+
+- Metaアプリ (Facebookログイン製品を追加)
+- アプリドメイン: `gallery-ruby-seven.vercel.app`
+  (独自ドメインが通ったら `gallery.heron-note.com` へ差し替え)
+- 有効な OAuth リダイレクト URI:
+  `https://gallery-ruby-seven.vercel.app/api/facebook?action=callback`
+  (開発確認用に develop プレビューの同じパスも追加してよい)
+- プライバシーポリシー URL:
+  `https://gallery-ruby-seven.vercel.app/privacy`
+- データ削除コールバック URL:
+  `https://gallery-ruby-seven.vercel.app/api/facebook?action=data-deletion`
+- データ削除の説明ページ:
+  `https://gallery-ruby-seven.vercel.app/data-deletion`
+- 必要な設定値: アプリIDとアプリシークレットを Vercel の
+  環境変数 `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET`
+  (Production と Preview) に入れる。公開切り替えは確認後に別途。
