@@ -60,7 +60,10 @@ function parseInput(body) {
   return {
     sessionId, name, avatar,
     floor: Math.min(11, Math.max(1, Math.trunc(Number(body.floor)) || 1)), // 11=街
-    x: clampNum(x, -80, 80, 0), z: clampNum(z, -80, 80, 0),
+    x: clampNum(x, -160, 160, 0), z: clampNum(z, -160, 160, 0),
+    y: clampNum(body.y, 0, 14, 0),
+    // 在室区画: ''=展示室ビル、'town'=街の屋外、'bld-...:階'=建物内
+    zone: /^[A-Za-z0-9:_-]{0,64}$/.test(String(body.zone || '')) ? String(body.zone || '') : '',
     yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
     moving: body.moving === true,
     pitch: clampNum(body.pitch, -0.15, 1.15, 0.32),

@@ -33,8 +33,8 @@ function unitChecks() {
   assert.equal(ext.parts[1].variant, 'striped');
   assert.equal(ext.parts[2].variant, '');
   assert.equal(ext.parts[2].color, '');
-  assert.deepEqual(ext.parts[2].at, [6, -5, 0]);
-  assert.deepEqual(ext.parts[2].scale, [3, 0.1, 1]);
+  assert.deepEqual(ext.parts[2].at, [6, -1, 0]);
+  assert.deepEqual(ext.parts[2].scale, [8, 0.1, 1]);
   assert.ok(Math.abs(ext.parts[2].ry - Math.PI) < 1e-9);
 
   // 未知プリセット・不正色は既定へ
@@ -44,9 +44,9 @@ function unitChecks() {
 
   // 部品数が多すぎても上限で切る
   const many = sanitizeExterior({
-    parts: Array.from({ length: 200 }, () => ({ part: 'planter', at: [0, 0, 0] })),
+    parts: Array.from({ length: 300 }, () => ({ part: 'planter', at: [0, 0, 0] })),
   });
-  assert.equal(many.parts.length, 48);
+  assert.equal(many.parts.length, 96);
 
   // 部屋全体の検証でも exterior が保持され、展示が消えない
   const space = sanitizeSpace({

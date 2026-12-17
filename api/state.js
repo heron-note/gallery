@@ -49,7 +49,8 @@ export default async function handler(req, res) {
     const kind = edit && edit.kind;
     const id = edit && String(edit.id || '');
     const space = sanitizeSpace(edit && edit.space);
-    const validId = kind === 'room' ? /^\d{2}$/.test(id) && Number(id) >= 1 && Number(id) <= 75
+    // 部屋番号は将来の地区追加で75を超えられるよう3桁まで許す
+    const validId = kind === 'room' ? /^\d{2,3}$/.test(id) && Number(id) >= 1 && Number(id) <= 999
       : kind === 'booth' ? /^[a-z0-9-]{1,32}$/.test(id) : false;
     if (!validId || !space) { send(res, 400, { ok: false, reason: 'invalid-edit' }); return; }
 
