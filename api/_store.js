@@ -25,12 +25,15 @@ export function defaultSpace(name, owner, occupied) {
   return {
     name: name || '', owner: owner || '', occupied: occupied === true,
     sign: occupied ? (name || '') : '', wallColor: '#efe6d8',
+    // 街モードの建物外観。旧コードが読んでも展示は消えず、未知フィールドとして無視される。
+    exterior: { v: 2, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', parts: null },
     bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits(),
   };
 }
 export function seedState() {
   const room = defaultSpace('へろんの部屋', 'へろん', true);
   room.wallColor = '#f3e2c7';
+  room.exterior = { v: 2, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', parts: null };
   room.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   room.exhibits = [
     { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
@@ -68,11 +71,52 @@ function cleanDataUrl(v, kinds, max) {
   return m && kinds.includes(m[1].toLowerCase().split('/')[0]) ? url : '';
 }
 const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLowerCase() : fallback);
+// 建物外観の部品カタログID (クライアント側 PART_CATALOG と一致させる)。
+// 未知部品は捨てるが、建物自体は preset から生成されて表示される。
+export const BUILDING_PRESETS = ['gallery', 'cafe', 'house', 'shop'];
+export const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
+  'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
+  'planter', 'lamp'];
+export function sanitizeBuildingParts(raw) {
+  if (!Array.isArray(raw)) return null;
+  const num = (v, lo, hi, dflt) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  const vec = (v, lo, hi, dflt) => [0, 1, 2].map((i) =>
+    num(Array.isArray(v) ? v[i] : undefined, lo, hi, dflt[i]));
+  const parts = [];
+  for (const item of raw.slice(0, 48)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    if (!BUILDING_PART_IDS.includes(item.part)) continue;
+    parts.push({
+      part: item.part,
+      variant: /^[a-z0-9-]{1,24}$/.test(item.variant || '') ? item.variant : '',
+      color: /^#[0-9a-fA-F]{6}$/.test(item.color || '') ? item.color.toLowerCase() : '',
+      at: vec(item.at, -6, 6, [0, 0, 0]),
+      scale: vec(item.scale, 0.1, 3, [1, 1, 1]),
+      ry: num(item.ry, -Math.PI, Math.PI, 0),
+    });
+  }
+  return parts.length ? parts : null;
+}
+export function sanitizeExterior(raw) {
+  const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  return {
+    v: 2,
+    preset: BUILDING_PRESETS.includes(e.preset) ? e.preset : 'gallery',
+    wallColor: cleanColor(e.wallColor, '#f7e3c3'),
+    roofColor: cleanColor(e.roofColor, '#e07856'),
+    roofStyle: ['gable', 'hip', 'flat'].includes(e.roofStyle) ? e.roofStyle : 'gable',
+    parts: sanitizeBuildingParts(e.parts),
+  };
+}
 // 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
 // この形では受け付けないため、差分検証は構造的に行われる。
 export function sanitizeSpace(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const bgm = (raw.bgm && typeof raw.bgm === 'object') ? raw.bgm : {};
+  const exterior = (raw.exterior && typeof raw.exterior === 'object') ? raw.exterior : {};
   const exhibits = Array.isArray(raw.exhibits) ? raw.exhibits : [];
   return {
     name: cleanText(raw.name, 60),
@@ -80,6 +124,7 @@ export function sanitizeSpace(raw) {
     occupied: raw.occupied === true,
     sign: cleanText(raw.sign, 60),
     wallColor: cleanColor(raw.wallColor, '#efe6d8'),
+    exterior: sanitizeExterior(exterior),
     bgm: {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),

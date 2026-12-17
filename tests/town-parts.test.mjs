@@ -1,0 +1,132 @@
+// 街モード試作の検証: 建物部品データ形式 (未知部品・旧形式・範囲外値)、
+// 街 presence (floor=11) が展示室ビルと混ざらないこと。
+// 実アカウント・実DBは使わない (メモリストア + ローカルサーバー)。
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { sanitizeExterior, sanitizeSpace } from '../api/_store.js';
+
+function unitChecks() {
+  // 旧形式 (色と屋根形だけ) でも読める
+  const old = sanitizeExterior({
+    wallColor: '#AABBCC', roofColor: '#112233', roofStyle: 'hip',
+  });
+  assert.equal(old.v, 2);
+  assert.equal(old.wallColor, '#aabbcc');
+  assert.equal(old.roofStyle, 'hip');
+  assert.equal(old.parts, null);
+
+  // 部品列: 既知部品は保持、未知部品は捨てる、範囲外は丸める
+  const ext = sanitizeExterior({
+    preset: 'cafe', wallColor: '#fff0d6', roofColor: '#e07856',
+    roofStyle: 'gable',
+    parts: [
+      { part: 'wall', variant: '', color: '', at: [0, 1.7, 4], scale: [7, 3.4, 0.2], ry: 0 },
+      { part: 'awning', variant: 'striped', color: '#ff0000', at: [0, 2.62, -4.55], scale: [1, 1, 1], ry: 0 },
+      { part: 'seasonal-wreath-2099', variant: 'x', at: [0, 2, -4], scale: [1, 1, 1], ry: 0 },
+      { part: 'fence', variant: 'bad variant!', color: 'red', at: [99, -5, 0], scale: [99, 0, 1], ry: 99 },
+      'garbage',
+      null,
+    ],
+  });
+  assert.equal(ext.preset, 'cafe');
+  assert.equal(ext.parts.length, 3);
+  assert.equal(ext.parts[1].variant, 'striped');
+  assert.equal(ext.parts[2].variant, '');
+  assert.equal(ext.parts[2].color, '');
+  assert.deepEqual(ext.parts[2].at, [6, -5, 0]);
+  assert.deepEqual(ext.parts[2].scale, [3, 0.1, 1]);
+  assert.ok(Math.abs(ext.parts[2].ry - Math.PI) < 1e-9);
+
+  // 未知プリセット・不正色は既定へ
+  const fallback = sanitizeExterior({ preset: 'castle', wallColor: 'red' });
+  assert.equal(fallback.preset, 'gallery');
+  assert.equal(fallback.wallColor, '#f7e3c3');
+
+  // 部品数が多すぎても上限で切る
+  const many = sanitizeExterior({
+    parts: Array.from({ length: 200 }, () => ({ part: 'planter', at: [0, 0, 0] })),
+  });
+  assert.equal(many.parts.length, 48);
+
+  // 部屋全体の検証でも exterior が保持され、展示が消えない
+  const space = sanitizeSpace({
+    name: 'テスト部屋', owner: '誰か', occupied: true, sign: '看板',
+    wallColor: '#efe6d8',
+    exterior: {
+      v: 2, preset: 'shop', wallColor: '#ddeeff', roofColor: '#445566',
+      roofStyle: 'flat',
+      parts: [{ part: 'roof', variant: 'flat', at: [0, 0, 0], scale: [1, 1, 1], ry: 0 }],
+    },
+    bgm: { title: '', url: '', dataUrl: '' },
+    exhibits: [{ title: '作品', url: '', imageUrl: '', dataUrl: '', color: '#7fb3d5' }],
+  });
+  assert.equal(space.exterior.preset, 'shop');
+  assert.equal(space.exterior.parts[0].part, 'roof');
+  assert.equal(space.exhibits[0].title, '作品');
+  console.log('town unit checks ok');
+}
+
+const PORT = 3218;
+const BASE = 'http://127.0.0.1:' + PORT;
+async function multi(body) {
+  const res = await fetch(BASE + '/api/multi', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+const presence = (sessionId, extra = {}) => Object.assign({
+  sessionId, name: 'テスト', avatar: { name: 'テスト' },
+  floor: 11, x: 0, z: 4.4, yaw: Math.PI, moving: false,
+  pitch: 0.3, camYaw: Math.PI, camDist: 6.2, firstPerson: false,
+  touring: false, lastChatId: -1,
+}, extra);
+
+async function httpChecks() {
+  // 街 (floor=11) の在室者同士は見える。座標は街の範囲 (±80) まで通る
+  await multi(presence('town-session-a', { x: 41, z: -50 }));
+  let m = await multi(presence('town-session-b', { x: 40, z: -49 }));
+  const peerA = (m.data.peers || []).find((p) => p.sessionId === 'town-session-a');
+  assert.ok(peerA, 'town peer visible');
+  assert.equal(peerA.floor, 11);
+  assert.equal(peerA.x, 41);
+  assert.equal(peerA.z, -50);
+
+  // 展示室ビル (floor=1) からは街の在室者が見えない
+  m = await multi(presence('building-session-a', { floor: 1, x: 0, z: 12 }));
+  assert.ok(!(m.data.peers || []).some((p) => p.sessionId === 'town-session-a'));
+
+  // 街の近距離チャットは街の相手へ届き、ビル側へは届かない
+  m = await multi(presence('town-session-a', {
+    x: 41, z: -50, chatText: '街からこんにちは', lastChatId: 0,
+  }));
+  const chatId = Math.max(0, ...((m.data.chats || []).map((c) => c.id || 0)));
+  m = await multi(presence('town-session-b', { x: 40, z: -49, lastChatId: 0 }));
+  assert.ok((m.data.chats || []).some((c) => c.text === '街からこんにちは'),
+    'town chat delivered in town');
+  m = await multi(presence('building-session-a', { floor: 1, x: 0, z: 12, lastChatId: 0 }));
+  assert.ok(!(m.data.chats || []).some((c) => c.text === '街からこんにちは'),
+    'town chat not delivered in building');
+  assert.ok(chatId >= 0);
+  console.log('town http checks ok');
+}
+
+const server = spawn(process.execPath, ['server.mjs'], {
+  cwd: new URL('..', import.meta.url).pathname,
+  env: { ...process.env, PORT: String(PORT), DATABASE_URL: '' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+try {
+  unitChecks();
+  for (let i = 0; i < 50; i++) {
+    try {
+      const res = await fetch(BASE + '/api/state');
+      if (res.ok) break;
+    } catch { /* 起動待ち */ }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  await httpChecks();
+  console.log('ALL OK');
+} finally {
+  server.kill();
+}

@@ -59,8 +59,8 @@ function parseInput(body) {
   if (!avatar.name) avatar.name = name;
   return {
     sessionId, name, avatar,
-    floor: Math.min(10, Math.max(1, Math.trunc(Number(body.floor)) || 1)),
-    x: clampNum(x, -30, 30, 0), z: clampNum(z, -30, 30, 0),
+    floor: Math.min(11, Math.max(1, Math.trunc(Number(body.floor)) || 1)), // 11=街
+    x: clampNum(x, -80, 80, 0), z: clampNum(z, -80, 80, 0),
     yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
     moving: body.moving === true,
     pitch: clampNum(body.pitch, -0.15, 1.15, 0.32),

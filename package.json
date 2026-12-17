@@ -11,7 +11,7 @@
   "scripts": {
     "check": "node --check public/app.js && node --check api/state.js && node --check api/multi.js && node --check api/profile.js && node --check api/accounts.js && node --check api/_auth.js && node --check api/_store.js && node --check server.mjs",
     "start": "node server.mjs",
-    "test": "node tests/auth-flow.test.mjs"
+    "test": "node tests/auth-flow.test.mjs && node tests/town-parts.test.mjs"
   },
   "type": "module",
   "version": "1.0.0"
