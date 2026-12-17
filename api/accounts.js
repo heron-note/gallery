@@ -1,20 +1,113 @@
 // Vercel Function: /api/accounts
-// スーパーユーザー専用: ID/pass発行・一覧・再発行・停止/再開・部屋解放。
-// 発行時に空き部屋を自動で1つ割り当てる。初期パスワードの平文は
-// 発行/再発行の応答で1回だけ返し、DBにはscryptハッシュだけ保存する。
+// スーパーユーザー専用のユーザー管理: 一覧 (検索・絞り込み・並び替え・
+// ページ分け)、詳細、ID/pass発行・再発行・停止/再開・家の解放・
+// 家の再割り当て、操作記録。画面を隠すだけでなくサーバー側で権限を強制する。
+// 初期パスワードの平文は発行/再発行の応答で1回だけ返し、
+// DBにはscryptハッシュだけ保存する。メールアドレスは扱わない。
 import { getStore, sanitizeDbError } from './_store.js';
 import {
   accountUserKey, authFailureReason, generateLoginId, generatePassword,
   hashPassword, readBody, requireSession, send,
 } from './_auth.js';
+import { buildTownPlots } from '../public/town-layout.js';
+
+const ADDRESS_BY_ROOM = new Map(
+  buildTownPlots().map((p) => [p.roomId, p.address]));
+
+export function addressOfRoom(roomId) {
+  return roomId ? (ADDRESS_BY_ROOM.get(roomId) || '') : '';
+}
 
 function publicAccount(a) {
   return {
     accountId: a.accountId, loginId: a.loginId, displayName: a.displayName,
     memo: a.memo, roomId: a.roomId, releasedRoomId: a.releasedRoomId,
+    address: addressOfRoom(a.roomId),
+    releasedAddress: addressOfRoom(a.releasedRoomId),
     status: a.status, googleLinked: a.googleLinked,
     createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
+    passwordChangedAt: a.passwordChangedAt || null,
   };
+}
+
+// 検索・絞り込み・並び替え・ページ分け (人数が増えても使える形)。
+// q は表示名・ID・メモ・家番号・住所への部分一致。
+export function filterAccounts(accounts, params = {}) {
+  const q = String(params.q || '').trim().toLowerCase();
+  const status = String(params.status || '');
+  const google = String(params.google || '');
+  const sort = String(params.sort || 'created-desc');
+  const pageSize = Math.min(100, Math.max(1, Math.trunc(Number(params.pageSize)) || 20));
+  let rows = accounts.map(publicAccount);
+  if (q) {
+    rows = rows.filter((a) => [
+      a.displayName, a.loginId, a.memo, a.roomId || '', a.releasedRoomId || '',
+      a.address, a.releasedAddress,
+      a.roomId ? '家' + a.roomId : '',
+    ].join('\n').toLowerCase().includes(q));
+  }
+  if (['active', 'suspended', 'released'].includes(status)) {
+    rows = rows.filter((a) => a.status === status);
+  }
+  if (google === 'linked') rows = rows.filter((a) => a.googleLinked);
+  if (google === 'unlinked') rows = rows.filter((a) => !a.googleLinked);
+  const byDate = (key, dir) => (x, y) => {
+    const xv = x[key] ? new Date(x[key]).getTime() : 0;
+    const yv = y[key] ? new Date(y[key]).getTime() : 0;
+    return (xv - yv) * dir;
+  };
+  const sorters = {
+    'created-desc': byDate('createdAt', -1),
+    'created-asc': byDate('createdAt', 1),
+    'login-desc': byDate('lastLoginAt', -1),
+    'name': (x, y) => String(x.displayName).localeCompare(String(y.displayName), 'ja'),
+    'room': (x, y) => String(x.roomId || 'zz').localeCompare(String(y.roomId || 'zz')),
+  };
+  rows.sort(sorters[sort] || sorters['created-desc']);
+  const total = rows.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(pages, Math.max(1, Math.trunc(Number(params.page)) || 1));
+  return {
+    accounts: rows.slice((page - 1) * pageSize, page * pageSize),
+    total, page, pages, pageSize,
+  };
+}
+
+function houseSummary(state, roomId) {
+  if (!roomId) return null;
+  const room = (state.rooms || {})[roomId];
+  if (!room) return { roomId, address: addressOfRoom(roomId), occupied: false };
+  const countExhibits = (list) => (Array.isArray(list) ? list : [])
+    .filter((ex) => ex && (ex.title || ex.imageUrl || ex.dataUrl || ex.url)).length;
+  let exhibitCount = countExhibits(room.exhibits);
+  const floors = room.building && room.building.floors
+    ? Math.min(3, Math.max(1, Math.trunc(room.building.floors))) : 1;
+  const upper = (room.building && room.building.upper) || {};
+  for (const key of Object.keys(upper)) {
+    exhibitCount += countExhibits(upper[key] && upper[key].exhibits);
+  }
+  return {
+    roomId, address: addressOfRoom(roomId),
+    occupied: room.occupied === true,
+    name: room.name || '', sign: room.sign || '', owner: room.owner || '',
+    floors, exhibitCount,
+    bgmTitle: (room.bgm && room.bgm.title) || '',
+    hasBgm: !!(room.bgm && (room.bgm.dataUrl || room.bgm.url || room.bgm.hasDataUrl)),
+  };
+}
+
+function vacantRooms(state, accounts, exceptAccountId) {
+  const taken = new Set(accounts
+    .filter((a) => a.accountId !== exceptAccountId && a.roomId && a.status !== 'released')
+    .map((a) => a.roomId));
+  const out = [];
+  for (let n = 1; n <= 75; n++) {
+    const roomId = String(n).padStart(2, '0');
+    if (taken.has(roomId)) continue;
+    if (state.rooms[roomId] && state.rooms[roomId].occupied) continue;
+    out.push({ roomId, address: addressOfRoom(roomId) });
+  }
+  return out;
 }
 
 export default async function handler(req, res) {
@@ -27,10 +120,60 @@ export default async function handler(req, res) {
       return;
     }
     if (!session.superuser) { send(res, 403, { ok: false, reason: 'forbidden' }); return; }
+    const actor = session.account
+      ? (session.account.displayName + ' (' + session.account.loginId + ')')
+      : 'スーパーユーザー';
+    const actorAccountId = session.account ? session.account.accountId : null;
+    const audit = (action, account, detail) => store.recordAudit({
+      actor, actorAccountId, action, account, detail,
+    }).catch(() => { /* 記録失敗で操作自体は止めない */ });
 
     if (req.method === 'GET') {
+      const url = new URL(req.url || '/api/accounts', 'http://localhost');
+      const params = Object.fromEntries(url.searchParams.entries());
+      if (params.audit) {
+        const pageSize = Math.min(100, Math.max(1, Math.trunc(Number(params.pageSize)) || 50));
+        const page = Math.max(1, Math.trunc(Number(params.page)) || 1);
+        const result = await store.listAudit({
+          limit: pageSize, offset: (page - 1) * pageSize,
+          accountId: params.accountId || null,
+        });
+        send(res, 200, {
+          ok: true, entries: result.entries, total: result.total,
+          page, pages: Math.max(1, Math.ceil(result.total / pageSize)), pageSize,
+        });
+        return;
+      }
+      if (params.detail) {
+        const account = await store.getAccountById(params.detail);
+        if (!account) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
+        const profile = await store.getProfile(accountUserKey(account.accountId));
+        const state = (await store.getState()).state;
+        const accounts = await store.listAccounts();
+        const auditResult = await store.listAudit({
+          limit: 50, offset: 0, accountId: account.accountId,
+        });
+        send(res, 200, {
+          ok: true,
+          account: publicAccount(account),
+          profile: profile ? {
+            name: (profile.avatar && profile.avatar.name) || '',
+            nameCustom: !!(profile.avatar && profile.avatar.nameCustom),
+            avatar: profile.avatar || {},
+          } : null,
+          house: houseSummary(state, account.roomId),
+          vacantRooms: vacantRooms(state, accounts, account.accountId),
+          audit: auditResult.entries,
+        });
+        return;
+      }
       const accounts = await store.listAccounts();
-      send(res, 200, { ok: true, accounts: accounts.map(publicAccount) });
+      const result = filterAccounts(accounts, params);
+      const state = (await store.getState()).state;
+      send(res, 200, {
+        ok: true, ...result,
+        vacantCount: vacantRooms(state, accounts, null).length,
+      });
       return;
     }
     if (req.method !== 'POST') {
@@ -56,6 +199,10 @@ export default async function handler(req, res) {
             send(res, 409, { ok: false, reason: 'no-vacancy' });
             return;
           }
+          await audit('issue', result.account, {
+            roomId: result.account.roomId,
+            address: addressOfRoom(result.account.roomId),
+          });
           send(res, 200, {
             ok: true, account: publicAccount(result.account),
             loginId: result.account.loginId, password,
@@ -84,10 +231,42 @@ export default async function handler(req, res) {
       await store.revokeUserSessions(accountUserKey(accountId), {
         reason: 'credentials-changed',
       });
+      const updated = await store.getAccountById(accountId);
+      await audit('reissue', updated, {});
       send(res, 200, {
-        ok: true, account: publicAccount(await store.getAccountById(accountId)),
+        ok: true, account: publicAccount(updated),
         loginId: account.loginId, password,
       });
+      return;
+    }
+    if (action === 'reassign') {
+      const requested = String(body.roomId || '').trim();
+      if (requested && !/^\d{1,2}$/.test(requested)) {
+        send(res, 400, { ok: false, reason: 'invalid-room' });
+        return;
+      }
+      const roomId = requested ? requested.padStart(2, '0') : null;
+      if (roomId && (Number(roomId) < 1 || Number(roomId) > 75)) {
+        send(res, 400, { ok: false, reason: 'invalid-room' });
+        return;
+      }
+      const result = await store.reassignAccountRoom(accountId, roomId);
+      if (result.error === 'no-vacancy') {
+        send(res, 409, { ok: false, reason: 'no-vacancy' });
+        return;
+      }
+      if (result.error === 'room-not-vacant') {
+        send(res, 409, { ok: false, reason: 'room-not-vacant' });
+        return;
+      }
+      if (result.error) { send(res, 404, { ok: false, reason: result.error }); return; }
+      await audit('reassign', result.account, {
+        fromRoomId: result.fromRoomId, toRoomId: result.roomId,
+        fromAddress: addressOfRoom(result.fromRoomId),
+        toAddress: addressOfRoom(result.roomId),
+        wasReleased: account.status === 'released',
+      });
+      send(res, 200, { ok: true, account: publicAccount(result.account) });
       return;
     }
     if (action === 'suspend' || action === 'resume' || action === 'release') {
@@ -98,6 +277,10 @@ export default async function handler(req, res) {
         return;
       }
       const updated = await store.setAccountStatus(accountId, status);
+      await audit(action, updated, {
+        roomId: account.roomId || account.releasedRoomId || null,
+        address: addressOfRoom(account.roomId || account.releasedRoomId),
+      });
       send(res, 200, { ok: true, account: publicAccount(updated) });
       return;
     }

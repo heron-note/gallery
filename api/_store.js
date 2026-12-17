@@ -533,6 +533,20 @@ class NeonStore {
           created_at timestamptz NOT NULL DEFAULT now(),
           PRIMARY KEY (provider, subject),
           UNIQUE (account_id, provider))`;
+        await sql`CREATE TABLE IF NOT EXISTS account_audit_log (
+          id bigserial PRIMARY KEY,
+          actor text NOT NULL DEFAULT 'superuser',
+          actor_account_id text,
+          action text NOT NULL,
+          target_account_id text,
+          target_login_id text,
+          target_display_name text,
+          detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+          created_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE INDEX IF NOT EXISTS account_audit_created_idx
+          ON account_audit_log (created_at DESC)`;
+        await sql`CREATE INDEX IF NOT EXISTS account_audit_target_idx
+          ON account_audit_log (target_account_id, created_at DESC)`;
         await sql`CREATE TABLE IF NOT EXISTS login_attempts (
           attempt_key text PRIMARY KEY, failures int NOT NULL DEFAULT 0,
           window_start timestamptz NOT NULL DEFAULT now(),
@@ -816,6 +830,95 @@ class NeonStore {
       WHERE account_id = ${accountId} AND provider = ${provider}`;
   }
 
+
+  // 操作記録: 誰が・いつ・どのユーザーに何をしたか。スーパーユーザー専用画面用。
+  // メールアドレスやパスワードは記録しない。
+  async recordAudit({ actor, actorAccountId, action, account, detail }) {
+    await this.ensure();
+    await this.sql`INSERT INTO account_audit_log
+      (actor, actor_account_id, action, target_account_id, target_login_id,
+       target_display_name, detail)
+      VALUES (${actor || 'superuser'}, ${actorAccountId || null}, ${action},
+        ${account ? account.accountId : null},
+        ${account ? account.loginId : null},
+        ${account ? account.displayName : null},
+        ${JSON.stringify(detail || {})}::jsonb)`;
+  }
+  async listAudit({ limit = 50, offset = 0, accountId = null } = {}) {
+    await this.ensure();
+    const lim = Math.min(200, Math.max(1, Math.trunc(limit) || 50));
+    const off = Math.max(0, Math.trunc(offset) || 0);
+    const rows = accountId
+      ? await this.sql`SELECT id, actor, actor_account_id, action,
+          target_account_id, target_login_id, target_display_name, detail, created_at
+          FROM account_audit_log WHERE target_account_id = ${accountId}
+          ORDER BY id DESC LIMIT ${lim} OFFSET ${off}`
+      : await this.sql`SELECT id, actor, actor_account_id, action,
+          target_account_id, target_login_id, target_display_name, detail, created_at
+          FROM account_audit_log ORDER BY id DESC LIMIT ${lim} OFFSET ${off}`;
+    const countRows = accountId
+      ? await this.sql`SELECT count(*)::int AS n FROM account_audit_log
+          WHERE target_account_id = ${accountId}`
+      : await this.sql`SELECT count(*)::int AS n FROM account_audit_log`;
+    return {
+      total: countRows.length ? countRows[0].n : rows.length,
+      entries: rows.map((r) => ({
+        id: Number(r.id), actor: r.actor, actorAccountId: r.actor_account_id,
+        action: r.action, targetAccountId: r.target_account_id,
+        targetLoginId: r.target_login_id,
+        targetDisplayName: r.target_display_name,
+        detail: r.detail || {}, createdAt: r.created_at,
+      })),
+    };
+  }
+  // 家の再割り当て: 空き家へ移す。入居中の家は展示・BGMごと移し、旧家は空ける。
+  // 解放済みアカウントは再割り当てで有効に戻る (家は新規)。
+  async reassignAccountRoom(accountId, requestedRoomId) {
+    await this.ensure();
+    const sql = this.sql;
+    const account = await this.getAccountById(accountId);
+    if (!account) return { error: 'account-not-found' };
+    const state = (await this.getState()).state;
+    const accounts = await this.listAccounts();
+    const taken = new Set(accounts
+      .filter((a) => a.accountId !== accountId && a.roomId && a.status !== 'released')
+      .map((a) => a.roomId));
+    const isFree = (roomId) => roomId && roomId !== account.roomId &&
+      !taken.has(roomId) &&
+      !(state.rooms[roomId] && state.rooms[roomId].occupied);
+    let roomId = requestedRoomId || null;
+    if (roomId && !isFree(roomId)) return { error: 'room-not-vacant' };
+    if (!roomId) {
+      for (let n = 1; n <= 75; n++) {
+        if (isFree(pad2(n))) { roomId = pad2(n); break; }
+      }
+    }
+    if (!roomId) return { error: 'no-vacancy' };
+    const fromRoomId = account.roomId;
+    const moving = fromRoomId && state.rooms[fromRoomId]
+      ? clone(state.rooms[fromRoomId])
+      : defaultSpace(account.displayName + 'の部屋', account.displayName, true);
+    moving.occupied = true;
+    const queries = [
+      sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+      sql`UPDATE accounts SET room_id = ${roomId}, released_room_id = NULL,
+          status = CASE WHEN status = 'released' THEN 'active' ELSE status END,
+          updated_at = now() WHERE account_id = ${accountId}`,
+      sql`UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY['rooms'], COALESCE(value -> 'rooms', '{}'::jsonb), true),
+        ARRAY['rooms', ${roomId}], ${JSON.stringify(moving)}::jsonb, true)
+        WHERE key = ${STATE_KEY}`,
+    ];
+    if (fromRoomId) {
+      queries.push(sql`UPDATE kv SET value = jsonb_set(
+        value, ARRAY['rooms', ${fromRoomId}],
+        ${JSON.stringify(defaultSpace('部屋' + fromRoomId, '', false))}::jsonb, true)
+        WHERE key = ${STATE_KEY}`);
+    }
+    await sql.transaction(queries);
+    return { account: await this.getAccountById(accountId), fromRoomId, roomId };
+  }
+
   async loginLocked(keys) {
     await this.ensure();
     const rows = await this.sql`SELECT attempt_key FROM login_attempts
@@ -1097,6 +1200,8 @@ class MemoryStore {
     this.chats = [];
     this.nextChatId = 1;
     this.followTokens = new Map();
+    this.auditLog = [];
+    this.nextAuditId = 1;
   }
   async ensure() {}
   async getState() {
@@ -1271,6 +1376,57 @@ class MemoryStore {
     for (const [k, i] of this.identities) {
       if (i.accountId === accountId && i.provider === provider) this.identities.delete(k);
     }
+  }
+
+
+  async recordAudit({ actor, actorAccountId, action, account, detail }) {
+    this.auditLog.push({
+      id: this.nextAuditId++, actor: actor || 'superuser',
+      actorAccountId: actorAccountId || null, action,
+      targetAccountId: account ? account.accountId : null,
+      targetLoginId: account ? account.loginId : null,
+      targetDisplayName: account ? account.displayName : null,
+      detail: detail || {}, createdAt: new Date().toISOString(),
+    });
+  }
+  async listAudit({ limit = 50, offset = 0, accountId = null } = {}) {
+    const lim = Math.min(200, Math.max(1, Math.trunc(limit) || 50));
+    const off = Math.max(0, Math.trunc(offset) || 0);
+    const all = this.auditLog
+      .filter((e) => !accountId || e.targetAccountId === accountId)
+      .slice().reverse();
+    return { total: all.length, entries: clone(all.slice(off, off + lim)) };
+  }
+  async reassignAccountRoom(accountId, requestedRoomId) {
+    const a = this.accounts.get(accountId);
+    if (!a) return { error: 'account-not-found' };
+    const taken = new Set([...this.accounts.values()]
+      .filter((x) => x.accountId !== accountId && x.roomId && x.status !== 'released')
+      .map((x) => x.roomId));
+    const isFree = (roomId) => roomId && roomId !== a.roomId &&
+      !taken.has(roomId) &&
+      !(this.state.rooms[roomId] && this.state.rooms[roomId].occupied);
+    let roomId = requestedRoomId || null;
+    if (roomId && !isFree(roomId)) return { error: 'room-not-vacant' };
+    if (!roomId) {
+      for (let n = 1; n <= 75; n++) {
+        if (isFree(pad2(n))) { roomId = pad2(n); break; }
+      }
+    }
+    if (!roomId) return { error: 'no-vacancy' };
+    const fromRoomId = a.roomId;
+    const moving = fromRoomId && this.state.rooms[fromRoomId]
+      ? clone(this.state.rooms[fromRoomId])
+      : defaultSpace(a.displayName + 'の部屋', a.displayName, true);
+    moving.occupied = true;
+    this.state.rooms[roomId] = moving;
+    if (fromRoomId) {
+      this.state.rooms[fromRoomId] = defaultSpace('部屋' + fromRoomId, '', false);
+    }
+    a.roomId = roomId;
+    a.releasedRoomId = null;
+    if (a.status === 'released') a.status = 'active';
+    return { account: this.accountView(a, false), fromRoomId, roomId };
   }
 
   async loginLocked(keys) {

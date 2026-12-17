@@ -1,21 +1,21 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-load1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-load1';
-import { skyStateAt } from './sky-time.js?v=20261218-load1';
+} from './town-layout.js?v=20261218-admin1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-admin1';
+import { skyStateAt } from './sky-time.js?v=20261218-admin1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
-} from './town-life.js?v=20261218-load1';
+} from './town-life.js?v=20261218-admin1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-load1';
+} from './avatar-catalog.js?v=20261218-admin1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-load1';
+} from './asset-manifest.js?v=20261218-admin1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -25,7 +25,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-load1';
+const BOOT_VERSION = '20261218-admin1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -8644,16 +8644,88 @@ async function authApi(path, body) {
   return { status: res.status, data };
 }
 
-/* ---- スーパーユーザー: ID/pass発行・管理 ---- */
+/* ---- スーパーユーザー: ユーザー管理 ---- */
+const accountAdminState = {
+  q: '', status: '', google: '', sort: 'created-desc', page: 1, pageSize: 20,
+  accounts: [], total: 0, pages: 1, vacantCount: null,
+};
+const ACCOUNT_STATUS_LABEL = {
+  active: '有効', suspended: '停止中', released: '解放済み',
+};
+const AUDIT_ACTION_LABEL = {
+  issue: 'ID・パスワード発行', reissue: 'パスワード再発行',
+  suspend: '権限停止', resume: '再開', release: '家の解放',
+  reassign: '家の再割り当て',
+};
+function formatAdminDate(v) {
+  if (!v) return '—';
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v).slice(0, 16).replace('T', ' ');
+  const pad = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate()) +
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function accountHouseLabel(a) {
+  if (a.status === 'released') {
+    return '解放済み' + (a.releasedRoomId
+      ? '（元・家' + a.releasedRoomId +
+        (a.releasedAddress ? ' ' + a.releasedAddress : '') + '）' : '');
+  }
+  return a.roomId
+    ? '家' + a.roomId + (a.address ? ' ' + a.address : '') : '家なし';
+}
 async function openAccountAdmin() {
   if (!authUser || !authUser.superuser) { toast('スーパーユーザーだけが使えます'); return; }
-  openModal('ID・パスワード発行／アカウント管理',
+  openModal('ユーザー管理',
     '<form class="edit" id="issueForm">' +
     '<label>表示名（誰のアカウントか分かる名前）<input type="text" name="displayName" required maxlength="40"></label>' +
     '<label>メモ（任意。note URLなど）<textarea name="memo" rows="2" maxlength="500"></textarea></label>' +
     '<p class="muted">発行すると空いている家を自動で1つ割り当てます。IDと初期パスワードは発行時に1回だけ表示されます。</p>' +
     '<div class="btn-row"><button type="submit" class="btn primary">ID・パスワードを発行して家を割り当てる</button></div>' +
-    '</form><div id="issueResult"></div><h3>発行済みアカウント</h3><div id="accountList">読み込み中…</div>');
+    '</form><div id="issueResult"></div>' +
+    '<h3>ユーザー一覧</h3>' +
+    '<div class="account-toolbar">' +
+    '<label>検索<input type="search" id="acctSearch" placeholder="表示名・ID・メモ・家・住所" value="' +
+      escapeHtml(accountAdminState.q) + '"></label>' +
+    '<label>状態<select id="acctStatus">' +
+      '<option value="">すべて</option><option value="active">有効</option>' +
+      '<option value="suspended">停止中</option><option value="released">解放済み</option></select></label>' +
+    '<label>Google連携<select id="acctGoogle">' +
+      '<option value="">すべて</option><option value="linked">連携あり</option>' +
+      '<option value="unlinked">連携なし</option></select></label>' +
+    '<label>並び替え<select id="acctSort">' +
+      '<option value="created-desc">発行日の新しい順</option>' +
+      '<option value="created-asc">発行日の古い順</option>' +
+      '<option value="login-desc">最終ログイン順</option>' +
+      '<option value="name">表示名順</option><option value="room">家番号順</option></select></label>' +
+    '</div>' +
+    '<div id="accountSummary" class="muted"></div>' +
+    '<div id="accountList">読み込み中…</div>' +
+    '<div id="accountPager" class="btn-row"></div>' +
+    '<div id="accountDetail"></div>' +
+    '<h3>操作記録</h3>' +
+    '<div class="btn-row"><button class="btn" id="btnAuditLog">操作記録を見る</button></div>' +
+    '<div id="auditLog"></div>');
+  $('acctStatus').value = accountAdminState.status;
+  $('acctGoogle').value = accountAdminState.google;
+  $('acctSort').value = accountAdminState.sort;
+  let searchTimer = 0;
+  $('acctSearch').addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      accountAdminState.q = e.target.value.trim();
+      accountAdminState.page = 1;
+      loadAccountList();
+    }, 300);
+  });
+  for (const [id, key] of [['acctStatus', 'status'], ['acctGoogle', 'google'],
+      ['acctSort', 'sort']]) {
+    $(id).addEventListener('change', (e) => {
+      accountAdminState[key] = e.target.value;
+      accountAdminState.page = 1;
+      loadAccountList();
+    });
+  }
   $('issueForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -8668,64 +8740,248 @@ async function openAccountAdmin() {
     }
     showIssuedCredential(data);
     e.target.reset();
+    accountAdminState.page = 1;
     loadAccountList();
   });
+  $('btnAuditLog').addEventListener('click', () => loadAuditLog(1));
   loadAccountList();
 }
 function showIssuedCredential(data) {
   const el = $('issueResult');
   if (!el) return;
+  const house = accountHouseLabel(data.account);
   const text = 'ID: ' + data.loginId + '\nパスワード: ' + data.password +
-    '\n家: 家' + data.account.roomId;
+    '\n家: ' + house;
   el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
     '表示名: ' + escapeHtml(data.account.displayName) + '<br>' +
     'ID: ' + escapeHtml(data.loginId) + '<br>パスワード: ' + escapeHtml(data.password) + '<br>' +
-    '割り当て家: 家' + escapeHtml(data.account.roomId || '') +
+    '割り当て家: ' + escapeHtml(house) +
     '<div class="btn-row"><button class="btn primary" id="btnCopyCredential">ID・パスワード・家をコピー</button></div></div>';
   $('btnCopyCredential').addEventListener('click', () => copyText(text, 'コピーしました'));
+  el.scrollIntoView({ block: 'nearest' });
+}
+function accountActionButtons(a) {
+  let html = '<button class="btn" data-acct="detail" data-id="' +
+    escapeHtml(a.accountId) + '">詳細</button>';
+  if (a.status !== 'released') {
+    html += '<button class="btn" data-acct="reissue" data-id="' +
+      escapeHtml(a.accountId) + '">パスワード再発行</button>';
+    html += a.status === 'active'
+      ? '<button class="btn danger" data-acct="suspend" data-id="' +
+        escapeHtml(a.accountId) + '">権限停止</button>'
+      : '<button class="btn" data-acct="resume" data-id="' +
+        escapeHtml(a.accountId) + '">再開</button>';
+    html += '<button class="btn danger" data-acct="release" data-id="' +
+      escapeHtml(a.accountId) + '">家を解放</button>';
+  }
+  html += '<button class="btn" data-acct="reassign" data-id="' +
+    escapeHtml(a.accountId) + '">家を再割り当て</button>';
+  return html;
 }
 async function loadAccountList() {
   const el = $('accountList');
   if (!el) return;
-  const { data } = await authApi('/api/accounts', null);
-  if (!data.ok) { el.textContent = '一覧を取得できませんでした'; return; }
-  if (!data.accounts.length) { el.innerHTML = '<p class="muted">まだ発行されていません。</p>'; return; }
-  el.innerHTML = '<div class="account-list">' + data.accounts.map((a) =>
-    '<div class="account-card"><b>' + escapeHtml(a.displayName) + '</b> ' +
-    '<span class="muted">' + escapeHtml(a.loginId) + ' / ' +
-    (a.status === 'released' ? '解放済み（元・家' + escapeHtml(a.releasedRoomId || '') + '）'
-      : '家' + escapeHtml(a.roomId || '')) +
-    ' / ' + (a.status === 'active' ? '有効' : a.status === 'suspended' ? '停止中' : '解放済み') +
-    ' / Google連携: ' + (a.googleLinked ? 'あり' : 'なし') +
-    (a.lastLoginAt ? ' / 最終ログイン: ' + escapeHtml(String(a.lastLoginAt).slice(0, 16).replace('T', ' ')) : ' / 未ログイン') +
-    '</span>' +
-    (a.memo ? '<div class="muted">' + escapeHtml(a.memo) + '</div>' : '') +
-    (a.status !== 'released'
-      ? '<div class="btn-row">' +
-        '<button class="btn" data-acct="reissue" data-id="' + escapeHtml(a.accountId) + '">パスワード再発行</button>' +
-        (a.status === 'active'
-          ? '<button class="btn danger" data-acct="suspend" data-id="' + escapeHtml(a.accountId) + '">権限停止</button>'
-          : '<button class="btn" data-acct="resume" data-id="' + escapeHtml(a.accountId) + '">再開</button>') +
-        '<button class="btn danger" data-acct="release" data-id="' + escapeHtml(a.accountId) + '">家を解放</button>' +
-        '</div>' : '') +
-    '</div>').join('') + '</div>';
-  el.querySelectorAll('[data-acct]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const action = btn.dataset.acct;
-      const account = data.accounts.find((a) => a.accountId === btn.dataset.id);
-      const label = account ? account.displayName : '';
-      if (action === 'suspend' && !window.confirm(label + ' の権限を停止しますか。ログインできなくなります。')) return;
-      if (action === 'release' && !window.confirm(
-        label + ' の家を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
-      if (action === 'reissue' && !window.confirm(
-        label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
-      const result = await authApi('/api/accounts', { action, accountId: btn.dataset.id });
-      if (!result.data.ok) { toast('処理に失敗しました'); return; }
-      if (action === 'reissue') showIssuedCredential(result.data);
-      else toast('処理しました');
-      loadAccountList();
-    });
+  const st = accountAdminState;
+  const qs = new URLSearchParams({
+    q: st.q, status: st.status, google: st.google, sort: st.sort,
+    page: String(st.page), pageSize: String(st.pageSize),
   });
+  const { data } = await authApi('/api/accounts?' + qs.toString(), null);
+  if (!data.ok) { el.textContent = '一覧を取得できませんでした'; return; }
+  st.accounts = data.accounts;
+  st.total = data.total;
+  st.pages = data.pages;
+  st.page = data.page;
+  st.vacantCount = data.vacantCount;
+  const summary = $('accountSummary');
+  if (summary) {
+    summary.textContent = '全' + data.total + '件' +
+      (data.vacantCount != null ? '／空き家 ' + data.vacantCount + '棟' : '') +
+      '（' + data.page + ' / ' + data.pages + 'ページ）';
+  }
+  if (!data.accounts.length) {
+    el.innerHTML = '<p class="muted">条件に合うユーザーがいません。</p>';
+  } else {
+    el.innerHTML = '<div class="account-list">' + data.accounts.map((a) =>
+      '<div class="account-card">' +
+      '<div class="account-head"><b>' + escapeHtml(a.displayName) + '</b>' +
+      '<span class="account-badge status-' + escapeHtml(a.status) + '">' +
+        escapeHtml(ACCOUNT_STATUS_LABEL[a.status] || a.status) + '</span></div>' +
+      '<div class="account-meta">' +
+      '<span>ID: ' + escapeHtml(a.loginId) + '</span>' +
+      '<span>' + escapeHtml(accountHouseLabel(a)) + '</span>' +
+      '<span>Google連携: ' + (a.googleLinked ? 'あり' : 'なし') + '</span>' +
+      '<span>発行日: ' + escapeHtml(formatAdminDate(a.createdAt)) + '</span>' +
+      '<span>最終ログイン: ' +
+        escapeHtml(a.lastLoginAt ? formatAdminDate(a.lastLoginAt) : '未ログイン') + '</span>' +
+      '</div>' +
+      (a.memo ? '<div class="muted account-memo">' + escapeHtml(a.memo) + '</div>' : '') +
+      '<div class="btn-row account-actions">' + accountActionButtons(a) + '</div>' +
+      '</div>').join('') + '</div>';
+  }
+  const pager = $('accountPager');
+  if (pager) {
+    pager.innerHTML =
+      '<button class="btn" id="acctPrev"' + (data.page <= 1 ? ' disabled' : '') + '>前へ</button>' +
+      '<span class="muted">' + data.page + ' / ' + data.pages + '</span>' +
+      '<button class="btn" id="acctNext"' +
+        (data.page >= data.pages ? ' disabled' : '') + '>次へ</button>';
+    const prev = $('acctPrev');
+    const next = $('acctNext');
+    if (prev) prev.addEventListener('click', () => {
+      accountAdminState.page -= 1; loadAccountList();
+    });
+    if (next) next.addEventListener('click', () => {
+      accountAdminState.page += 1; loadAccountList();
+    });
+  }
+  el.querySelectorAll('[data-acct]').forEach((btn) => {
+    btn.addEventListener('click', () => handleAccountAction(btn.dataset.acct, btn.dataset.id));
+  });
+}
+async function handleAccountAction(action, accountId) {
+  const account = accountAdminState.accounts.find((a) => a.accountId === accountId);
+  const label = account ? account.displayName : '';
+  if (action === 'detail' || action === 'reassign') {
+    openAccountDetail(accountId, action === 'reassign');
+    return;
+  }
+  if (action === 'suspend' && !window.confirm(label + ' の権限を停止しますか。ログインできなくなります。')) return;
+  if (action === 'release' && !window.confirm(
+    label + ' の家を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
+  if (action === 'reissue' && !window.confirm(
+    label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
+  if (action === 'resume' && !window.confirm(label + ' の権限を再開しますか。')) return;
+  const result = await authApi('/api/accounts', { action, accountId });
+  if (!result.data.ok) { toast('処理に失敗しました'); return; }
+  if (action === 'reissue') showIssuedCredential(result.data);
+  else toast('処理しました');
+  loadAccountList();
+}
+function avatarSummaryText(avatar) {
+  if (!avatar) return '未保存';
+  const labelOf = (field) => {
+    const found = (AVATAR_CATALOG[field] || []).find(([id]) => id === avatar[field]);
+    return found ? found[1] : (avatar[field] || '—');
+  };
+  return [
+    labelOf('gender'), '髪: ' + labelOf('hairStyle'),
+    '上: ' + labelOf('topStyle'), '下: ' + labelOf('bottomType'),
+    '小物: ' + labelOf('accessory'), '靴: ' + labelOf('shoeType'),
+    '体型: ' + labelOf('bodyType'),
+  ].join('／');
+}
+function auditEntryHtml(e) {
+  const detail = e.detail || {};
+  const bits = [];
+  if (detail.fromRoomId || detail.toRoomId) {
+    bits.push('家' + (detail.fromRoomId || 'なし') + ' → 家' + (detail.toRoomId || 'なし'));
+  } else if (detail.roomId) bits.push('家' + detail.roomId);
+  if (detail.address) bits.push(detail.address);
+  if (detail.toAddress) bits.push(detail.toAddress);
+  return '<div class="audit-entry">' +
+    '<span class="muted">' + escapeHtml(formatAdminDate(e.createdAt)) + '</span> ' +
+    '<b>' + escapeHtml(AUDIT_ACTION_LABEL[e.action] || e.action) + '</b> ' +
+    escapeHtml(e.targetDisplayName || '') +
+    (e.targetLoginId ? '（' + escapeHtml(e.targetLoginId) + '）' : '') +
+    (bits.length ? ' ' + escapeHtml(bits.join(' ')) : '') +
+    '<div class="muted">操作者: ' + escapeHtml(e.actor || 'スーパーユーザー') + '</div></div>';
+}
+async function openAccountDetail(accountId, focusReassign) {
+  const el = $('accountDetail');
+  if (!el) return;
+  el.innerHTML = '<p class="muted">詳細を読み込み中…</p>';
+  const { data } = await authApi(
+    '/api/accounts?detail=' + encodeURIComponent(accountId), null);
+  if (!data.ok) { el.textContent = '詳細を取得できませんでした'; return; }
+  const a = data.account;
+  const house = data.house;
+  const profile = data.profile;
+  const vacantOptions = (data.vacantRooms || []).map((r) =>
+    '<option value="' + escapeHtml(r.roomId) + '">家' + escapeHtml(r.roomId) +
+    ' ' + escapeHtml(r.address) + '</option>').join('');
+  el.innerHTML =
+    '<div class="account-detail"><h4>' + escapeHtml(a.displayName) + ' の詳細</h4>' +
+    '<div class="account-meta">' +
+    '<span>ID: ' + escapeHtml(a.loginId) + '</span>' +
+    '<span>状態: ' + escapeHtml(ACCOUNT_STATUS_LABEL[a.status] || a.status) + '</span>' +
+    '<span>発行日: ' + escapeHtml(formatAdminDate(a.createdAt)) + '</span>' +
+    '<span>最終ログイン: ' +
+      escapeHtml(a.lastLoginAt ? formatAdminDate(a.lastLoginAt) : '未ログイン') + '</span>' +
+    '<span>パスワード変更: ' + escapeHtml(formatAdminDate(a.passwordChangedAt)) + '</span>' +
+    '</div>' +
+    (a.memo ? '<div class="muted account-memo">メモ: ' + escapeHtml(a.memo) + '</div>' : '') +
+    '<h5>プロフィール</h5><p>' +
+    (profile
+      ? '名前: ' + escapeHtml(profile.name || '未設定') + '<br>見た目: ' +
+        escapeHtml(avatarSummaryText(profile.avatar))
+      : 'まだ保存されていません（未ログインの可能性があります）') + '</p>' +
+    '<h5>家</h5><p>' +
+    (house
+      ? escapeHtml('家' + house.roomId + ' ' + house.address) + '<br>' +
+        (house.occupied ? '入居中' : '空き扱い') +
+        '／名前: ' + escapeHtml(house.name || '—') +
+        '／階数: ' + house.floors + '／展示: ' + house.exhibitCount + '点' +
+        '／BGM: ' + escapeHtml(house.hasBgm ? (house.bgmTitle || '設定あり') : 'なし')
+      : escapeHtml(accountHouseLabel(a))) + '</p>' +
+    '<h5>ログイン方法</h5><p>ID・パスワード: ' +
+    (a.status === 'released' ? '使用不可（解放済み）' : '使用可') +
+    '<br>Google連携: ' + (a.googleLinked ? '連携済み' : '未連携') + '</p>' +
+    '<h5>家を再割り当て</h5>' +
+    '<p class="muted">入居中の家は展示・BGMごと新しい家へ移ります。解放済みの場合は有効に戻って新しい家が割り当てられます。</p>' +
+    '<div class="account-reassign">' +
+    '<select id="reassignRoom"><option value="">空き家を自動で選ぶ</option>' +
+      vacantOptions + '</select>' +
+    '<button class="btn primary" id="btnReassign">再割り当てする</button></div>' +
+    '<h5>このユーザーの操作記録</h5>' +
+    (data.audit && data.audit.length
+      ? data.audit.map(auditEntryHtml).join('')
+      : '<p class="muted">記録はまだありません。</p>') +
+    '</div>';
+  el.scrollIntoView({ block: 'nearest' });
+  const btn = $('btnReassign');
+  if (btn) {
+    if (focusReassign) btn.focus();
+    btn.addEventListener('click', async () => {
+      const roomId = $('reassignRoom').value;
+      const target = roomId ? '家' + roomId : '空いている家（自動）';
+      if (!window.confirm(a.displayName + ' を' + target +
+          'へ再割り当てしますか。')) return;
+      const result = await authApi('/api/accounts', {
+        action: 'reassign', accountId, roomId,
+      });
+      if (!result.data.ok) {
+        toast(result.data.reason === 'no-vacancy' ? '空き家がありません'
+          : result.data.reason === 'room-not-vacant' ? 'その家は空いていません'
+          : '再割り当てに失敗しました');
+        return;
+      }
+      toast('再割り当てしました: ' + accountHouseLabel(result.data.account));
+      loadAccountList();
+      openAccountDetail(accountId, false);
+    });
+  }
+}
+async function loadAuditLog(page) {
+  const el = $('auditLog');
+  if (!el) return;
+  el.innerHTML = '<p class="muted">読み込み中…</p>';
+  const { data } = await authApi(
+    '/api/accounts?audit=1&page=' + page + '&pageSize=50', null);
+  if (!data.ok) { el.textContent = '操作記録を取得できませんでした'; return; }
+  el.innerHTML =
+    (data.entries.length
+      ? data.entries.map(auditEntryHtml).join('')
+      : '<p class="muted">記録はまだありません。</p>') +
+    '<div class="btn-row">' +
+    '<button class="btn" id="auditPrev"' + (data.page <= 1 ? ' disabled' : '') + '>新しい記録</button>' +
+    '<span class="muted">全' + data.total + '件（' + data.page + ' / ' + data.pages + '）</span>' +
+    '<button class="btn" id="auditNext"' +
+      (data.page >= data.pages ? ' disabled' : '') + '>古い記録</button></div>';
+  const prev = $('auditPrev');
+  const next = $('auditNext');
+  if (prev) prev.addEventListener('click', () => loadAuditLog(page - 1));
+  if (next) next.addEventListener('click', () => loadAuditLog(page + 1));
 }
 
 /* ---- ログイン画面 ---- */
@@ -8759,7 +9015,7 @@ async function openLogin() {
     }
     html += '<div class="btn-row">';
     if (authUser.superuser) {
-      html += '<button class="btn primary" id="btnAccountAdmin">ID・パスワード発行／アカウント管理</button>';
+      html += '<button class="btn primary" id="btnAccountAdmin">ユーザー管理</button>';
     }
     if (isAccount) {
       html += '<button class="btn" id="btnChangePassword">パスワード変更</button>';

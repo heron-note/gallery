@@ -190,9 +190,39 @@ body.recording-hide #btnChatFab,body.recording-hide #chatPanel,body.recording-hi
 body.recording-hide #nowPlaying,body.recording-hide #toast{display:none !important}
 body.recording-hide #followBar{opacity:.35}
 body.recording-hide #followBar:hover{opacity:1}
+/* ユーザー管理 (スーパーユーザー専用)。スマホでも横に潰れないカード形式 */
+.account-toolbar{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:8px;margin:8px 0}
+.account-toolbar label{display:grid;gap:3px;font-size:12px;font-weight:700;color:var(--muted)}
+.account-toolbar input,.account-toolbar select{padding:9px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;font-weight:400;background:#fff;min-width:0;width:100%}
 .account-list{display:grid;gap:8px;margin-top:10px}
 .account-card{border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
 .account-card .btn-row{margin-top:6px}
+.account-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.account-badge{font-size:11px;font-weight:800;border-radius:999px;padding:2px 9px;
+  background:#e8f6f1;color:#17685e}
+.account-badge.status-suspended{background:#fdecec;color:#a33}
+.account-badge.status-released{background:#eceef2;color:#667}
+.account-meta{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px;font-size:13px}
+.account-memo{margin-top:4px;word-break:break-word}
+.account-actions{display:flex;flex-wrap:wrap;gap:6px}
+.account-actions .btn{min-height:40px;padding:8px 14px}
+.account-detail{border:2px solid var(--accent);border-radius:12px;padding:12px;
+  margin-top:12px;background:#fffdf8}
+.account-detail h4{margin:0 0 6px}
+.account-detail h5{margin:12px 0 4px}
+.account-detail p{margin:0}
+.account-reassign{display:flex;gap:8px;flex-wrap:wrap}
+.account-reassign select{flex:1 1 200px;padding:9px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;background:#fff;min-width:0}
+.account-reassign .btn{min-height:42px}
+.audit-entry{border-bottom:1px solid var(--line);padding:7px 2px;font-size:13px}
+@media (max-width:640px){
+  .account-toolbar{grid-template-columns:1fr 1fr}
+  .account-toolbar label:first-child{grid-column:1 / -1}
+  .account-actions .btn{flex:1 1 30%;min-height:44px}
+  .account-reassign .btn{flex:1 1 100%;min-height:46px}
+}
 .credential-box{border:2px solid var(--accent);border-radius:12px;padding:12px;background:#fff8f2;
   font-family:ui-monospace,monospace;word-break:break-all}
 form.edit input[type=password],form.edit textarea{padding:8px;border:1px solid var(--line);
