@@ -22,7 +22,7 @@ test('移動中は順次ロード予算を絞り、フレーム計測を持つ',
   assert.doesNotMatch(app, /assetQueue\.pump\(IS_MOBILE \? 24 : 36\)/);
 });
 
-test('頭は縦長楕円を戻し、顎を強めた', () => {
-  assert.match(app, /py = y \* 0\.365/);
-  assert.match(app, /1 - 0\.40 \* jawT/);
+test('頭は元のまん丸モデルに戻した', () => {
+  assert.match(app, /py = y \* 0\.34/);
+  assert.match(app, /1 - 0\.10 \* jawT/);
 });

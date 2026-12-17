@@ -1,7 +1,7 @@
 // ブートストラップ: 画面の骨組みとロード表示を先に出し、
 // 重い本体 (app.js + three.js) はその後で読み込む。
 // 本体の読み込みに失敗しても真っ白にはせず、再読み込みを案内する。
-const VERSION = '20261218-plants2';
+const VERSION = '20261218-round1';
 const bar = document.getElementById('bootBarFill');
 const label = document.getElementById('bootLabel');
 const percent = document.getElementById('bootPercent');

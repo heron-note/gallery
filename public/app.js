@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-plants2';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-plants2';
-import { skyStateAt } from './sky-time.js?v=20261218-plants2';
+} from './town-layout.js?v=20261218-round1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round1';
+import { skyStateAt } from './sky-time.js?v=20261218-round1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-plants2';
+} from './town-life.js?v=20261218-round1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-plants2';
+} from './avatar-catalog.js?v=20261218-round1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-plants2';
+} from './asset-manifest.js?v=20261218-round1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-plants2';
+const BOOT_VERSION = '20261218-round1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1938,10 +1938,10 @@ function naturalHeadGeometry() {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     const front = smoothF(-0.1, 0.55, z);
-    let px = x * 0.33, py = y * 0.365, pz = z * 0.335;
+    let px = x * 0.34, py = y * 0.34, pz = z * 0.335;
     // 頬から顎先へ細くなる顎ライン (耳の下から顎へ)
     const jawT = smoothF(-0.30, -1, y);
-    px *= 1 - 0.40 * jawT * jawT;
+    px *= 1 - 0.10 * jawT * jawT;
     px *= 1 + 0.02 * gaussF(y + 0.18, 0.28) * Math.abs(x);
     pz -= 0.05 * smoothF(0.25, 1, y) * front;              // 額の傾き
     pz += 0.014 * gaussF(y - 0.30, 0.13) * gaussF(x, 0.62) * front; // 眉
@@ -1949,11 +1949,11 @@ function naturalHeadGeometry() {
       * gaussF(y - 0.10, 0.20) * front;                    // 目のくぼみ
     pz += 0.012 * (gaussF(x - 0.58, 0.34) + gaussF(x + 0.58, 0.34))
       * gaussF(y + 0.22, 0.30) * front;                    // 頬
-    pz += 0.068 * gaussF(x, 0.115) * gaussF(y + 0.16, 0.34) * front; // 鼻筋
-    pz += 0.042 * gaussF(x, 0.17) * gaussF(y + 0.42, 0.13) * front;  // 鼻先
+    pz += 0.03 * gaussF(x, 0.115) * gaussF(y + 0.16, 0.34) * front; // 鼻筋
+    pz += 0.025 * gaussF(x, 0.17) * gaussF(y + 0.42, 0.13) * front;  // 鼻先
     pz += 0.016 * gaussF(x, 0.30) * gaussF(y + 0.62, 0.16) * front;  // 口元
-    pz += 0.078 * gaussF(x, 0.30) * gaussF(y + 0.88, 0.20) * front;   // 顎
-    if (y < 0) py *= 0.82;                                 // 口から顎先
+    pz += 0.02 * gaussF(x, 0.30) * gaussF(y + 0.88, 0.20) * front;   // 顎
+    if (y < 0) py *= 0.96;                                 // 口から顎先
     py += 0.015 * jawT;
     pos.setXYZ(i, px, py, pz);
   }
@@ -1963,7 +1963,7 @@ function naturalHeadGeometry() {
 }
 // 顔表面の近似。目・口・眼鏡を浮かせず、めり込ませない。
 function faceSurfaceZ(x, y) {
-  const nx = x / 0.33, ny = y < 0 ? y / (0.365 * 0.82) : y / 0.365;
+  const nx = x / 0.34, ny = y < 0 ? y / (0.34 * 0.96) : y / 0.34;
   let z = 0.335 * Math.sqrt(Math.max(0.02, 1 - nx * nx - ny * ny));
   if (y > -0.15) z += 0.05 * gaussF(x, 0.05) * gaussF(y + 0.07, 0.15);
   return z;
@@ -2611,9 +2611,9 @@ function buildAvatar(cfg) {
     // 頭の変形曲面に沿う半径。顎の細りにも沿い、ボブ・ロングの
     // 後ろ髪は頭より下で真っすぐ落ちる。
     const radiusAt = (y) => {
-      const ny = y / 0.365;
-      let r = 0.345 * Math.sqrt(Math.max(0.001, 1 - ny * ny));
-      r *= 1 - 0.26 * Math.pow(smoothF(-0.12, -0.42, y), 2);
+      const ny = y / 0.34;
+      let r = 0.355 * Math.sqrt(Math.max(0.001, 1 - ny * ny));
+      r *= 1 - 0.10 * Math.pow(smoothF(-0.12, -0.42, y), 2);
       if ((hs === 'bob' || hs === 'long') && y < -0.30) {
         r = Math.max(r, 0.30 - 0.05 * smoothF(-0.30, -0.95, y));
       }
@@ -2637,14 +2637,14 @@ function buildAvatar(cfg) {
       if (a >= 1.68) {
         tip -= 0.025 * (0.5 + 0.5 * Math.cos(th * 9)) * smooth01((a - 1.68) / 0.3);
       }
-      const topY = 0.384;
+      const topY = 0.36;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         const y = topY + (tip - topY) * v;
         const groove = 1 - 0.014 * (0.5 + 0.5 * Math.cos(th * 12))
           * smooth01((0.1 - y) / 0.3);
         let r = radiusAt(y) * groove;
-        if (y > 0.356) r = Math.min(r, 0.10 * (0.384 - y) / 0.028 + 0.014);
+        if (y > 0.332) r = Math.min(r, 0.10 * (0.36 - y) / 0.028 + 0.014);
         pos.push(Math.sin(th) * r, y,
           Math.cos(th) * r * 0.97 - 0.008 - 0.04 * smoothF(0.1, 0.45, y));
       }
