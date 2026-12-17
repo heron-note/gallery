@@ -597,7 +597,7 @@ function paintGrass(ctx, w, h, bump) {
   ctx.fillRect(0, 0, w, h);
   blotches(ctx, w, h, r, 24,
     bump ? ['#989898', '#b8b8b8'] : ['#6f9e54', '#93c074', '#87b868', '#a8b06a'], 0.4);
-  for (let i = 0; i < densityCount(2600); i++) {
+  for (let i = 0; i < densityCount(4200); i++) {
     const x = r() * w, y = r() * h, len = 3 + r() * 6;
     ctx.strokeStyle = bump
       ? pick(r, ['#c8c8c8', '#8a8a8a', '#e0e0e0'])
@@ -797,7 +797,7 @@ export const SURFACE_DEFS = {
   sidewalk: { label: '舗装板', world: [4, 2], size: 256, roughness: 0.94, bumpScale: 0.24, paint: paintSidewalk },
   plaza: { label: '石畳', world: [5, 5], size: 256, roughness: 0.9, bumpScale: 0.35, paint: paintPlaza },
   gravel: { label: '砂利・土', world: [4, 4], size: 256, roughness: 0.98, bumpScale: 0.35, paint: paintGravel },
-  grass: { label: '芝', world: [6, 6], size: 256, roughness: 0.98, bumpScale: 0.21, paint: paintGrass },
+  grass: { label: '芝', world: [4, 4], size: 256, roughness: 0.98, bumpScale: 0.21, paint: paintGrass },
   canvas: { label: '帆布', world: [2, 2], size: 192, roughness: 0.92, bumpScale: 0.12, paint: paintCanvas },
   rooftop: { label: '屋上防水面', world: [3, 3], size: 256, roughness: 0.94, bumpScale: 0.2, paint: paintRooftop },
   bark: { label: '樹皮', world: [0.9, 1.8], size: 256, roughness: 0.98, bumpScale: 0.42, paint: paintBark },

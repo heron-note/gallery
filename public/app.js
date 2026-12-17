@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-fb1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-fb1';
-import { skyStateAt } from './sky-time.js?v=20261218-fb1';
+} from './town-layout.js?v=20261218-plants1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-plants1';
+import { skyStateAt } from './sky-time.js?v=20261218-plants1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-fb1';
+} from './town-life.js?v=20261218-plants1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-fb1';
+} from './avatar-catalog.js?v=20261218-plants1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-fb1';
+} from './asset-manifest.js?v=20261218-plants1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-fb1';
+const BOOT_VERSION = '20261218-plants1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1088,10 +1088,10 @@ function cloudTexture() {
     seed = (seed * 1103515245 + 12345) % 2147483648;
     return seed / 2147483648;
   };
-  for (let i = 0; i < 42; i++) {
-    const x = 34 + rnd() * 188, y = 44 + rnd() * 42, r = 16 + rnd() * 30;
+  for (let i = 0; i < 16; i++) {
+    const x = 44 + rnd() * 168, y = 50 + rnd() * 30, r = 34 + rnd() * 42;
     const grad = ctx.createRadialGradient(x, y, 1, x, y, r);
-    grad.addColorStop(0, 'rgba(255,255,255,.55)');
+    grad.addColorStop(0, 'rgba(255,255,255,.30)');
     grad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = grad;
     ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
@@ -1461,7 +1461,7 @@ function updateSky(dt, elapsed) {
     }
   }
   // 雲
-  const cloudOpacity = clamp(0.12 + w.cloud * 0.72, 0, 0.88) *
+  const cloudOpacity = clamp(0.08 + w.cloud * 0.5, 0, 0.6) *
     (0.35 + day * 0.65 + dusk * 0.3);
   _tmpColor.set('#ffffff')
     .lerp(new THREE.Color('#5a6478'), night * 0.75 + w.rain * 0.35)
@@ -1938,22 +1938,22 @@ function naturalHeadGeometry() {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     const front = smoothF(-0.1, 0.55, z);
-    let px = x * 0.325, py = y * 0.415, pz = z * 0.335;
+    let px = x * 0.33, py = y * 0.365, pz = z * 0.335;
     // 頬から顎先へ細くなる顎ライン (耳の下から顎へ)
     const jawT = smoothF(-0.30, -1, y);
-    px *= 1 - 0.30 * jawT * jawT;
+    px *= 1 - 0.40 * jawT * jawT;
     px *= 1 + 0.02 * gaussF(y + 0.18, 0.28) * Math.abs(x);
     pz -= 0.05 * smoothF(0.25, 1, y) * front;              // 額の傾き
     pz += 0.014 * gaussF(y - 0.30, 0.13) * gaussF(x, 0.62) * front; // 眉
     pz -= 0.016 * (gaussF(x - 0.38, 0.30) + gaussF(x + 0.38, 0.30))
       * gaussF(y - 0.10, 0.20) * front;                    // 目のくぼみ
-    pz += 0.020 * (gaussF(x - 0.58, 0.34) + gaussF(x + 0.58, 0.34))
+    pz += 0.012 * (gaussF(x - 0.58, 0.34) + gaussF(x + 0.58, 0.34))
       * gaussF(y + 0.22, 0.30) * front;                    // 頬
     pz += 0.068 * gaussF(x, 0.115) * gaussF(y + 0.16, 0.34) * front; // 鼻筋
     pz += 0.042 * gaussF(x, 0.17) * gaussF(y + 0.42, 0.13) * front;  // 鼻先
     pz += 0.016 * gaussF(x, 0.30) * gaussF(y + 0.62, 0.16) * front;  // 口元
-    pz += 0.05 * gaussF(x, 0.34) * gaussF(y + 0.88, 0.20) * front;   // 顎
-    if (y < 0) py *= 0.84;                                 // 口から顎先
+    pz += 0.078 * gaussF(x, 0.30) * gaussF(y + 0.88, 0.20) * front;   // 顎
+    if (y < 0) py *= 0.82;                                 // 口から顎先
     py += 0.015 * jawT;
     pos.setXYZ(i, px, py, pz);
   }
@@ -1963,7 +1963,7 @@ function naturalHeadGeometry() {
 }
 // 顔表面の近似。目・口・眼鏡を浮かせず、めり込ませない。
 function faceSurfaceZ(x, y) {
-  const nx = x / 0.325, ny = y < 0 ? y / (0.415 * 0.84) : y / 0.415;
+  const nx = x / 0.33, ny = y < 0 ? y / (0.365 * 0.82) : y / 0.365;
   let z = 0.335 * Math.sqrt(Math.max(0.02, 1 - nx * nx - ny * ny));
   if (y > -0.15) z += 0.05 * gaussF(x, 0.05) * gaussF(y + 0.07, 0.15);
   return z;
@@ -2296,13 +2296,14 @@ function buildAvatar(cfg) {
       frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.075, '#ffffff', 0.012);
       frontRibbon([[0.10, 1.03], [0.03, 0.94], [-0.08, 0.84], [-0.19, 0.74]], 0.085, shade(0.82), 0.018);
       frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.045, shade(0.9), 0.022);
-      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.33, 0.17, 22, 1, true),
+      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.242, 0.252, 0.13, 22, 1, true),
         mat(cfg.bottomColor, { side: THREE.DoubleSide }));
-      obi.position.y = 0.63; g.add(obi);
-      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.014, 8, 28),
+      obi.scale.set(1.12, 1, 0.82);
+      obi.position.y = 0.64; g.add(obi);
+      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.252, 0.012, 8, 28),
         mat('#c94f6d'));
-      obijime.rotation.x = Math.PI / 2; obijime.position.y = 0.65; g.add(obijime);
-      const otaiko = box(0.24, 0.2, 0.07, cfg.bottomColor, 0, 0.68, -0.32);
+      obijime.rotation.x = Math.PI / 2; obijime.scale.set(1.12, 0.82, 1); obijime.position.y = 0.65; g.add(obijime);
+      const otaiko = box(0.22, 0.18, 0.06, cfg.bottomColor, 0, 0.68, -0.24);
       g.add(otaiko);
     }
   }
@@ -2463,9 +2464,9 @@ function buildAvatar(cfg) {
     arm.add(upper);
     if (cfg.topStyle === 'kimono') {
       const sleeve = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.09, 0.16, 0.4, 16, 1, true),
+        new THREE.CylinderGeometry(0.075, 0.115, 0.34, 16, 1, true),
         mat(cfg.topColor, { side: THREE.DoubleSide }));
-      sleeve.position.set(sx * 0.03, -0.22, 0.01); arm.add(sleeve);
+      sleeve.position.set(sx * 0.03, -0.20, 0.01); arm.add(sleeve);
     } else if (cfg.topStyle === 'blouse') {
       const puff = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12),
         mat(cfg.topColor));
@@ -2514,15 +2515,15 @@ function buildAvatar(cfg) {
   };
   const face = facePatternOf(cfg);
   for (const sx of [-1, 1]) {
-    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 1.12, 14, 12),
+    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.95, 14, 12),
       mat('#ffffff', { roughness: 0.3 }));
     eyeWhite.scale.set(1, face.tall, 0.32);
     onFace(eyeWhite, sx * face.eyeX * 0.88, 0.045 + face.eyeY, -0.010);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.82, 14, 12),
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.70, 14, 12),
       mat(cfg.eyeColor || face.eyeColor, { roughness: 0.22 }));
     eye.scale.set(1, face.tall, 0.38);
     onFace(eye, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.004);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.36, 10, 10),
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.30, 10, 10),
       mat('#1a1420', { roughness: 0.2 }));
     pupil.scale.set(1, face.tall, 0.4);
     onFace(pupil, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.016);
@@ -2541,13 +2542,13 @@ function buildAvatar(cfg) {
       lash.rotateZ(sx * face.lashAngle);
     }
     if (face.brow) { // 眉 (男性は全パターン、女性はパターンにより)
-      const brow = box(face.brow, face.browThick || 0.028, 0.015, hair, 0, 0, 0);
+      const brow = box(face.brow * 0.85, (face.browThick || 0.028) * 0.72, 0.015, hair, 0, 0, 0);
       onFace(brow, sx * face.eyeX * 0.88, 0.045 + (face.browY || 0.14), 0.002);
       brow.rotateZ(sx * (face.browAngle || 0));
     }
     if (face.cheek) { // ほっぺ
-      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek, 14),
-        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.75 }));
+      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek * 0.8, 14),
+        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.45 }));
       onFace(cheek, sx * 0.20, -0.10, 0.004);
     }
   }
@@ -2610,13 +2611,13 @@ function buildAvatar(cfg) {
     // 頭の変形曲面に沿う半径。顎の細りにも沿い、ボブ・ロングの
     // 後ろ髪は頭より下で真っすぐ落ちる。
     const radiusAt = (y) => {
-      const ny = y / 0.415;
+      const ny = y / 0.365;
       let r = 0.345 * Math.sqrt(Math.max(0.001, 1 - ny * ny));
       r *= 1 - 0.26 * Math.pow(smoothF(-0.12, -0.42, y), 2);
       if ((hs === 'bob' || hs === 'long') && y < -0.30) {
         r = Math.max(r, 0.30 - 0.05 * smoothF(-0.30, -0.95, y));
       }
-      return r + 0.016;
+      return r + 0.014 + 0.02 * smoothF(-0.1, 0.35, y);
     };
     for (let i = 0; i <= NA; i++) {
       const th = (i / NA) * Math.PI * 2;
@@ -2626,7 +2627,7 @@ function buildAvatar(cfg) {
       tip += (tipY.back - tipY.side) * smoother01((a - 1.8) / 0.9);
       const bangFade = 1 - smoother01((a - 0.92) / 0.22);
       if (bangFade > 0) {
-        tip += 0.045 * Math.abs(Math.sin(Math.PI * signed / 0.34)) * bangFade;
+        tip += 0.028 * Math.abs(Math.sin(Math.PI * signed / 0.34)) * bangFade;
       }
       // もみあげ付近は耳の上をなぞる高さまで
       if (hs !== 'mohawk' && tip > 0.0) {
@@ -2636,14 +2637,14 @@ function buildAvatar(cfg) {
       if (a >= 1.68) {
         tip -= 0.025 * (0.5 + 0.5 * Math.cos(th * 9)) * smooth01((a - 1.68) / 0.3);
       }
-      const topY = 0.428;
+      const topY = 0.384;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         const y = topY + (tip - topY) * v;
         const groove = 1 - 0.014 * (0.5 + 0.5 * Math.cos(th * 12))
           * smooth01((0.1 - y) / 0.3);
         let r = radiusAt(y) * groove;
-        if (y > 0.40) r = Math.min(r, 0.10 * (0.428 - y) / 0.028 + 0.014);
+        if (y > 0.356) r = Math.min(r, 0.10 * (0.384 - y) / 0.028 + 0.014);
         pos.push(Math.sin(th) * r, y,
           Math.cos(th) * r * 0.97 - 0.008 - 0.04 * smoothF(0.1, 0.45, y));
       }
@@ -2763,11 +2764,12 @@ function buildAvatar(cfg) {
   }
   if (acc === 'catEars') {
     for (const sx of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.3, 4), mat(hair));
-      ear.position.set(sx * 0.22, 0.40, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.28, 4), mat(hair));
+      ear.scale.z = 0.55;
+      ear.position.set(sx * 0.21, 0.46, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
       head.add(ear);
       const inner = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 4), mat('#f7c8d8'));
-      inner.position.set(sx * 0.22, 0.38, 0.06); inner.rotation.y = Math.PI / 4; head.add(inner);
+      inner.position.set(sx * 0.21, 0.44, 0.045); inner.scale.z = 0.5; inner.rotation.y = Math.PI / 4; head.add(inner);
     }
   }
   if (acc === 'crown') {
@@ -3940,17 +3942,23 @@ const PART_CATALOG = {
       shape('box', [1.1, 0.4, 0], [0.1, 0.8, 0.1], 'fixed', { color: '#b87a4e' }),
     ],
     hedge: [
-      shape('box', [0, 0.35, 0], [2.4, 0.7, 0.55], 'fixed', { color: '#5a9e7a' }),
-      shape('sphere', [-0.8, 0.78, 0], [0.55, 0.45, 0.55], 'fixed', { color: '#7ec98a' }),
-      shape('sphere', [0.1, 0.85, 0], [0.6, 0.5, 0.6], 'fixed', { color: '#5a9e7a' }),
-      shape('sphere', [0.9, 0.78, 0], [0.55, 0.45, 0.55], 'fixed', { color: '#a8d88a' }),
+      shape('box', [0, 0.32, 0], [2.4, 0.64, 0.5], 'fixed', { color: '#4a7a52' }),
+      shape('sphere', [-1.0, 0.68, 0.05], [0.42, 0.36, 0.42], 'fixed', { color: '#6fa862' }),
+      shape('sphere', [-0.55, 0.8, -0.08], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
+      shape('sphere', [-0.1, 0.72, 0.1], [0.44, 0.38, 0.44], 'fixed', { color: '#7ec98a' }),
+      shape('sphere', [0.35, 0.84, -0.06], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
+      shape('sphere', [0.8, 0.7, 0.08], [0.44, 0.38, 0.44], 'fixed', { color: '#8fc46e' }),
+      shape('sphere', [1.08, 0.62, -0.04], [0.38, 0.34, 0.38], 'fixed', { color: '#6fa862' }),
     ],
   } },
   planter: { label: '植栽', shapes: [
     shape('box', [0, 0.25, 0], [0.9, 0.5, 0.6], 'fixed', { color: '#b87a4e' }),
-    shape('sphere', [-0.25, 0.68, 0], [0.5, 0.45, 0.5], 'fixed', { color: '#7ec98a' }),
-    shape('sphere', [0.25, 0.72, 0], [0.55, 0.5, 0.55], 'fixed', { color: '#5a9e7a' }),
-    shape('sphere', [0, 0.92, 0.1], [0.28, 0.28, 0.28], 'fixed', { color: '#f28bb4' }),
+    shape('sphere', [-0.28, 0.66, 0.05], [0.4, 0.36, 0.4], 'fixed', { color: '#6fa862' }),
+    shape('sphere', [0.05, 0.78, -0.08], [0.44, 0.4, 0.44], 'fixed', { color: '#5a9e6a' }),
+    shape('sphere', [0.3, 0.64, 0.1], [0.38, 0.34, 0.38], 'fixed', { color: '#7ec98a' }),
+    shape('sphere', [-0.18, 0.92, 0.12], [0.13, 0.1, 0.13], 'fixed', { color: '#f28bb4' }),
+    shape('sphere', [0.16, 0.98, 0.02], [0.12, 0.09, 0.12], 'fixed', { color: '#ffd166' }),
+    shape('sphere', [0.02, 0.88, 0.22], [0.11, 0.09, 0.11], 'fixed', { color: '#ffffff' }),
   ] },
   // ガス灯風の玄関ランプ: 台座・柱・ランタン枠・炎・笠
   lamp: { label: '玄関ガス灯', shapes: [
@@ -5272,12 +5280,32 @@ function buildTownStallMeshes(g, focusPos) {
 
 
   // 木・街灯・ベンチ・花: 配置は planStreetFurniture の間隔ルールで決める。
+function mergeGeometries(parts) {
+  let total = 0;
+  const prepared = parts.map((geo) => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    total += g.getAttribute('position').count;
+    return g;
+  });
+  const pos = new Float32Array(total * 3);
+  const nor = new Float32Array(total * 3);
+  let off = 0;
+  for (const g of prepared) {
+    pos.set(g.getAttribute('position').array, off * 3);
+    nor.set(g.getAttribute('normal').array, off * 3);
+    off += g.getAttribute('position').count;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  return out;
+}
 function* buildTownFurniture(cell) {
   const g = cell.furnitureDetailed;
   const white = sharedMat('#ffffff');
   const treeTrunk = [], treeBranch = [], treeLeaf = [];
   const lampDark = [], lampGlass = [], lampFlame = [], lampCap = [];
-  const benches = [], benchLegs = [], flowers = [], flowerStems = [], flowerBeds = [];
+  const benches = [], benchLegs = [], flowers = [], flowerCenters = [], flowerLeaves = [], flowerStems = [], flowerBeds = [];
   const monthNow = new Date().getMonth() + 1;
   const shadeColor = (hex, f) => '#' + new THREE.Color(hex).multiplyScalar(f).getHexString();
   let itemCount = 0;
@@ -5320,7 +5348,9 @@ function* buildTownFurniture(cell) {
          [0.15, -0.12, 0.75, 0.72], [-0.2, -0.08, -0.75, 0.74], [0, 0.95, 0, 0.62]]
       : [[0, 0.25, 0, 1.0], [0.75, -0.05, 0.25, 0.8], [-0.75, 0.0, -0.2, 0.82],
          [0.2, -0.18, 0.8, 0.76], [-0.25, -0.12, -0.8, 0.78], [0.35, 0.62, -0.3, 0.7],
-         [-0.4, 0.55, 0.35, 0.66]];
+         [-0.4, 0.55, 0.35, 0.66], [0.95, 0.3, -0.45, 0.5],
+         [-0.95, 0.28, 0.5, 0.5], [0.55, -0.35, 0.65, 0.48],
+         [-0.55, -0.3, -0.7, 0.48], [0, 0.85, 0.15, 0.52]];
     clusters.forEach(([ox, oy, oz, os], ci) => {
       const ca = Math.cos(v.rotY), sa = Math.sin(v.rotY);
       treeLeaf.push({
@@ -5416,10 +5446,28 @@ function* buildTownFurniture(cell) {
     if (i % 2 === 0) {
       flowerBeds.push({ pos: new THREE.Vector3(fx, 0.13, fz), sx: 0.62, sy: 0.26, sz: 0.62, ry: a, color: '#4a7a4e' });
     }
-    flowerStems.push({ pos: new THREE.Vector3(fx, 0.3, fz), sx: 0.045, sy: 0.34, sz: 0.045, color: '#4e7a46' });
+    const headY = 0.5 + (i % 4) * 0.035;
+    flowerStems.push({ pos: new THREE.Vector3(fx, 0.3, fz), sx: 0.04, sy: 0.36, sz: 0.04, color: '#4e7a46' });
+    // 茎から出る葉2枚
+    for (const ls of [-1, 1]) {
+      flowerLeaves.push({
+        pos: new THREE.Vector3(fx + ls * 0.09, 0.3, fz),
+        sx: 1, sy: 1, sz: 1, ry: a + ls * 0.9, rz: ls * -0.7,
+        color: ls < 0 ? '#5e9455' : '#6fa862',
+      });
+    }
+    // 花びら6枚の花頭 (種類で色と大きさが変わる) + 中心
+    const kind = i % 3;
     flowers.push({
-      pos: new THREE.Vector3(fx, 0.5 + (i % 4) * 0.035, fz),
-      sx: 0.24, sy: 0.2, sz: 0.24, color: flowerColors[i % flowerColors.length],
+      pos: new THREE.Vector3(fx, headY, fz),
+      sx: kind === 0 ? 1.15 : kind === 1 ? 0.9 : 1.0,
+      sy: 1, sz: kind === 0 ? 1.15 : kind === 1 ? 0.9 : 1.0,
+      ry: a, color: flowerColors[i % flowerColors.length],
+    });
+    flowerCenters.push({
+      pos: new THREE.Vector3(fx, headY + 0.015, fz),
+      sx: 1, sy: 1, sz: 1, ry: a,
+      color: kind === 1 ? '#8a5a2e' : '#f2c94c',
     });
   }
 
@@ -5479,7 +5527,31 @@ function* buildTownFurniture(cell) {
   addInstanced(g, sharedGeo('flower-bed', () => new THREE.IcosahedronGeometry(0.55, 1)),
     surfaceMaterial(THREE, 'hedgeleaf', { instanced: true }), flowerBeds);
   addInstanced(g, unitBoxGeo(), white, flowerStems);
-  addInstanced(g, sharedGeo('flower', () => new THREE.IcosahedronGeometry(0.5, 1)), white, flowers);
+  addInstanced(g, sharedGeo('flower-petals', () => {
+    // 花びら6枚: 潰した球を放射状に並べ、先を少し上げる
+    const parts = [];
+    for (let k = 0; k < 6; k++) {
+      const petal = new THREE.SphereGeometry(0.085, 10, 8);
+      petal.scale(1, 0.32, 0.62);
+      petal.translate(0.085, 0, 0);
+      petal.rotateZ(0.28);
+      petal.rotateY((k / 6) * Math.PI * 2);
+      parts.push(petal);
+    }
+    return mergeGeometries(parts);
+  }), white, flowers);
+  addInstanced(g, sharedGeo('flower-center', () => {
+    const geo = new THREE.SphereGeometry(0.05, 12, 8);
+    geo.scale(1, 0.55, 1);
+    return geo;
+  }), white, flowerCenters);
+  addInstanced(g, sharedGeo('flower-leaf', () => {
+    const geo = new THREE.ConeGeometry(0.055, 0.24, 8);
+    geo.scale(1, 1, 0.32);
+    geo.rotateZ(-Math.PI / 2.4);
+    geo.translate(0.1, 0.02, 0);
+    return geo;
+  }), white, flowerLeaves);
   return g;
 }
 
@@ -5817,28 +5889,28 @@ const NPC_DEFS = [
   { name: '案内役ミカ', cfg: { gender: 'female', facePattern: 6, skin: '#ffe0bd', hairStyle: 'twin', hairColor: '#c94f6d',
       topStyle: 'sailor', topColor: '#ffffff', bottomType: 'miniSkirt', bottomColor: '#4a5a7a', accessory: 'catEars' },
     lines: [
-      'こんにちは！案内役のミカです。展示室の使い方を説明しますね。',
-      '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。左の周りのW・A・S・Dが方向です。',
-      '額縁をクリックすると展示の詳細とリンクが開きます。パネルからも開けます。',
-      '再生ボタンの自動巡回では、展示のある家や部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。',
-      'チャットは左下のボタンから。同じフロアで半径8m以内にいるユーザーに届きます。',
-      '名前とアバターは上部のボタンで設定できます。顔は男女10パターンずつあります。',
-      'ログインしなくても名前や色はこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。',
-      'ここは街です。中央広場と通りに家が並んでいます。家に入ると展示室になります。南北の端は拡張予定地で、将来新しい地区ができます。',
-      '家の看板をクリックすると住所と入居情報が出ます。パネルの家一覧から目的の家の前へ行けます。増築した家は家の中の右壁沿いの階段で上の階へ行けます。',
+      'こんにちは！案内役のミカです。街の歩き方を説明しますね。',
+      '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。',
+      'ここは街です。中央広場と5つの通りに家が並んでいます。家に入ると展示が見られます。',
+      '額縁をクリックすると展示の詳細とリンクが開きます。',
+      '左上の表示が今いる場所です。メニューボタンで家の一覧や屋台へ行けます。',
+      '自分の家では、設定ボタンから展示・BGM・看板・家具・外観を変えられます。',
+      'Googleログインすると、地図から空き家を選んで自分の家を持てます。',
+      'チャットは左下のボタンから。近くにいる人に届きます。',
+      '再生ボタンの自動巡回では、展示のある家を順に眺めます。手動操作で止まります。',
     ] },
   { name: '案内役ソラ', cfg: { gender: 'male', facePattern: 2, skin: '#f2c9a0', hairStyle: 'short', hairColor: '#3a4a6a',
       topStyle: 'hoodie', topColor: '#5a9e7a', bottomType: 'longPants', bottomColor: '#5a4a3a', accessory: 'none' },
     lines: [
-      'やあ、案内役のソラだよ。展示室の仕組みを説明するね。',
-      '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホール。移動は上部のエレベーターボタンから。',
-      '家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れるよ。音量とミュートは上部で調整できる。',
+      'やあ、案内役のソラだよ。街の仕組みを説明するね。',
+      '家に入るとその家のBGM、広場では入居した家のBGMが順番に流れるよ。音量は上部で調整できる。',
       '目のボタンかVキーで一人称と三人称を切り替えられる。ホイールでカメラ距離も変えられるよ。',
-      '他の訪問者のアバターも同じフロアに表示される。頭上の名前がその人の名前だよ。',
-      '入居した家には直リンクがあって、開くとその家の中に直接入れるよ。',
-      '6〜10Fのイベントホールにはブースが各階8基、1Fホールにも4基あるよ。',
-      '街の屋台はそのブースだよ。屋台のパネルからブースへも行ける。',
-      '上部の街ボタンで、街と展示室ビルを行き来できるよ。',
+      '他の訪問者のアバターも街に表示される。頭上の名前がその人の名前だよ。',
+      '右下の顔ボタンでエモーションができるよ。ベンチに近づくと座れるよ。',
+      '広場と市場レーンの屋台にも展示があるよ。メニューから屋台へ行けるよ。',
+      '家の看板をクリックすると住所と入居情報が出るよ。増築した家は中の階段で上の階へ行けるよ。',
+      '名前とアバターは上部のボタンで設定できるよ。着せ替えは部位ごとに選べるよ。',
+      '夜になるとガス灯と窓明かりがつくよ。天候も移り変わるよ。',
     ] }
 ];
 // 案内役は初期表示の後に順次生成する。生成前は色だけの簡略表示を置く。
@@ -6026,13 +6098,20 @@ function buildWalker(kind, bodyColor) {
     armOutline.scale.setScalar(1.18);
     armOutline.name = arm.name + 'Outline';
     g.add(armOutline);
-    // 底の小さな足 (輪郭と一体化した突起)
-    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 10),
-      new THREE.MeshStandardMaterial({ color: '#c3d2d8', roughness: 0.9 }));
-    foot.position.set(side * 0.22, 0.045, 0.10);
-    foot.scale.set(1, 0.55, 1.25);
+    // 底の小さな足 (輪郭と一体化した突起)。体の下に埋めず、
+    // 前下へ突き出して正面・横から見える形にする。
+    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12),
+      bodyMat);
+    foot.position.set(side * 0.24, 0.055, 0.40);
+    foot.scale.set(1.05, 0.52, 1.45);
+    foot.castShadow = true;
     foot.name = side < 0 ? 'footL' : 'footR';
     g.add(foot);
+    const footOutline = new THREE.Mesh(foot.geometry, outline.material);
+    footOutline.position.copy(foot.position);
+    footOutline.scale.set(1.16, 0.60, 1.58);
+    footOutline.name = foot.name + 'Outline';
+    g.add(footOutline);
   }
   // 小さな口 (弧)
   const mouth = new THREE.Mesh(
@@ -6108,13 +6187,14 @@ function updateWalkers(dt, t) {
       const arm = walker.avatar.getObjectByName(name);
       if (arm) arm.rotation.x = at.moving ? Math.sin(at.phase) * 0.35 * sign : 0;
     }
-    for (const [name, sign] of [['footL', 1], ['footR', -1]]) {
+    for (const [name, sign] of [['footL', 1], ['footR', -1],
+        ['footLOutline', 1], ['footROutline', -1]]) {
       const foot = walker.avatar.getObjectByName(name);
       if (foot) {
-        foot.position.z = 0.10 +
-          (at.moving ? Math.sin(at.phase) * 0.07 * sign : 0);
-        foot.position.y = 0.045 +
-          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.03 : 0);
+        foot.position.z = 0.40 +
+          (at.moving ? Math.sin(at.phase) * 0.09 * sign : 0);
+        foot.position.y = 0.055 +
+          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.035 : 0);
       }
     }
     // 近づいたら挨拶 (会話前提の説明はしない)
@@ -7285,17 +7365,20 @@ function openExhibit(ref) {
 function openHelp() {
   openModal('操作説明',
     '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
-    '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチ相当で距離調整。目のボタンか V キーで一人称／三人称。</p>' +
-     '<p><b>展示</b>: 額縁をクリックすると詳細とリンクが開きます。</p>' +
-    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある家や部屋に入り、一人称視点で展示を1点ずつ眺めます。手動操作で停止します。</p>' +
-     '<p><b>街とビル</b>: 上部の街ボタンで切り替えます。街は中央広場と通りに家が並び、家に入ると展示室になります。住所は家の看板とパネルに出ます。南北の端は拡張予定地です。</p>' +
-    '<p><b>階移動</b>: 上部のエレベーターボタン。1〜5Fは各15部屋（計75）、6〜10Fはイベントホール。街の屋台はブースです。</p>' +
-    '<p><b>BGM</b>: 家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れます。音量は上部スライダー。</p>' +
-     '<p><b>チャット</b>: 左下のチャットボタン。同じフロアで半径8m以内にいるユーザーに届きます。案内役は会話ではなく、近づくとシステムの使い方を説明します。</p>' +
-     '<p><b>増築と家の形</b>: 入居者は自分の家を3階建てまで増築でき、間口・奥行き・階の高さ・屋根の傾斜・玄関ポーチ・出窓・塔のような張り出しも変えられます。階段は家の中の右壁沿いで、各階に展示8枠があります。階数を減らしても上の階の展示は消えません。</p>' +
-    '<p><b>時間と天候</b>: 実時間1時間でアプリ内1日が進みます。朝・昼・夕・夜で空とあかりが徐々に変わり、夜はガス灯と窓明かり、星空が見えます。天候も晴れ・曇り・雨・雪・霧と移り変わります。右上の小さな表示で時刻と天候が分かります。</p>' +
-    '<p><b>エモーションと座る</b>: 右下の顔ボタンから手を振る・おじぎ・ダンス等ができます。長押しで並び替えられます。ベンチや椅子・ソファに近づくと「座る」ボタンが出ます。家のドアは近づくと開きます。</p>' +
-    '<p><b>編集</b>: ID・パスワードでログインした入居者は、自分の家・部屋のパネルから展示8枠・BGM・看板・壁紙色・家具・家の外観・形と階数を設定できます。素材と部品はすべて無料です。入居した家は直リンクを発行できます。</p>');
+    '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチで距離調整。目のボタンか V キーで一人称／三人称。</p>' +
+    '<p><b>今の場所</b>: 左上に半透明で表示されます。メニューボタンで家の一覧・屋台へ行けます。</p>' +
+    '<p><b>展示</b>: 家に入って額縁をクリックすると詳細とリンクが開きます。広場と市場レーンの屋台にも展示があります。</p>' +
+    '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある家を順に眺めます。手動操作で停止します。</p>' +
+    '<p><b>街</b>: 中央広場と5つの通りに家が並んでいます。住所は家の看板とメニューに出ます。南北の端は拡張予定地です。</p>' +
+    '<p><b>家を持つ</b>: Googleログインすると、地図から空き家を選んで自分の家を持てます (1アカウント1家)。</p>' +
+    '<p><b>BGM</b>: 家に入るとその家のBGM、広場では入居した家のBGMが順番に流れます。音量は上部スライダー。</p>' +
+    '<p><b>チャット</b>: 左下のチャットボタン。近くにいるユーザーに届きます。案内役は会話ではなく、近づくと使い方を説明します。</p>' +
+    '<p><b>増築と家の形</b>: 自分の家は3階建てまで増築でき、間口・奥行き・階の高さ・屋根の形・ポーチ・出窓・バルコニーも変えられます。階段は家の中の右壁沿いで、各階に展示8枠があります。</p>' +
+    '<p><b>時間と天候</b>: 実時間1時間でアプリ内1日が進みます。夜はガス灯と窓明かり、星空が見えます。天候も晴れ・曇り・雨・雪・霧と移り変わります。</p>' +
+    '<p><b>エモーションと座る</b>: 右下の顔ボタンから手を振る・おじぎ・ダンス等ができます。ベンチや椅子に近づくと「座る」ボタンが出ます。家のドアは近づくと開きます。</p>' +
+    '<p><b>編集</b>: 自分の家では設定ボタンから展示8枠・BGM・看板・壁紙・家具・外観・形と階数を設定できます。素材と部品はすべて無料です。</p>' +
+    '<p><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
+    '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>');
 }
 $('btnHelp').addEventListener('click', openHelp);
 $('btnCamera').addEventListener('click', toggleCamera);
@@ -8492,23 +8575,23 @@ function npcReply(text) {
   if (/移動|歩|wasd|ジョイスティック|スティック|キー/.test(t))
     return '移動はWASDキーか左のジョイスティックです。左の周りのW・A・S・Dが前・左・後・右です。視点はドラッグか右のジョイスティックです。';
   if (/巡回|自動|眺め|一人称|視点|カメラ/.test(t))
-    return '再生ボタンの自動巡回では、展示のある家や部屋に入って一人称視点で1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
+    return '再生ボタンの自動巡回では、展示のある家に入って1点ずつ眺めます。手動操作で止まります。一人称と三人称は目のボタンかVキーでも切り替えられます。';
   if (/チャット|話|届|半径/.test(t))
-    return 'チャットは左下のボタンから送れます。同じフロアで半径8m以内にいるユーザーに届きます。案内役は説明専用です。';
+    return 'チャットは左下のボタンから送れます。近くにいるユーザーに届きます。案内役は説明専用です。';
   if (/保存|ログイン|アカウント|名前|色|ランダム/.test(t))
     return '名前・髪や服の色・表示情報は、未ログインならこの端末に保存されます。ログインするとアカウントに保存され、そちらが優先されます。保存が無ければ髪や服の色はランダムに決まります。';
   if (/アバター|着せ替え|顔|うさみみ|猫耳|王冠|髪型/.test(t))
-    return '上部のアバターボタンで名前・性別・顔パターン（男女10種ずつ）・髪型・色・服・頭アクセサリを設定できます。';
+    return '上部のアバターボタンで名前・顔・髪型・服を設定できます。頭・眼鏡・耳・首・持ち物は部位ごとに付け替えられます。';
   if (/街|家|建物|住所|広場|通り|屋台|外観|屋根|増築/.test(t))
-    return '街は中央広場と通りに家が並んでいます。家に入ると展示室になり、看板クリックや家一覧から住所と入居情報が見られます。南北の端は拡張予定地です。屋台はブースです。上部の街ボタンで展示室ビルと切り替えられます。';
+    return '街は中央広場と通りに家が並んでいます。家に入ると展示室になり、看板クリックやメニューの家一覧から住所と入居情報が見られます。南北の端は拡張予定地です。広場と市場レーンには屋台の展示もあります。';
   if (/部屋|room|へろん|直リンク|リンク/.test(t))
     return '中央通り8番地が「へろんの家」です。家一覧から直接行けます。入居した家の直リンクを開くと、その家の中に直接入ります。';
   if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
-    return '家や部屋に入るとそのBGM、広場やホールでは入居した家・部屋のBGMが順番に流れます。曲名バーのボタンでその家・部屋へ飛べます。音量とミュートは上部で調整できます。';
+    return '家に入るとその家のBGM、広場では入居した家のBGMが順番に流れます。曲名バーのボタンでその家へ飛べます。音量とミュートは上部で調整できます。';
   if (/展示|作品|額縁|クリック/.test(t))
-    return '額縁をクリックすると展示の詳細とリンクが開きます。パネルからも開けます。';
+    return '額縁をクリックすると展示の詳細とリンクが開きます。';
   if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))
-    return '1〜5Fは円形ホールと15部屋ずつで計75部屋、6〜10Fはイベントホールです。階の移動は上部のエレベーターボタンから。ブースはイベントホール各階8基、1Fホールに4基あります。';
+    return '今は街だけです。中央広場と5つの通りに家が並び、屋台の展示もあります。増築した家は中の階段で上の階へ行けます。';
   if (/ありがとう|thanks/.test(t))
     return 'どういたしまして。近づくと案内役が使い方を順番に説明します。';
   return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「家」のような言葉で説明します。';
@@ -8621,6 +8704,30 @@ renderer.domElement.addEventListener('wheel', (e) => {
 
 const joy = { active: false, x: 0, y: 0, id: null };       // 左: 移動
 const viewJoy = { active: false, x: 0, y: 0, id: null };   // 右: 視点
+// フレーム時間の計測 (カクつき切り分け用。__galleryPerf.frames で読める)
+const frameStats = {
+  samples: [], longFrames: 0, worstMs: 0,
+  push(ms) {
+    if (!(ms > 0) || ms > 1000) return;
+    this.samples.push(ms);
+    if (this.samples.length > 240) this.samples.shift();
+    if (ms > 34) this.longFrames++;
+    if (ms > this.worstMs) this.worstMs = ms;
+  },
+  summary() {
+    const sorted = [...this.samples].sort((a, b) => a - b);
+    const at = (q) => sorted.length
+      ? Math.round(sorted[Math.min(sorted.length - 1,
+          Math.floor(sorted.length * q))] * 10) / 10 : 0;
+    return {
+      frames: this.samples.length, medianMs: at(0.5), p95Ms: at(0.95),
+      worstMs: Math.round(this.worstMs * 10) / 10,
+      longFrames: this.longFrames,
+      queueMaxTurnMs: Math.round(assetQueue.stats.maxTurnMs * 10) / 10,
+      queuePending: assetQueue.pending.size,
+    };
+  },
+};
 function bindJoystick(elId, stickId, state, onStart) {
   const el = $(elId), stick = $(stickId);
   const update = (e) => {
@@ -8766,9 +8873,15 @@ function drawMinimap(t) {
 const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
-  // 順次ロードは毎フレーム少しだけ進める (操作・描画を止めない)
-  assetQueue.pump(QUALITY.queueBudgetMs);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
+  frameStats.push(rawDt * 1000);
+  // 順次ロードは毎フレーム少しだけ進める。移動中・操作中は予算を
+  // 絞り、重い生成でフレームを落とさない (遠景の先読みは後回し)。
+  const interacting = player.moving || viewJoy.active ||
+    Object.values(keys).some(Boolean);
+  assetQueue.pump(interacting
+    ? (IS_MOBILE ? 2 : 3) : QUALITY.queueBudgetMs);
   // アプリ内時間・空・天候・あかり (自動巡回・追従でも追随する)
   updateSky(dt, clock.elapsedTime);
   if (followMode.active) updateFollowInterpolation(dt);
@@ -9779,6 +9892,28 @@ $('btnFollowLogin').addEventListener('click', async () => {
   openLogin();
 });
 // Appleログイン戻り (fragment の id_token)。初期化後にサーバー検証する。
+// Facebookログイン戻り (fragment)。セッションを受け取り履歴から消す。
+let pendingFacebookLogin = null;
+(function handleFacebookReturn() {
+  if (location.hash.startsWith('#fb=')) {
+    try {
+      pendingFacebookLogin = JSON.parse(decodeURIComponent(escape(
+        atob(location.hash.slice(4).replace(/-/g, '+').replace(/_/g, '/')))));
+    } catch (e) { pendingFacebookLogin = null; }
+    history.replaceState(null, '', location.pathname + location.search);
+  } else if (location.hash.startsWith('#fb_linked=')) {
+    history.replaceState(null, '', location.pathname + location.search);
+    setTimeout(() => toast('Facebookアカウントを連携しました'), 800);
+  } else if (location.hash.startsWith('#fb_error=')) {
+    const reason = location.hash.slice(10);
+    history.replaceState(null, '', location.pathname + location.search);
+    setTimeout(() => toast(reason === 'account-banned'
+      ? 'このアカウントはBANされています'
+      : reason === 'identity-already-linked'
+        ? 'そのFacebookアカウントは別のアカウントに連携済みです'
+        : 'Facebookログインに失敗しました'), 800);
+  }
+})();
 (function handleAppleReturn() {
   if (!location.hash.includes('id_token=')) return;
   const params = new URLSearchParams(location.hash.slice(1));
@@ -9813,6 +9948,7 @@ window.__galleryPerf = {
     return { x: w.pos.x, z: w.pos.z, yaw: w.yaw, built: w.built };
   },
   queue: assetQueue,
+  frames: () => frameStats.summary(),
   manifest: ASSET_MANIFEST,
   counts() {
     let objects = 0, meshes = 0, instancedMeshes = 0, instances = 0;
@@ -9907,7 +10043,7 @@ window.__galleryPerf = {
     if (next && next.priority > PRIORITY.visible && !activeLabels) break;
     setBootProgress(82, (activeLabels || (next && next.label) || '近くの素材') +
       'を読み込んでいます…');
-    assetQueue.pump(IS_MOBILE ? 24 : 36);
+    assetQueue.pump(IS_MOBILE ? 8 : 12);
     await nextFrame();
   }
   queueSkyDetail(PRIORITY.background);
