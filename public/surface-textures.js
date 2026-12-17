@@ -659,7 +659,111 @@ function paintRooftop(ctx, w, h, bump) {
     bump ? ['#7e7e7e', '#bcbcbc'] : ['#8f8b83', '#d2cec6', '#7c786f'], 1.7, 0.5);
 }
 
+function paintBark(ctx, w, h, bump) {
+  // 樹皮: 縦の深い割れ目、隆起した稜、苔っぽい汚れ
+  const r = rng(2121);
+  ctx.fillStyle = bump ? '#8a8a8a' : '#7a6248';
+  ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < 46; i++) {
+    const x = r() * w, ww = 4 + r() * 13;
+    ctx.fillStyle = bump
+      ? pick(r, ['#b8b8b8', '#a4a4a4', '#c6c6c6'])
+      : pick(r, ['#8a7050', '#6e563c', '#96795a', '#5e4832']);
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath();
+    ctx.moveTo(x, -6);
+    for (let s = 0; s <= 8; s++) {
+      ctx.lineTo(x + Math.sin(s * 1.7 + i) * 3 + ww * (0.4 + r() * 0.3), (s / 8) * (h + 12) - 6);
+    }
+    for (let s = 8; s >= 0; s--) {
+      ctx.lineTo(x + Math.sin(s * 1.7 + i) * 3 - ww * 0.4, (s / 8) * (h + 12) - 6);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 60; i++) { // 割れ目
+    const x = r() * w;
+    ctx.strokeStyle = bump ? 'rgba(30,30,30,.85)' : 'rgba(44,32,20,.8)';
+    ctx.lineWidth = 1 + r() * 2.6;
+    ctx.beginPath();
+    ctx.moveTo(x, r() * h * 0.4);
+    ctx.quadraticCurveTo(x + (r() - 0.5) * 9, h * (0.4 + r() * 0.3),
+      x + (r() - 0.5) * 12, h * (0.7 + r() * 0.4));
+    ctx.stroke();
+  }
+  blotches(ctx, w, h, r, 14,
+    bump ? ['#7c7c7c', '#9c9c9c'] : ['#5e6e46', '#8a7a52', '#4e3c2a'], 0.28);
+  speckle(ctx, w, h, r, 1300,
+    bump ? ['#666666', '#d0d0d0'] : ['#4e3a26', '#a8895e'], 1.8, 0.45);
+}
+
+function leafCluster(ctx, w, h, bump, seed, count, leafW, leafH, palette) {
+  const r = rng(seed);
+  ctx.fillStyle = bump ? '#7e7e7e' : palette[0];
+  ctx.fillRect(0, 0, w, h);
+  // 奥の影になる葉群
+  blotches(ctx, w, h, r, 30,
+    bump ? ['#5e5e5e', '#6e6e6e'] : [palette[1], palette[2]], 0.55);
+  for (let i = 0; i < count; i++) {
+    const x = r() * w, y = r() * h;
+    const a = r() * Math.PI * 2;
+    const lw = leafW * (0.6 + r() * 0.9), lh = leafH * (0.6 + r() * 0.9);
+    ctx.save();
+    ctx.translate(x, y); ctx.rotate(a);
+    ctx.globalAlpha = 0.72 + r() * 0.28;
+    ctx.fillStyle = bump
+      ? pick(r, ['#a8a8a8', '#c2c2c2', '#929292', '#d4d4d4'])
+      : pick(r, palette.slice(2));
+    ctx.beginPath();
+    ctx.moveTo(-lw, 0);
+    ctx.quadraticCurveTo(0, -lh, lw, 0);
+    ctx.quadraticCurveTo(0, lh, -lw, 0);
+    ctx.fill();
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = bump ? '#e2e2e2' : palette[1];
+    ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.moveTo(-lw, 0); ctx.lineTo(lw, 0); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  // 手前の明るい葉先
+  speckle(ctx, w, h, r, 500,
+    bump ? ['#e8e8e8'] : [palette[palette.length - 1]], 2.2, 0.35);
+}
+function paintLeafCanopy(ctx, w, h, bump) {
+  // 白寄りに作り、樹種の色 (インスタンス色) が上にかかる
+  leafCluster(ctx, w, h, bump, 2222, 1500, 7, 3.2,
+    ['#cfe0c4', '#7e9a72', '#a9c496', '#bcd2a6', '#94b482', '#e4f0d4']);
+}
+function paintHedgeLeaf(ctx, w, h, bump) {
+  // 生垣: 小さく密な葉。刈り込まれた面の凹凸
+  leafCluster(ctx, w, h, bump, 2323, 2400, 4.2, 2.1,
+    ['#b9d2a8', '#5e7e52', '#8fb47c', '#a5c48e', '#74985f', '#d8eac4']);
+}
+
 // world: テクスチャ1枚の実寸 (m)。size: canvas解像度。
+function paintHairStrands(ctx, size, rnd) {
+  ctx.fillStyle = '#e8e2da'; ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 220; i++) {
+    const x = rnd() * size;
+    const tone = 168 + Math.floor(rnd() * 80);
+    ctx.strokeStyle = 'rgb(' + tone + ',' + (tone - 8) + ',' + (tone - 18) + ')';
+    ctx.lineWidth = 1 + rnd() * 2.4;
+    ctx.beginPath();
+    ctx.moveTo(x, -6);
+    ctx.bezierCurveTo(x + (rnd() - 0.5) * 22, size * 0.35,
+      x + (rnd() - 0.5) * 22, size * 0.7, x + (rnd() - 0.5) * 14, size + 6);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 46; i++) { // 艶の筋
+    const x = rnd() * size;
+    ctx.strokeStyle = 'rgba(255,255,255,.55)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(x, 0);
+    ctx.quadraticCurveTo(x + 8, size / 2, x + 2, size); ctx.stroke();
+  }
+}
+
 export const SURFACE_DEFS = {
   brick: { label: 'レンガ', world: [2.0, 1.0], size: 256, roughness: 0.95, bumpScale: 0.32, paint: paintBrick },
   wood: { label: '木造（板張り）', world: [1.44, 2.4], size: 256, roughness: 0.85, bumpScale: 0.24, paint: paintWoodBoards },
@@ -680,6 +784,10 @@ export const SURFACE_DEFS = {
   grass: { label: '芝', world: [6, 6], size: 256, roughness: 0.98, bumpScale: 0.21, paint: paintGrass },
   canvas: { label: '帆布', world: [2, 2], size: 192, roughness: 0.92, bumpScale: 0.12, paint: paintCanvas },
   rooftop: { label: '屋上防水面', world: [3, 3], size: 256, roughness: 0.94, bumpScale: 0.2, paint: paintRooftop },
+  bark: { label: '樹皮', world: [0.9, 1.8], size: 256, roughness: 0.98, bumpScale: 0.42, paint: paintBark },
+  leaf: { label: '葉の茂り', world: [1.6, 1.6], size: 256, roughness: 0.95, bumpScale: 0.3, paint: paintLeafCanopy },
+  hedgeleaf: { label: '生垣の葉', world: [1.2, 0.8], size: 256, roughness: 0.96, bumpScale: 0.34, paint: paintHedgeLeaf },
+  hair: { label: '髪の毛束', world: [0.7, 0.7], size: 192, roughness: 0.62, bumpScale: 0.16, paint: paintHairStrands },
 };
 
 const textureCache = new Map();

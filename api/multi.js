@@ -9,34 +9,25 @@ import {
   accountHashOf, CHAT_MAX_CHARS, getStore, sanitizeDbError,
 } from './_store.js';
 import { bearerToken, readBody, send } from './_auth.js';
+import {
+  normalizeAvatarCatalog, sanitizeEmote,
+} from '../public/avatar-catalog.js';
 
-const AVATAR_ENUMS = {
-  gender: ['female', 'male'],
-  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
-  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
-  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
-};
-const AVATAR_DEFAULTS = {
-  name: '', gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob',
-  hairColor: '#6b4226', topStyle: 'hoodie', topColor: '#7fb3d5',
-  bottomType: 'longPants', bottomColor: '#4a5a7a', accessory: 'none',
-};
 function sanitizeName(raw) {
   return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
 }
 function sanitizeAvatar(raw) {
-  const out = Object.assign({}, AVATAR_DEFAULTS);
-  if (!raw || typeof raw !== 'object') return out;
-  for (const [key, allowed] of Object.entries(AVATAR_ENUMS)) {
-    if (allowed.includes(raw[key])) out[key] = raw[key];
-  }
+  const a = raw && typeof raw === 'object' ? raw : {};
+  const out = Object.assign({
+    name: '', facePattern: 1, skin: '#ffe0bd', hairColor: '#6b4226',
+    topColor: '#7fb3d5', bottomColor: '#4a5a7a',
+  }, normalizeAvatarCatalog(a));
   for (const key of ['skin', 'hairColor', 'topColor', 'bottomColor']) {
-    if (typeof raw[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw[key])) out[key] = raw[key];
+    if (typeof a[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(a[key])) out[key] = a[key];
   }
-  const fp = Math.trunc(Number(raw.facePattern));
+  const fp = Math.trunc(Number(a.facePattern));
   out.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
-  out.name = sanitizeName(raw.name);
+  out.name = sanitizeName(a.name);
   return out;
 }
 function guestNameForSession(sessionId) {
@@ -71,6 +62,7 @@ function parseInput(body) {
     camDist: clampNum(body.camDist, 2.6, 11, 6.2),
     firstPerson: body.firstPerson === true,
     touring: body.touring === true,
+    emote: sanitizeEmote(body.emote, Date.now()),
     chatText: typeof body.chatText === 'string'
       ? body.chatText.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, CHAT_MAX_CHARS)
       : '',

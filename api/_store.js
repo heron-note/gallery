@@ -95,24 +95,54 @@ const FURNITURE_DEFAULT_SLOTS = {
   plant: 'front-left', lamp: 'front-right', bookshelf: 'back-center',
   bed: 'left-wall',
 };
-// 家具は共通部品カタログのID列。tier は将来の有料素材用で今は無料。
+// 家具は共通部品カタログの配置列。tier は将来の有料素材用で今は無料。
 // 未設定は null (クライアントが既定配置を使う)、空配列は「家具なし」。
+// 新形式は {uid,id,x,z,ry} で同じ家具を複数置ける。旧形式 {id,slot}
+// はそのまま保持し、クライアントが決め位置へ移行する。
+export const FURNITURE_MAX = 24;
 export function sanitizeFurniture(raw) {
   if (!Array.isArray(raw)) return null;
-  const seen = new Set();
+  const seenUid = new Set();
   const out = [];
-  for (const item of raw.slice(0, 16)) {
+  const num = (v, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : null;
+  };
+  for (const item of raw.slice(0, FURNITURE_MAX)) {
     const id = typeof item === 'string' ? item : item && item.id;
-    if (!FURNITURE_IDS.includes(id) || seen.has(id)) continue;
-    seen.add(id);
-    out.push({
-      id,
+    if (!FURNITURE_IDS.includes(id)) continue;
+    const rawUid = item && typeof item.uid === 'string' ? item.uid : '';
+    let uid = /^[a-zA-Z0-9_-]{1,40}$/.test(rawUid) ? rawUid : '';
+    if (!uid || seenUid.has(uid)) uid = 'f' + (out.length + 1) + '-' + id;
+    while (seenUid.has(uid)) uid += 'x';
+    seenUid.add(uid);
+    const entry = {
+      uid, id,
       slot: item && FURNITURE_SLOTS.includes(item.slot)
         ? item.slot : FURNITURE_DEFAULT_SLOTS[id],
       tier: 'free',
-    });
+    };
+    const x = item ? num(item.x, -4.4, 4.4) : null;
+    const z = item ? num(item.z, -3.9, 4.4) : null;
+    const ry = item ? num(item.ry, -Math.PI, Math.PI) : null;
+    if (x !== null && z !== null) {
+      entry.x = Math.round(x * 100) / 100;
+      entry.z = Math.round(z * 100) / 100;
+      entry.ry = ry === null ? 0 : Math.round(ry * 1000) / 1000;
+    }
+    out.push(entry);
   }
   return out;
+}
+// 位置情報を持つ配置かどうか (旧クライアント保存の判定に使う)
+const furnitureHasPlacement = (list) =>
+  Array.isArray(list) && list.some((f) => f && typeof f.x === 'number');
+function mergeFurniture(prev, next) {
+  if (next == null) return prev ?? null;
+  // 位置を知らない旧クライアントの保存では、既存の配置を消さない
+  if (next.length && !furnitureHasPlacement(next) &&
+      furnitureHasPlacement(prev)) return clone(prev);
+  return next;
 }
 export function sanitizeInterior(raw) {
   const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -276,8 +306,8 @@ export function mergePreservedSpace(existing, incoming) {
         interior: nextInterior ? {
           floorMaterial: nextInterior.floorMaterial || prevInterior.floorMaterial || '',
           wallMaterial: nextInterior.wallMaterial || prevInterior.wallMaterial || '',
-          furniture: nextInterior.furniture == null
-            ? (prevInterior.furniture ?? null) : nextInterior.furniture,
+          furniture: mergeFurniture(prevInterior.furniture,
+            nextInterior.furniture),
         } : (prev.interior || null),
       };
     }
@@ -312,8 +342,8 @@ export function mergePreservedSpace(existing, incoming) {
     out.interior = {
       floorMaterial: out.interior.floorMaterial || existing.interior.floorMaterial || '',
       wallMaterial: out.interior.wallMaterial || existing.interior.wallMaterial || '',
-      furniture: out.interior.furniture == null
-        ? (existing.interior.furniture ?? null) : out.interior.furniture,
+      furniture: mergeFurniture(existing.interior.furniture,
+        out.interior.furniture),
     };
   }
   return out;
@@ -449,6 +479,9 @@ class NeonStore {
         // 建物・階が違う相手とは在室・チャットを混ぜない。
         await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS y double precision NOT NULL DEFAULT 0`;
         await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS zone text NOT NULL DEFAULT ''`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS emote_id text`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS emote_started_at bigint`;
+        await sql`ALTER TABLE presence ADD COLUMN IF NOT EXISTS seat_id text`;
         await sql`CREATE TABLE IF NOT EXISTS follow_tokens (
           token_hash text PRIMARY KEY, user_key text NOT NULL, account_id text,
           presence_session_id text, expires_at timestamptz NOT NULL,
@@ -792,6 +825,7 @@ class NeonStore {
     const targets = await sql`
       SELECT session_id, name, avatar, floor, x, z, yaw, moving,
              pitch, cam_yaw, cam_dist, first_person, touring, updated_at,
+             emote_id, emote_started_at, seat_id,
              COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone
       FROM presence WHERE account_hash = ${accountHash}
         AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
@@ -822,6 +856,7 @@ class NeonStore {
     };
     const peers = await sql`
       SELECT session_id, name, avatar, floor, x, z, yaw, moving,
+             emote_id, emote_started_at, seat_id,
              COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone FROM presence
       WHERE session_id <> ${target.sessionId} AND floor = ${target.floor}
         AND COALESCE(zone, '') = ${target.zone || ''}
@@ -844,6 +879,7 @@ class NeonStore {
       peers: peers.map((pp) => ({
         sessionId: pp.session_id, name: pp.name, avatar: pp.avatar, floor: pp.floor,
         x: pp.x, y: pp.y || 0, z: pp.z, zone: pp.zone || '', yaw: pp.yaw, moving: pp.moving,
+        emote: pp.emote_id ? { id: pp.emote_id, startedAt: Number(pp.emote_started_at) || 0, seatId: pp.seat_id || null } : null,
       })),
       chats: chats.map((c) => ({
         id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
@@ -865,6 +901,15 @@ class NeonStore {
       await sql`DELETE FROM presence WHERE session_id = ${input.sessionId}`;
       return { ok: true, source: 'neon', peers: [], chats: [], latestChatId: input.lastChatId, online: 0 };
     }
+    // 座席占有: 同じ椅子に他の人が座っていたら座位を外す (重ならない)
+    if (input.emote && input.emote.seatId) {
+      const holders = await sql`SELECT session_id FROM presence
+        WHERE seat_id = ${input.emote.seatId}
+          AND session_id <> ${input.sessionId}
+          AND updated_at > now() - (${PRESENCE_VISIBLE_SEC} * interval '1 second')
+        LIMIT 1`;
+      if (holders.length) input.emote = { ...input.emote, seatId: null };
+    }
     const queries = [];
     if (accountHash) {
       // 同一アカウントの旧アバターを即消す (12秒残さない)
@@ -873,11 +918,15 @@ class NeonStore {
     }
     queries.push(sql`INSERT INTO presence
       (session_id, name, avatar, floor, x, z, yaw, moving, account_hash,
-       pitch, cam_yaw, cam_dist, first_person, touring, y, zone, updated_at)
+       pitch, cam_yaw, cam_dist, first_person, touring, y, zone,
+       emote_id, emote_started_at, seat_id, updated_at)
       VALUES (${input.sessionId}, ${input.name}, ${JSON.stringify(input.avatar)}::jsonb,
               ${input.floor}, ${input.x}, ${input.z}, ${input.yaw}, ${input.moving},
               ${accountHash || null}, ${input.pitch}, ${input.camYaw}, ${input.camDist},
-              ${input.firstPerson}, ${input.touring}, ${input.y || 0}, ${input.zone || ''}, now())
+              ${input.firstPerson}, ${input.touring}, ${input.y || 0}, ${input.zone || ''},
+              ${input.emote ? input.emote.id : null},
+              ${input.emote ? input.emote.startedAt : null},
+              ${input.emote ? input.emote.seatId : null}, now())
       ON CONFLICT (session_id) DO UPDATE SET
         name = EXCLUDED.name, avatar = EXCLUDED.avatar, floor = EXCLUDED.floor,
         x = EXCLUDED.x, y = EXCLUDED.y, z = EXCLUDED.z, zone = EXCLUDED.zone,
@@ -885,6 +934,9 @@ class NeonStore {
         moving = EXCLUDED.moving, account_hash = EXCLUDED.account_hash,
         pitch = EXCLUDED.pitch, cam_yaw = EXCLUDED.cam_yaw, cam_dist = EXCLUDED.cam_dist,
         first_person = EXCLUDED.first_person, touring = EXCLUDED.touring,
+        emote_id = EXCLUDED.emote_id,
+        emote_started_at = EXCLUDED.emote_started_at,
+        seat_id = EXCLUDED.seat_id,
         updated_at = now()`);
     if (Math.random() < 0.1) {
       queries.push(sql`DELETE FROM presence
@@ -908,6 +960,7 @@ class NeonStore {
     const peersIndex = queries.length;
     queries.push(sql`
       SELECT session_id, name, avatar, floor, x, z, yaw, moving,
+             emote_id, emote_started_at, seat_id,
              COALESCE(y, 0) AS y, COALESCE(zone, '') AS zone FROM presence
       WHERE session_id <> ${input.sessionId} AND floor = ${input.floor}
         AND COALESCE(zone, '') = ${input.zone || ''}
@@ -944,6 +997,7 @@ class NeonStore {
       peers: results[peersIndex].map((p) => ({
         sessionId: p.session_id, name: p.name, avatar: p.avatar, floor: p.floor,
         x: p.x, y: p.y || 0, z: p.z, zone: p.zone || '', yaw: p.yaw, moving: p.moving,
+        emote: p.emote_id ? { id: p.emote_id, startedAt: Number(p.emote_started_at) || 0, seatId: p.seat_id || null } : null,
       })),
       chats: (chatsIndex >= 0 ? results[chatsIndex] : []).map((c) => ({
         id: Number(c.id), sessionId: c.session_id, name: c.name, text: c.text,
@@ -1234,6 +1288,7 @@ class MemoryStore {
       .map((pp) => ({
         sessionId: pp.sessionId, name: pp.name, avatar: pp.avatar, floor: pp.floor,
         x: pp.x, y: pp.y || 0, z: pp.z, zone: pp.zone || '', yaw: pp.yaw, moving: pp.moving,
+        emote: pp.emote || null,
       }));
     const chats = input.lastChatId < 0 ? [] : this.chats
       .filter((c) => c.id > input.lastChatId && c.sessionId !== target.sessionId &&
@@ -1262,6 +1317,15 @@ class MemoryStore {
     if (accountHash) {
       for (const [id, p] of this.presence) {
         if (p.accountHash === accountHash && id !== input.sessionId) this.presence.delete(id);
+      }
+    }
+    if (input.emote && input.emote.seatId) {
+      for (const [id, pp] of this.presence) {
+        if (id !== input.sessionId && pp.emote && pp.emote.seatId === input.emote.seatId &&
+            now - pp.updatedAt <= PRESENCE_VISIBLE_SEC * 1000) {
+          input.emote = { ...input.emote, seatId: null };
+          break;
+        }
       }
     }
     this.presence.set(input.sessionId, { ...input, accountHash: accountHash || null, updatedAt: now });
@@ -1293,6 +1357,7 @@ class MemoryStore {
       .map((p) => ({
         sessionId: p.sessionId, name: p.name, avatar: p.avatar, floor: p.floor,
         x: p.x, y: p.y || 0, z: p.z, zone: p.zone || '', yaw: p.yaw, moving: p.moving,
+        emote: p.emote || null,
       }));
     const latestChatId = this.chats.length ? this.chats[this.chats.length - 1].id : 0;
     const chats = input.lastChatId < 0 ? [] : this.chats

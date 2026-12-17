@@ -86,15 +86,17 @@ function customizeChecks() {
   assert.equal(sanitizeHouseShape(null).width, 7);
   assert.equal(sanitizeHouseShape('garbage').depth, 8);
 
-  // 家具: 未知・重複を捨て、未設定 null と「家具なし」空配列を区別する
+  // 家具: 未知を捨て、同じ家具の複数配置を許し、未設定 null と
+  // 「家具なし」空配列を区別する (配置対応で複数置けるようになった)
   assert.equal(sanitizeFurniture(null), null);
   assert.deepEqual(sanitizeFurniture([]), []);
   assert.deepEqual(sanitizeFurniture([
     { id: 'sofa', slot: 'back-left', tier: 'paid' },
     { id: 'sofa' }, { id: 'jacuzzi-2099' }, 'rug', null,
   ]), [
-    { id: 'sofa', slot: 'back-left', tier: 'free' },
-    { id: 'rug', slot: 'center', tier: 'free' },
+    { uid: 'f1-sofa', id: 'sofa', slot: 'back-left', tier: 'free' },
+    { uid: 'f2-sofa', id: 'sofa', slot: 'back-left', tier: 'free' },
+    { uid: 'f3-rug', id: 'rug', slot: 'center', tier: 'free' },
   ]);
 
   // 外観: 形・新しい部品選択・ポーチ/出窓/塔の部品列を保持する

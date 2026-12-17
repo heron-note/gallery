@@ -9,9 +9,9 @@
   "name": "gallery-app",
   "private": true,
   "scripts": {
-    "check": "node --check public/app.js && node --check public/town-layout.js && node --check public/surface-textures.js && node --check public/sky-time.js && node --check api/state.js && node --check api/multi.js && node --check api/profile.js && node --check api/accounts.js && node --check api/_auth.js && node --check api/_store.js && node --check server.mjs",
+    "check": "node --check public/app.js && node --check public/town-layout.js && node --check public/surface-textures.js && node --check public/sky-time.js && node --check public/town-life.js && node --check public/avatar-catalog.js && node --check api/state.js && node --check api/multi.js && node --check api/profile.js && node --check api/accounts.js && node --check api/_auth.js && node --check api/_store.js && node --check server.mjs",
     "start": "node server.mjs",
-    "test": "node tests/auth-flow.test.mjs && node tests/town-parts.test.mjs && node tests/town-expansion.test.mjs && node tests/sky-customize.test.mjs && node tests/roof-balcony-lot.test.mjs"
+    "test": "node tests/auth-flow.test.mjs && node tests/town-parts.test.mjs && node tests/town-expansion.test.mjs && node tests/sky-customize.test.mjs && node tests/roof-balcony-lot.test.mjs && node tests/town-life-emote.test.mjs"
   },
   "type": "module",
   "version": "1.0.0"
