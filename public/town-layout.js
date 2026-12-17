@@ -5,12 +5,24 @@
 // 建物ID (buildingId) と部屋番号 (roomId) は分離してある。区画に
 // roomId を明示すれば 75 棟を超える建物・部屋も追加できる。
 // このモジュールはブラウザ (app.js) とテストの両方から読む純粋データ。
+//
+// 敷地は少し広めに取る: 区画間隔 10.2m、家の正面 (z=-4) の前に
+// 前庭 1.4m (区画前面は家ローカル z=-5.4)。玄関ポーチ・バルコニー・
+// 柵・植栽・プランターが歩道へはみ出さずに収まる余白を確保しつつ、
+// 通り間隔は 30.4m に抑えて街が間延びしないようにする。
 
-const NORTH_XS = [-31.5, -22.5, -13.5, -4.5, 4.5, 13.5, 22.5, 31.5];
-const SOUTH_XS = [-27, -18, -9, 0, 9, 18, 27];
+export const TOWN_LOT_WIDTH = 10.2; // 区画の間口 (隣家との間隔)
+export const TOWN_LOT_FRONT = 5.4; // 家中心から区画前面まで (前庭込み)
+
+const NORTH_XS = [-35.7, -25.5, -15.3, -5.1, 5.1, 15.3, 25.5, 35.7];
+const SOUTH_XS = [-30.6, -20.4, -10.2, 0, 10.2, 20.4, 30.6];
 
 // 通り定義: z は地区原点からの相対座標。roomStart から区画順に部屋を
 // 割り当てる (order: 'plaza-first' は広場に近い区画から)。
+// rowOffset は通り中心から家中心まで。roadWidth / sidewalkWidth と
+// 合わせて、区画前面が歩道の外側に来るようにする。
+// lotBackNorth / lotBackSouth は家中心から区画背面までの距離で、
+// 背中合わせの隣区画と境界を分け合う (外側の通りは庭を広く取る)。
 // 区画を個別に指定したい通りは lots: [{side, x, addressNum, roomId,
 // buildingId}] を書く。その場合 roomStart は使わない。
 export const TOWN_DISTRICTS = [
@@ -20,11 +32,21 @@ export const TOWN_DISTRICTS = [
     origin: { x: 0, z: 0 },
     plaza: { x: 0, z: 0 },
     streets: [
-      { id: 'chuo', name: '中央通り', z: 0, roomStart: 1, rowOffset: 10, order: 'plaza-first' },
-      { id: 'sakura', name: 'さくら通り', z: -26, roomStart: 16, rowOffset: 8 },
-      { id: 'momiji', name: 'もみじ通り', z: 26, roomStart: 31, rowOffset: 8 },
-      { id: 'aozora', name: 'あおぞら通り', z: -50, roomStart: 46, rowOffset: 8 },
-      { id: 'hoshizora', name: 'ほしぞら通り', z: 50, roomStart: 61, rowOffset: 8 },
+      { id: 'chuo', name: '中央通り', z: 0, roomStart: 1, rowOffset: 11.5,
+        order: 'plaza-first', roadWidth: 9.4, sidewalkWidth: 1.4,
+        lotBackNorth: 4.45, lotBackSouth: 4.45 },
+      { id: 'sakura', name: 'さくら通り', z: -30.4, roomStart: 16, rowOffset: 10,
+        roadWidth: 6.4, sidewalkWidth: 1.4,
+        lotBackNorth: 5.2, lotBackSouth: 4.45 },
+      { id: 'momiji', name: 'もみじ通り', z: 30.4, roomStart: 31, rowOffset: 10,
+        roadWidth: 6.4, sidewalkWidth: 1.4,
+        lotBackNorth: 4.45, lotBackSouth: 5.2 },
+      { id: 'aozora', name: 'あおぞら通り', z: -60.8, roomStart: 46, rowOffset: 10,
+        roadWidth: 6.4, sidewalkWidth: 1.4,
+        lotBackNorth: 5.6, lotBackSouth: 5.2 },
+      { id: 'hoshizora', name: 'ほしぞら通り', z: 60.8, roomStart: 61, rowOffset: 10,
+        roadWidth: 6.4, sidewalkWidth: 1.4,
+        lotBackNorth: 5.2, lotBackSouth: 5.6 },
     ],
   },
 ];
@@ -32,8 +54,8 @@ export const TOWN_DISTRICTS = [
 // 拡張予定地: 将来地区を足す方向を示す空き地。建物は建てず、
 // 看板と区画線だけを表示する。地区を追加するときはここを置き換える。
 export const TOWN_EXPANSION_AREAS = [
-  { id: 'north', name: '北地区（拡張予定）', x: 0, z: -66, w: 84, d: 7 },
-  { id: 'south', name: '南地区（拡張予定）', x: 0, z: 66, w: 84, d: 7 },
+  { id: 'north', name: '北地区（拡張予定）', x: 0, z: -80, w: 92, d: 7 },
+  { id: 'south', name: '南地区（拡張予定）', x: 0, z: 80, w: 92, d: 7 },
 ];
 
 const padRoomId = (n) => String(n).padStart(2, '0');
@@ -46,6 +68,9 @@ function streetLots(street) {
       addressNum: Math.trunc(Number(lot.addressNum)) || 1,
       roomId: lot.roomId ? String(lot.roomId) : null,
       buildingId: lot.buildingId ? String(lot.buildingId) : null,
+      lotWidth: Number(lot.lotWidth) || null,
+      lotFront: Number(lot.lotFront) || null,
+      lotBack: Number(lot.lotBack) || null,
     }));
   }
   const northXs = street.northXs || NORTH_XS;
@@ -55,7 +80,7 @@ function streetLots(street) {
   southXs.forEach((x, i) => lots.push({ side: 'south', x, addressNum: i * 2 + 2 }));
   if (street.order === 'plaza-first') {
     // 中央通りは広場に近い区画から部屋番号を割り当てる。
-    // 部屋01「へろんの部屋」が広場に面した一等地 (中央通り9番地)。
+    // 部屋01「へろんの家」が広場に面した一等地 (中央通り8番地)。
     lots.sort((a, b) =>
       (Math.abs(a.x) + (a.side === 'south' ? 2 : 0)) -
       (Math.abs(b.x) + (b.side === 'south' ? 2 : 0)));
@@ -66,7 +91,8 @@ function streetLots(street) {
 // 地区定義から建物区画 (plot) の一覧を生成する。
 // plot: { buildingId, roomId, num, id(=roomId 互換), districtId,
 //         districtName, streetId, street, streetZ, side, x, z, rotY,
-//         front, addressNum, address, fullAddress }
+//         front, addressNum, address, fullAddress,
+//         lotWidth, lotFront, lotBack, lotDepth }
 export function buildTownPlots(districts) {
   const plots = [];
   for (const district of districts || TOWN_DISTRICTS) {
@@ -74,11 +100,16 @@ export function buildTownPlots(districts) {
     const oz = (district.origin && district.origin.z) || 0;
     for (const street of district.streets || []) {
       const streetZ = oz + street.z;
+      const rowOffset = Number(street.rowOffset) || 10;
       streetLots(street).forEach((lot, i) => {
         const roomNum = lot.roomId ? Math.trunc(Number(lot.roomId))
           : (street.roomStart || 1) + i;
         const roomId = lot.roomId || padRoomId(roomNum);
         const north = lot.side !== 'south';
+        const lotWidth = lot.lotWidth || street.lotWidth || TOWN_LOT_WIDTH;
+        const lotFront = lot.lotFront || street.lotFront || TOWN_LOT_FRONT;
+        const lotBack = lot.lotBack ||
+          (north ? street.lotBackNorth : street.lotBackSouth) || 5.2;
         plots.push({
           buildingId: lot.buildingId ||
             ('bld-' + district.id + '-' + street.id + '-' + lot.addressNum),
@@ -92,12 +123,16 @@ export function buildTownPlots(districts) {
           streetZ,
           side: lot.side,
           x: ox + lot.x,
-          z: streetZ + (north ? -street.rowOffset : street.rowOffset),
+          z: streetZ + (north ? -rowOffset : rowOffset),
           rotY: north ? Math.PI : 0,
           front: { x: 0, z: north ? 1 : -1 },
           addressNum: lot.addressNum,
           address: street.name + lot.addressNum + '番地',
           fullAddress: district.name + ' ' + street.name + lot.addressNum + '番地',
+          lotWidth,
+          lotFront,
+          lotBack,
+          lotDepth: lotFront + lotBack,
         });
       });
     }
@@ -106,13 +141,18 @@ export function buildTownPlots(districts) {
 }
 
 // 街全体の範囲 (ミニマップ・移動制限・地面サイズの基準)。
-// 地区や拡張予定地を足すと自動で広がる。
+// 区画の敷地まで含め、地区や拡張予定地を足すと自動で広がる。
 export function townBounds(districts, expansionAreas) {
   const plots = buildTownPlots(districts);
-  let minX = -42, maxX = 42, minZ = -64, maxZ = 64;
+  let minX = -46, maxX = 46, minZ = -84, maxZ = 84;
   for (const p of plots) {
-    minX = Math.min(minX, p.x - 6); maxX = Math.max(maxX, p.x + 6);
-    minZ = Math.min(minZ, p.z - 7); maxZ = Math.max(maxZ, p.z + 7);
+    minX = Math.min(minX, p.x - p.lotWidth / 2 - 4);
+    maxX = Math.max(maxX, p.x + p.lotWidth / 2 + 4);
+    // 前面は通りの向き、背面はその反対へ伸びる
+    const frontZ = p.z + p.front.z * p.lotFront;
+    const backZ = p.z - p.front.z * p.lotBack;
+    minZ = Math.min(minZ, frontZ - 3, backZ - 3);
+    maxZ = Math.max(maxZ, frontZ + 3, backZ + 3);
   }
   for (const a of expansionAreas || TOWN_EXPANSION_AREAS) {
     minX = Math.min(minX, a.x - a.w / 2); maxX = Math.max(maxX, a.x + a.w / 2);

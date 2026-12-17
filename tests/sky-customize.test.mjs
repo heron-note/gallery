@@ -79,7 +79,7 @@ function customizeChecks() {
     unknownThing: { evil: true }, tier: 'paid',
   });
   assert.deepEqual(shape, {
-    v: 1, width: 8.4, depth: 6.4, floorHeights: [4.2, 2.8, 3.4],
+    v: 1, width: 9, depth: 6.4, floorHeights: [4.2, 2.8, 3.4],
     roofHeight: 2.6, porch: 'none', bayWindow: 'round', tower: 'left',
     tier: 'free',
   });

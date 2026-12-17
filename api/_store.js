@@ -122,7 +122,7 @@ export function sanitizeInterior(raw) {
     furniture: sanitizeFurniture(e.furniture),
   };
 }
-// 家の形パラメータ。区画 (間口9m) を超えない範囲に丸める。
+// 家の形パラメータ。敷地 (区画幅10.2m) を超えない範囲に丸める。
 // 未知パラメータは捨て、範囲外は安全な範囲へ寄せる。
 export function sanitizeHouseShape(raw) {
   const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -134,8 +134,8 @@ export function sanitizeHouseShape(raw) {
   const heights = Array.isArray(e.floorHeights) ? e.floorHeights : [];
   return {
     v: 1,
-    width: num(e.width, 6.4, 8.4, 7),
-    depth: num(e.depth, 6.4, 8, 8),
+    width: num(e.width, 6.4, 9, 7),
+    depth: num(e.depth, 6.4, 8.4, 8),
     floorHeights: [0, 1, 2].map((i) => num(heights[i], 2.8, 4.2, 3.4)),
     roofHeight: num(e.roofHeight, 0.7, 2.6, 1.7),
     porch: pick(e.porch, ['none', 'standard', 'wide'], 'none'),
@@ -146,7 +146,7 @@ export function sanitizeHouseShape(raw) {
 }
 export const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
   'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
-  'planter', 'lamp', 'porch', 'baywindow', 'tower'];
+  'planter', 'lamp', 'porch', 'baywindow', 'tower', 'roofterrace'];
 export function sanitizeBuildingParts(raw) {
   if (!Array.isArray(raw)) return null;
   const num = (v, lo, hi, dflt) => {
@@ -202,7 +202,11 @@ function sanitizeExteriorOptions(raw) {
   if (o.window !== undefined) out.window = pick(o.window, ['standard', 'large', 'round', 'small'], 'standard');
   if (o.fence !== undefined) out.fence = pick(o.fence, ['none', 'wood', 'hedge'], 'none');
   if (o.door !== undefined) out.door = pick(o.door, ['double', 'single'], '');
-  if (o.balcony !== undefined) out.balcony = pick(o.balcony, ['none', 'wood', 'iron'], '');
+  if (o.balcony !== undefined) out.balcony = pick(o.balcony, ['none', 'wood', 'iron', 'glass'], '');
+  if (o.balconyPosition !== undefined) out.balconyPosition = pick(o.balconyPosition, ['front', 'side', 'back'], '');
+  if (o.balconySize !== undefined) out.balconySize = pick(o.balconySize, ['small', 'standard', 'wide'], '');
+  if (o.balconyPlanter !== undefined) out.balconyPlanter = pick(o.balconyPlanter, ['none', 'standard'], '');
+  if (o.roofTerrace !== undefined) out.roofTerrace = pick(o.roofTerrace, ['none', 'standard'], '');
   if (o.chimney !== undefined) out.chimney = pick(o.chimney, ['none', 'standard'], '');
   if (o.lamp !== undefined) out.lamp = pick(o.lamp, ['none', 'gas'], '');
   if (o.planter !== undefined) out.planter = pick(o.planter, ['none', 'standard'], '');

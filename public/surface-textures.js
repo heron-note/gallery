@@ -626,6 +626,39 @@ function paintCanvas(ctx, w, h, bump) {
     bump ? ['#a0a0a0', '#e2e2e2'] : ['#cbb894', '#fffdf4'], 1.3, 0.3);
 }
 
+
+function paintRooftop(ctx, w, h, bump) {
+  // 平面型屋根 (陸屋根) の防水面: シートの継ぎ目、補修パッチ、粒状の表面
+  const r = rng(2020);
+  ctx.fillStyle = bump ? '#9a9a9a' : '#b8b4ac';
+  ctx.fillRect(0, 0, w, h);
+  blotches(ctx, w, h, r, 16,
+    bump ? ['#8a8a8a', '#aaaaaa'] : ['#a8a49c', '#c6c2ba', '#9c988f'], 0.35);
+  // 防水シートの継ぎ目 (縦横)
+  for (const x of [0, w / 3, (2 * w) / 3]) {
+    ctx.fillStyle = bump ? '#6e6e6e' : 'rgba(90,88,82,.75)';
+    ctx.fillRect(x, 0, 3, h);
+    ctx.fillStyle = bump ? '#c8c8c8' : 'rgba(240,238,232,.55)';
+    ctx.fillRect(x + 3, 0, 2, h);
+  }
+  for (const y of [0, h / 2]) {
+    ctx.fillStyle = bump ? '#747474' : 'rgba(96,94,88,.65)';
+    ctx.fillRect(0, y, w, 3);
+    ctx.fillStyle = bump ? '#c2c2c2' : 'rgba(240,238,232,.45)';
+    ctx.fillRect(0, y + 3, w, 2);
+  }
+  // 補修パッチ
+  for (let i = 0; i < 4; i++) {
+    const x = r() * w * 0.8, y = r() * h * 0.8, pw = 34 + r() * 52, ph = 26 + r() * 40;
+    ctx.fillStyle = bump ? '#b4b4b4' : 'rgba(150,146,138,.55)';
+    ctx.fillRect(x, y, pw, ph);
+    ctx.strokeStyle = bump ? '#707070' : 'rgba(84,82,76,.8)';
+    ctx.lineWidth = 2; ctx.strokeRect(x, y, pw, ph);
+  }
+  speckle(ctx, w, h, r, 2200,
+    bump ? ['#7e7e7e', '#bcbcbc'] : ['#8f8b83', '#d2cec6', '#7c786f'], 1.7, 0.5);
+}
+
 // world: テクスチャ1枚の実寸 (m)。size: canvas解像度。
 export const SURFACE_DEFS = {
   brick: { label: 'レンガ', world: [2.0, 1.0], size: 256, roughness: 0.95, bumpScale: 0.32, paint: paintBrick },
@@ -646,6 +679,7 @@ export const SURFACE_DEFS = {
   gravel: { label: '砂利・土', world: [4, 4], size: 256, roughness: 0.98, bumpScale: 0.35, paint: paintGravel },
   grass: { label: '芝', world: [6, 6], size: 256, roughness: 0.98, bumpScale: 0.21, paint: paintGrass },
   canvas: { label: '帆布', world: [2, 2], size: 192, roughness: 0.92, bumpScale: 0.12, paint: paintCanvas },
+  rooftop: { label: '屋上防水面', world: [3, 3], size: 256, roughness: 0.94, bumpScale: 0.2, paint: paintRooftop },
 };
 
 const textureCache = new Map();
