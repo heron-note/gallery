@@ -53,12 +53,12 @@ function unitChecks() {
   assert.equal(matUnknown.roofMaterial, '');
   assert.deepEqual(sanitizeInterior({
     floorMaterial: 'parquet', wallMaterial: 'brick',
-  }), { floorMaterial: 'parquet', wallMaterial: 'brick' });
+  }), { floorMaterial: 'parquet', wallMaterial: 'brick', furniture: null });
   assert.deepEqual(sanitizeInterior({
     floorMaterial: 'tatami-2099', wallMaterial: 'wallpaper-x',
-  }), { floorMaterial: '', wallMaterial: '' });
+  }), { floorMaterial: '', wallMaterial: '', furniture: null });
   assert.deepEqual(sanitizeInterior(null),
-    { floorMaterial: '', wallMaterial: '' });
+    { floorMaterial: '', wallMaterial: '', furniture: null });
 
   // 旧保存 (質感なし) で既存の質感が消えない
   const withMat = sanitizeSpace({

@@ -86,16 +86,67 @@ export const WALL_MATERIALS = ['brick', 'wood', 'plaster', 'stone'];
 export const ROOF_MATERIALS = ['tile', 'shingle', 'metal'];
 export const FLOOR_MATERIALS = ['oak', 'walnut', 'parquet', 'stonefloor'];
 export const INTERIOR_WALL_MATERIALS = ['plaster', 'cloth', 'brick', 'wood'];
+export const FURNITURE_IDS = ['rug', 'table', 'chair', 'sofa', 'plant',
+  'lamp', 'bookshelf', 'bed'];
+const FURNITURE_SLOTS = ['center', 'left', 'back-left', 'front-left',
+  'front-right', 'back-center', 'left-wall', 'right-wall'];
+const FURNITURE_DEFAULT_SLOTS = {
+  rug: 'center', table: 'left', chair: 'left', sofa: 'back-left',
+  plant: 'front-left', lamp: 'front-right', bookshelf: 'back-center',
+  bed: 'left-wall',
+};
+// 家具は共通部品カタログのID列。tier は将来の有料素材用で今は無料。
+// 未設定は null (クライアントが既定配置を使う)、空配列は「家具なし」。
+export function sanitizeFurniture(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw.slice(0, 16)) {
+    const id = typeof item === 'string' ? item : item && item.id;
+    if (!FURNITURE_IDS.includes(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      slot: item && FURNITURE_SLOTS.includes(item.slot)
+        ? item.slot : FURNITURE_DEFAULT_SLOTS[id],
+      tier: 'free',
+    });
+  }
+  return out;
+}
 export function sanitizeInterior(raw) {
   const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   return {
     floorMaterial: FLOOR_MATERIALS.includes(e.floorMaterial) ? e.floorMaterial : '',
     wallMaterial: INTERIOR_WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
+    furniture: sanitizeFurniture(e.furniture),
+  };
+}
+// 家の形パラメータ。区画 (間口9m) を超えない範囲に丸める。
+// 未知パラメータは捨て、範囲外は安全な範囲へ寄せる。
+export function sanitizeHouseShape(raw) {
+  const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const num = (v, lo, hi, dflt) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
+  const heights = Array.isArray(e.floorHeights) ? e.floorHeights : [];
+  return {
+    v: 1,
+    width: num(e.width, 6.4, 8.4, 7),
+    depth: num(e.depth, 6.4, 8, 8),
+    floorHeights: [0, 1, 2].map((i) => num(heights[i], 2.8, 4.2, 3.4)),
+    roofHeight: num(e.roofHeight, 0.7, 2.6, 1.7),
+    porch: pick(e.porch, ['none', 'standard', 'wide'], 'none'),
+    bayWindow: pick(e.bayWindow, ['none', 'square', 'round'], 'none'),
+    tower: pick(e.tower, ['none', 'left', 'right'], 'none'),
+    tier: 'free',
   };
 }
 export const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
   'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
-  'planter', 'lamp'];
+  'planter', 'lamp', 'porch', 'baywindow', 'tower'];
 export function sanitizeBuildingParts(raw) {
   if (!Array.isArray(raw)) return null;
   const num = (v, lo, hi, dflt) => {
@@ -135,6 +186,9 @@ export function sanitizeExterior(raw) {
     wallMaterial: WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
     roofMaterial: ROOF_MATERIALS.includes(e.roofMaterial) ? e.roofMaterial : '',
     options: sanitizeExteriorOptions(e.options),
+    // 形を知らない旧保存では null のままにし、マージで既存の形を保持する
+    shape: (e.shape && typeof e.shape === 'object' && !Array.isArray(e.shape))
+      ? sanitizeHouseShape(e.shape) : null,
     parts: sanitizeBuildingParts(e.parts),
   };
 }
@@ -142,11 +196,17 @@ export const MAX_BUILDING_FLOORS = 3;
 function sanitizeExteriorOptions(raw) {
   const o = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
-  return {
-    awning: pick(o.awning, ['standard', 'wide', 'striped', 'none'], 'standard'),
-    window: pick(o.window, ['standard', 'large', 'round', 'small'], 'standard'),
-    fence: pick(o.fence, ['none', 'wood', 'hedge'], 'none'),
-  };
+  // 送られてきた項目だけを返し、旧保存で新しい選択肢が消えないようにする
+  const out = {};
+  if (o.awning !== undefined) out.awning = pick(o.awning, ['standard', 'wide', 'striped', 'none'], 'standard');
+  if (o.window !== undefined) out.window = pick(o.window, ['standard', 'large', 'round', 'small'], 'standard');
+  if (o.fence !== undefined) out.fence = pick(o.fence, ['none', 'wood', 'hedge'], 'none');
+  if (o.door !== undefined) out.door = pick(o.door, ['double', 'single'], '');
+  if (o.balcony !== undefined) out.balcony = pick(o.balcony, ['none', 'wood', 'iron'], '');
+  if (o.chimney !== undefined) out.chimney = pick(o.chimney, ['none', 'standard'], '');
+  if (o.lamp !== undefined) out.lamp = pick(o.lamp, ['none', 'gas'], '');
+  if (o.planter !== undefined) out.planter = pick(o.planter, ['none', 'standard'], '');
+  return out;
 }
 function sanitizeFloorData(raw) {
   const f = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -205,9 +265,16 @@ export function mergePreservedSpace(existing, incoming) {
     const upper = clone(existing.building.upper);
     for (const [f, floorData] of Object.entries(out.building.upper || {})) {
       const prev = upper[f] || {};
+      const prevInterior = prev.interior || {};
+      const nextInterior = (floorData && floorData.interior) || null;
       upper[f] = {
         ...prev, ...floorData,
-        interior: (floorData && floorData.interior) || prev.interior || null,
+        interior: nextInterior ? {
+          floorMaterial: nextInterior.floorMaterial || prevInterior.floorMaterial || '',
+          wallMaterial: nextInterior.wallMaterial || prevInterior.wallMaterial || '',
+          furniture: nextInterior.furniture == null
+            ? (prevInterior.furniture ?? null) : nextInterior.furniture,
+        } : (prev.interior || null),
       };
     }
     out.building = { ...out.building, upper };
@@ -227,12 +294,22 @@ export function mergePreservedSpace(existing, incoming) {
       // 部品列を送らない旧保存では既存部品を保持する
       out.exterior.parts = clone(existing.exterior.parts);
     }
+    // 家の形を知らない旧保存では既存の形を保持する
+    if (!out.exterior.shape && existing.exterior.shape) {
+      out.exterior.shape = clone(existing.exterior.shape);
+    }
+    // 部品選択は項目ごとに既存を下敷きにする
+    out.exterior.options = {
+      ...(existing.exterior.options || {}), ...(out.exterior.options || {}),
+    };
   }
   if (!out.interior && existing.interior) out.interior = clone(existing.interior);
   else if (out.interior && existing.interior) {
     out.interior = {
       floorMaterial: out.interior.floorMaterial || existing.interior.floorMaterial || '',
       wallMaterial: out.interior.wallMaterial || existing.interior.wallMaterial || '',
+      furniture: out.interior.furniture == null
+        ? (existing.interior.furniture ?? null) : out.interior.furniture,
     };
   }
   return out;

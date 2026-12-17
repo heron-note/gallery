@@ -18,12 +18,13 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       if (store.kind === 'none') {
         send(res, 200, {
-          ok: true, source: 'seed', database: false, state: stripPersonal(seedState()),
+          ok: true, serverNow: Date.now(), source: 'seed', database: false,
+          state: stripPersonal(seedState()),
         });
         return;
       }
       const result = await store.getState();
-      send(res, 200, { ok: true, ...result });
+      send(res, 200, { ok: true, serverNow: Date.now(), ...result });
       return;
     }
     if (req.method !== 'PUT') {
@@ -77,12 +78,12 @@ export default async function handler(req, res) {
       }
     }
     const state = await store.putSpace(kind, id, space);
-    send(res, 200, { ok: true, source: store.kind, database: true, state });
+    send(res, 200, { ok: true, serverNow: Date.now(), source: store.kind, database: true, state });
   } catch (err) {
     if (req.method === 'GET') {
       console.error('gallery db error:', sanitizeDbError(err));
       send(res, 200, {
-        ok: true, source: 'seed-fallback', database: false,
+        ok: true, serverNow: Date.now(), source: 'seed-fallback', database: false,
         dbError: sanitizeDbError(err), state: stripPersonal(seedState()),
       });
       return;
