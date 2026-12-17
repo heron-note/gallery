@@ -4,7 +4,9 @@
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sanitizeExterior, sanitizeSpace } from '../api/_store.js';
+import {
+  sanitizeExterior, sanitizeInterior, sanitizeSpace, mergePreservedSpace,
+} from '../api/_store.js';
 
 function unitChecks() {
   // 旧形式 (色と屋根形だけ) でも読める
@@ -37,6 +39,57 @@ function unitChecks() {
   assert.deepEqual(ext.parts[2].at, [6, -1, 0]);
   assert.deepEqual(ext.parts[2].scale, [8, 0.1, 1]);
   assert.ok(Math.abs(ext.parts[2].ry - Math.PI) < 1e-9);
+
+  // 質感ID: 既知は保持、未知は '' (自動割り当て) になる
+  const mat = sanitizeExterior({
+    wallMaterial: 'brick', roofMaterial: 'metal',
+  });
+  assert.equal(mat.wallMaterial, 'brick');
+  assert.equal(mat.roofMaterial, 'metal');
+  const matUnknown = sanitizeExterior({
+    wallMaterial: 'marble-2099', roofMaterial: 'glass',
+  });
+  assert.equal(matUnknown.wallMaterial, '');
+  assert.equal(matUnknown.roofMaterial, '');
+  assert.deepEqual(sanitizeInterior({
+    floorMaterial: 'parquet', wallMaterial: 'brick',
+  }), { floorMaterial: 'parquet', wallMaterial: 'brick' });
+  assert.deepEqual(sanitizeInterior({
+    floorMaterial: 'tatami-2099', wallMaterial: 'wallpaper-x',
+  }), { floorMaterial: '', wallMaterial: '' });
+  assert.deepEqual(sanitizeInterior(null),
+    { floorMaterial: '', wallMaterial: '' });
+
+  // 旧保存 (質感なし) で既存の質感が消えない
+  const withMat = sanitizeSpace({
+    name: '家', occupied: true,
+    exterior: {
+      preset: 'house', wallColor: '#f2ddba', roofColor: '#e07856',
+      roofStyle: 'gable', wallMaterial: 'wood', roofMaterial: 'shingle',
+    },
+    interior: { floorMaterial: 'walnut', wallMaterial: 'cloth' },
+    building: {
+      floors: 2,
+      upper: { 2: { interior: { floorMaterial: 'stonefloor', wallMaterial: 'brick' } } },
+    },
+    exhibits: [{ title: '作品' }],
+  });
+  const oldSave = sanitizeSpace({
+    name: '家', occupied: true,
+    exterior: {
+      preset: 'house', wallColor: '#f2ddba', roofColor: '#e07856',
+      roofStyle: 'gable',
+    },
+    building: { floors: 2, upper: { 2: { exhibits: [{ title: '2F' }] } } },
+    exhibits: [{ title: '作品' }],
+  });
+  const mergedMat = mergePreservedSpace(withMat, oldSave);
+  assert.equal(mergedMat.exterior.wallMaterial, 'wood');
+  assert.equal(mergedMat.exterior.roofMaterial, 'shingle');
+  assert.equal(mergedMat.interior.floorMaterial, 'walnut');
+  assert.equal(mergedMat.interior.wallMaterial, 'cloth');
+  assert.equal(mergedMat.building.upper['2'].interior.floorMaterial, 'stonefloor');
+  assert.equal(mergedMat.building.upper['2'].exhibits[0].title, '2F');
 
   // 未知プリセット・不正色は既定へ
   const fallback = sanitizeExterior({ preset: 'castle', wallColor: 'red' });
@@ -74,6 +127,18 @@ function unitChecks() {
   const board = appJs.match(
     /shape\('box', \[0, 0, ([\d.]+)\], \[([\d.]+), ([\d.]+), ([\d.]+)\], 'fixed', \{ color: '#a87f63' \}\)/);
   assert.ok(board, 'signboard shape found');
+  // 質感: 生成テクスチャと素材選択UIが入っている
+  assert.ok(appJs.includes("from './surface-textures.js"));
+  assert.ok(appJs.includes("sel('extWallMaterial', '外壁材'"));
+  assert.ok(appJs.includes("sel('extRoofMaterial', '屋根材'"));
+  assert.ok(appJs.includes("'floorMaterial', '床材'"));
+  const surfJs = readFileSync(
+    new URL('../public/surface-textures.js', import.meta.url), 'utf8');
+  for (const id of ['brick', 'wood', 'plaster', 'stone', 'tile', 'shingle',
+    'metal', 'oak', 'walnut', 'parquet', 'stonefloor', 'cloth',
+    'asphalt', 'sidewalk', 'plaza', 'gravel', 'grass', 'canvas']) {
+    assert.ok(surfJs.includes(id + ': {'), 'surface def: ' + id);
+  }
   const [, oz, bw, bh, bt] = board.map(Number);
   const signZ = -4.18, partZ = signZ - 0.02;
   const boardFrontZ = partZ + oz - bt / 2;

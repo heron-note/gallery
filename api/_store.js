@@ -26,7 +26,10 @@ export function defaultSpace(name, owner, occupied) {
     name: name || '', owner: owner || '', occupied: occupied === true,
     sign: occupied ? (name || '') : '', wallColor: '#efe6d8',
     // 街モードの建物外観。旧コードが読んでも展示は消えず、未知フィールドとして無視される。
-    exterior: { v: 2, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', parts: null },
+    // 質感IDが空文字は「自動」(クライアントが家番号・プリセットで割り当てる)
+    exterior: { v: 2, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: '', roofMaterial: '', parts: null },
+    // 内装の質感 (床材・壁材)。空文字は自動割り当て。
+    interior: { floorMaterial: '', wallMaterial: '' },
     // 増築: floors=現在の階数 (1-3)。upper は2F/3Fの展示・壁紙・BGM。
     // 減築しても upper は保持され、再増築で戻る。
     building: { v: 1, floors: 1, upper: {} },
@@ -36,7 +39,8 @@ export function defaultSpace(name, owner, occupied) {
 export function seedState() {
   const room = defaultSpace('へろんの部屋', 'へろん', true);
   room.wallColor = '#f3e2c7';
-  room.exterior = { v: 2, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', parts: null };
+  room.exterior = { v: 2, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: 'plaster', roofMaterial: 'tile', parts: null };
+  room.interior = { floorMaterial: 'oak', wallMaterial: 'plaster' };
   room.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   room.exhibits = [
     { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
@@ -77,6 +81,18 @@ const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLow
 // 建物外観の部品カタログID (クライアント側 PART_CATALOG と一致させる)。
 // 未知部品は捨てるが、建物自体は preset から生成されて表示される。
 export const BUILDING_PRESETS = ['gallery', 'cafe', 'house', 'shop'];
+// 質感ID (クライアント側の選択肢と一致させる)。未知IDは '' (自動) になる。
+export const WALL_MATERIALS = ['brick', 'wood', 'plaster', 'stone'];
+export const ROOF_MATERIALS = ['tile', 'shingle', 'metal'];
+export const FLOOR_MATERIALS = ['oak', 'walnut', 'parquet', 'stonefloor'];
+export const INTERIOR_WALL_MATERIALS = ['plaster', 'cloth', 'brick', 'wood'];
+export function sanitizeInterior(raw) {
+  const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  return {
+    floorMaterial: FLOOR_MATERIALS.includes(e.floorMaterial) ? e.floorMaterial : '',
+    wallMaterial: INTERIOR_WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
+  };
+}
 export const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
   'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
   'planter', 'lamp'];
@@ -116,6 +132,8 @@ export function sanitizeExterior(raw) {
     wallColor: cleanColor(e.wallColor, '#f7e3c3'),
     roofColor: cleanColor(e.roofColor, '#e07856'),
     roofStyle: ['gable', 'hip', 'flat'].includes(e.roofStyle) ? e.roofStyle : 'gable',
+    wallMaterial: WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : '',
+    roofMaterial: ROOF_MATERIALS.includes(e.roofMaterial) ? e.roofMaterial : '',
     options: sanitizeExteriorOptions(e.options),
     parts: sanitizeBuildingParts(e.parts),
   };
@@ -136,6 +154,9 @@ function sanitizeFloorData(raw) {
   const exhibits = Array.isArray(f.exhibits) ? f.exhibits : [];
   return {
     wallColor: cleanColor(f.wallColor, ''),
+    // 階ごとの床材・壁材。無い場合は null (1階の内装を継承)
+    interior: (f.interior && typeof f.interior === 'object' && !Array.isArray(f.interior))
+      ? sanitizeInterior(f.interior) : null,
     bgm: {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),
@@ -180,16 +201,39 @@ export function mergePreservedSpace(existing, incoming) {
   const out = { ...incoming };
   if (!out.building && existing.building) out.building = clone(existing.building);
   else if (out.building && existing.building && existing.building.upper) {
-    out.building = {
-      ...out.building,
-      upper: { ...clone(existing.building.upper), ...(out.building.upper || {}) },
-    };
+    // 階ごとに既存を下敷きにし、内装質感を送らない旧保存でも消えないようにする
+    const upper = clone(existing.building.upper);
+    for (const [f, floorData] of Object.entries(out.building.upper || {})) {
+      const prev = upper[f] || {};
+      upper[f] = {
+        ...prev, ...floorData,
+        interior: (floorData && floorData.interior) || prev.interior || null,
+      };
+    }
+    out.building = { ...out.building, upper };
   }
   if (!out.exterior && existing.exterior) out.exterior = clone(existing.exterior);
-  else if (out.exterior && !out.exterior.parts && existing.exterior &&
-      existing.exterior.parts && out.exterior.preset === existing.exterior.preset) {
-    // 部品列を送らない旧保存では既存部品を保持する
-    out.exterior = { ...out.exterior, parts: clone(existing.exterior.parts) };
+  else if (out.exterior && existing.exterior) {
+    out.exterior = { ...out.exterior };
+    // 質感を知らない旧保存 (空文字) では既存の質感を保持する
+    if (!out.exterior.wallMaterial && existing.exterior.wallMaterial) {
+      out.exterior.wallMaterial = existing.exterior.wallMaterial;
+    }
+    if (!out.exterior.roofMaterial && existing.exterior.roofMaterial) {
+      out.exterior.roofMaterial = existing.exterior.roofMaterial;
+    }
+    if (!out.exterior.parts && existing.exterior.parts &&
+        out.exterior.preset === existing.exterior.preset) {
+      // 部品列を送らない旧保存では既存部品を保持する
+      out.exterior.parts = clone(existing.exterior.parts);
+    }
+  }
+  if (!out.interior && existing.interior) out.interior = clone(existing.interior);
+  else if (out.interior && existing.interior) {
+    out.interior = {
+      floorMaterial: out.interior.floorMaterial || existing.interior.floorMaterial || '',
+      wallMaterial: out.interior.wallMaterial || existing.interior.wallMaterial || '',
+    };
   }
   return out;
 }
@@ -200,6 +244,7 @@ export function sanitizeSpace(raw) {
   const bgm = (raw.bgm && typeof raw.bgm === 'object') ? raw.bgm : {};
   const hasExterior = raw.exterior && typeof raw.exterior === 'object' && !Array.isArray(raw.exterior);
   const hasBuilding = raw.building && typeof raw.building === 'object' && !Array.isArray(raw.building);
+  const hasInterior = raw.interior && typeof raw.interior === 'object' && !Array.isArray(raw.interior);
   const exhibits = Array.isArray(raw.exhibits) ? raw.exhibits : [];
   const out = {
     name: cleanText(raw.name, 60),
@@ -210,6 +255,7 @@ export function sanitizeSpace(raw) {
     // 無い場合は undefined のままにし、putSpace のマージで既存値を保持する
     exterior: hasExterior ? sanitizeExterior(raw.exterior) : undefined,
     building: hasBuilding ? sanitizeBuilding(raw.building) : undefined,
+    interior: hasInterior ? sanitizeInterior(raw.interior) : undefined,
     bgm: {
       title: cleanText(bgm.title, 120),
       url: cleanUrl(bgm.url),
@@ -228,6 +274,7 @@ export function sanitizeSpace(raw) {
   };
   if (!out.exterior) delete out.exterior;
   if (!out.building) delete out.building;
+  if (!out.interior) delete out.interior;
   return out;
 }
 
@@ -361,6 +408,7 @@ class NeonStore {
     space = mergePreservedSpace(existing, space);
     if (kind === 'room' && !space.building) space.building = { v: 1, floors: 1, upper: {} };
     if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
+    if (!space.interior) space.interior = sanitizeInterior(null);
     const rows = await this.sql`
       UPDATE kv SET value = jsonb_set(
         jsonb_set(value, ARRAY[${section}], COALESCE(value -> ${section}, '{}'::jsonb), true),
@@ -852,6 +900,7 @@ class MemoryStore {
     space = mergePreservedSpace(this.state[section][id], space);
     if (kind === 'room' && !space.building) space.building = { v: 1, floors: 1, upper: {} };
     if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
+    if (!space.interior) space.interior = sanitizeInterior(null);
     this.state[section][id] = clone(space);
     return stripPersonal(clone(this.state));
   }

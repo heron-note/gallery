@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
 } from './town-layout.js';
+import { SURFACE_DEFS, surfaceMaterial } from './surface-textures.js?v=20261217-2106';
 
 /* ============================================================
    展示室 公開版
@@ -192,6 +193,77 @@ const EXTERIOR_ROOFS = ['#e07856', '#c94f6d', '#5a9e7a', '#4a7a9e',
 // (本番の旧コードが読んでも展示・外観色が消えない)。
 // parts が無い/未知部品だけの場合は preset から部品を生成して表示する。
 const BUILDING_PRESETS = ['gallery', 'cafe', 'house', 'shop'];
+// 質感 (素材) の選択肢。実体は surface-textures.js の生成テクスチャ。
+// 色 (壁色・屋根色・壁紙色) は質感の上にかかる。
+const WALL_MATERIALS = ['brick', 'wood', 'plaster', 'stone'];
+const ROOF_MATERIALS = ['tile', 'shingle', 'metal'];
+const FLOOR_MATERIALS = ['oak', 'walnut', 'parquet', 'stonefloor'];
+const INTERIOR_WALL_MATERIALS = ['plaster', 'cloth', 'brick', 'wood'];
+const MATERIAL_LABELS = {
+  brick: 'レンガ', wood: '木造（板張り）', plaster: '漆喰', stone: '石積み',
+  tile: '瓦', shingle: '板葺き', metal: '金属屋根',
+  oak: 'フローリング（明るい木）', walnut: 'フローリング（濃い木）',
+  parquet: '寄木張り', stonefloor: '石タイル', cloth: 'クロス',
+};
+const WALL_TINTS = {
+  brick: ['#f0d2bd', '#e9c4ae', '#f3ddc9', '#e5bda6'],
+  wood: ['#f2ddba', '#e8d3ae', '#f7e8c8', '#dfc9a3'],
+  plaster: EXTERIOR_WALLS,
+  stone: ['#e8e2d4', '#dfe3da', '#eee6d8', '#e2ddd2'],
+};
+const ROOF_TINTS = {
+  tile: ['#e07856', '#c95f43', '#d98a5a', '#b85a4a'],
+  shingle: ['#c49a72', '#a87f58', '#d0aa7e', '#96714e'],
+  metal: EXTERIOR_ROOFS,
+};
+// プリセットと家番号で質感を割り当て、75棟に自然なばらつきを持たせる
+function defaultMaterials(num, preset) {
+  const n = Math.max(1, Math.trunc(Number(num)) || 1);
+  const byPreset = {
+    gallery: ['plaster', 'brick', 'stone', 'plaster'],
+    cafe: ['brick', 'wood', 'plaster', 'brick'],
+    house: ['wood', 'plaster', 'wood', 'brick'],
+    shop: ['brick', 'stone', 'plaster', 'wood'],
+  };
+  const roofByPreset = {
+    gallery: ['tile', 'metal', 'tile', 'shingle'],
+    cafe: ['tile', 'shingle', 'tile', 'metal'],
+    house: ['tile', 'shingle', 'metal', 'tile'],
+    shop: ['metal', 'tile', 'metal', 'shingle'],
+  };
+  const hash = (salt) => {
+    let x = (n * 1103515245 + salt * 12345 + 67890) >>> 0;
+    x ^= x >> 13; x = Math.imul(x, 1274126177) >>> 0; x ^= x >> 16;
+    return x % 4;
+  };
+  return {
+    wallMaterial: (byPreset[preset] || byPreset.house)[hash(3)],
+    roofMaterial: (roofByPreset[preset] || roofByPreset.house)[hash(9)],
+  };
+}
+function defaultInterior(num) {
+  const n = Math.max(1, Math.trunc(Number(num)) || 1);
+  const hash = (salt) => {
+    let x = (n * 1103515245 + salt * 54321 + 24680) >>> 0;
+    x ^= x >> 13; x = Math.imul(x, 1274126177) >>> 0; x ^= x >> 16;
+    return x % 6;
+  };
+  return {
+    floorMaterial: ['oak', 'oak', 'walnut', 'parquet', 'oak', 'stonefloor'][hash(5)],
+    wallMaterial: ['plaster', 'cloth', 'plaster', 'cloth', 'brick', 'wood'][hash(11)],
+  };
+}
+// partial=true のときは未知・欠落を '' のままにして階ごとの継承に使う
+function normalizeInterior(raw, num, partial) {
+  const d = defaultInterior(num);
+  const e = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    floorMaterial: FLOOR_MATERIALS.includes(e.floorMaterial)
+      ? e.floorMaterial : (partial ? '' : d.floorMaterial),
+    wallMaterial: INTERIOR_WALL_MATERIALS.includes(e.wallMaterial)
+      ? e.wallMaterial : (partial ? '' : d.wallMaterial),
+  };
+}
 const BUILDING_PART_IDS = ['foundation', 'step', 'wall', 'roof', 'door',
   'window', 'awning', 'signboard', 'chimney', 'balcony', 'fence',
   'planter', 'lamp'];
@@ -224,12 +296,19 @@ function sanitizeBuildingParts(raw) {
 }
 function defaultExterior(num) {
   const n = Math.max(1, Math.trunc(Number(num)) || 1);
+  const preset = n === 1 ? 'gallery'
+    : BUILDING_PRESETS[(n - 1) % BUILDING_PRESETS.length];
+  const mats = n === 1
+    ? { wallMaterial: 'plaster', roofMaterial: 'tile' }
+    : defaultMaterials(n, preset);
   return {
     v: 2,
-    preset: n === 1 ? 'gallery' : BUILDING_PRESETS[(n - 1) % BUILDING_PRESETS.length],
+    preset,
     options: normalizeExteriorOptions(null),
-    wallColor: EXTERIOR_WALLS[(n - 1) % EXTERIOR_WALLS.length],
-    roofColor: EXTERIOR_ROOFS[(n * 3 - 1) % EXTERIOR_ROOFS.length],
+    wallMaterial: mats.wallMaterial,
+    roofMaterial: mats.roofMaterial,
+    wallColor: WALL_TINTS[mats.wallMaterial][(n - 1) % 4],
+    roofColor: ROOF_TINTS[mats.roofMaterial][(n * 3 - 1) % 4],
     roofStyle: ['gable', 'hip', 'gable', 'flat'][(n - 1) % 4],
     parts: null,
   };
@@ -240,6 +319,9 @@ function normalizeExterior(raw, num) {
   return {
     v: 2,
     preset: BUILDING_PRESETS.includes(e.preset) ? e.preset : d.preset,
+    // 未知の質感ID・旧形式 (質感なし) は家番号の既定質感で表示する
+    wallMaterial: WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : d.wallMaterial,
+    roofMaterial: ROOF_MATERIALS.includes(e.roofMaterial) ? e.roofMaterial : d.roofMaterial,
     wallColor: isColor(e.wallColor) ? e.wallColor.toLowerCase() : d.wallColor,
     roofColor: isColor(e.roofColor) ? e.roofColor.toLowerCase() : d.roofColor,
     roofStyle: ['gable', 'hip', 'flat'].includes(e.roofStyle) ? e.roofStyle : d.roofStyle,
@@ -259,13 +341,16 @@ function normalizeExteriorOptions(raw) {
   };
 }
 function emptyFloorData() {
-  return { wallColor: '', bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits() };
+  return { wallColor: '', interior: null,
+    bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits() };
 }
 function normalizeFloorData(raw) {
   const f = (raw && typeof raw === 'object') ? raw : {};
   const ex = Array.isArray(f.exhibits) ? f.exhibits : [];
   return {
     wallColor: isColor(f.wallColor) ? f.wallColor.toLowerCase() : '',
+    // 階ごとの床材・壁材。未設定 (null) は1階の内装を継承する
+    interior: f.interior ? normalizeInterior(f.interior, 1, true) : null,
     bgm: Object.assign({ title: '', url: '', dataUrl: '' }, f.bgm || {}),
     exhibits: emptyExhibits().map((d, i) => Object.assign({}, d, ex[i] || {})),
   };
@@ -295,6 +380,9 @@ function floorDataOf(data, floor) {
   const hasBgm = !!(upper.bgm.dataUrl || upper.bgm.url);
   return Object.assign({}, data, {
     wallColor: upper.wallColor || data.wallColor,
+    interior: Object.assign({}, normalizeInterior(data.interior, 1),
+      Object.fromEntries(Object.entries(upper.interior || {})
+        .filter(([, v]) => v))),
     bgm: hasBgm ? upper.bgm : data.bgm,
     exhibits: upper.exhibits,
   });
@@ -326,6 +414,7 @@ function defaultRoom(num) {
   return {
     name: '部屋' + pad2(num), owner: '', occupied: false, sign: '',
     wallColor: '#efe6d8', exterior: defaultExterior(num),
+    interior: defaultInterior(num),
     building: { v: 1, floors: 1, upper: {} },
     bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits()
   };
@@ -333,7 +422,8 @@ function defaultRoom(num) {
 function defaultBooth(label) {
   return {
     name: label, owner: '', occupied: false, sign: '',
-    wallColor: '#e8eef5', bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits()
+    wallColor: '#e8eef5', interior: { floorMaterial: 'oak', wallMaterial: 'cloth' },
+    bgm: { title: '', url: '', dataUrl: '' }, exhibits: emptyExhibits()
   };
 }
 
@@ -358,7 +448,9 @@ function seedState() {
   const r1 = defaultRoom(1);
   r1.name = 'へろんの家'; r1.owner = 'へろん'; r1.occupied = true;
   r1.sign = 'へろんの家'; r1.wallColor = '#f3e2c7';
-  r1.exterior = { wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable' };
+  r1.exterior = { wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable',
+    wallMaterial: 'plaster', roofMaterial: 'tile' };
+  r1.interior = { floorMaterial: 'oak', wallMaterial: 'plaster' };
   r1.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   r1.exhibits = [
     { title: '3方式で喋らせた！', url: 'https://note.com/nifty_sheep7386/n/n00b95bd62d5f', imageUrl: '/api/asset?name=note-tts3way.jpg', dataUrl: '', color: '#7fb3d5' },
@@ -377,6 +469,7 @@ function seedState() {
 function normalizeSpace(raw, fallback, roomNum) {
   const out = Object.assign({}, fallback, raw || {});
   out.exterior = normalizeExterior(raw && raw.exterior, roomNum || 1);
+  out.interior = normalizeInterior(raw && raw.interior, roomNum || 1);
   out.building = normalizeBuilding(raw && raw.building);
   out.bgm = Object.assign({ title: '', url: '', dataUrl: '' }, (raw && raw.bgm) || {});
   const ex = Array.isArray(out.exhibits) ? out.exhibits : [];
@@ -403,9 +496,10 @@ function normalizeState(raw) {
     s.rooms[id] = normalizeSpace(fromRaw || (id === '01' && !raw ? seed.rooms['01'] : null), defaultRoom(n), n);
     if (id === '01' && raw && !fromRaw) s.rooms[id] = normalizeSpace(seed.rooms['01'], defaultRoom(1), 1);
   }
-  for (const def of BOOTH_DEFS) {
-    s.booths[def.id] = normalizeSpace(raw && raw.booths ? raw.booths[def.id] : null, defaultBooth(def.label));
-  }
+  BOOTH_DEFS.forEach((def, i) => {
+    s.booths[def.id] = normalizeSpace(
+      raw && raw.booths ? raw.booths[def.id] : null, defaultBooth(def.label), i + 2);
+  });
   // 旧状態 (画像URL空・BGMパス参照のみ) でも部屋01の展示とBGMが表示・再生できるよう補完する
   const r1 = s.rooms['01'];
   seed.rooms['01'].exhibits.forEach((seedEx, i) => {
@@ -637,7 +731,18 @@ scene.add(new THREE.HemisphereLight(0xfff6e8, 0xb8c8d8, 1.75));
 scene.add(new THREE.AmbientLight(0xffffff, 0.55));
 const sun = new THREE.DirectionalLight(0xffffff, 1.6);
 sun.position.set(18, 30, 12);
+// 質感が光と影で読めるよう、プレイヤー周辺だけ影を落とす (1024px)
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -42; sun.shadow.camera.right = 42;
+sun.shadow.camera.top = 42; sun.shadow.camera.bottom = -42;
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 90;
+sun.shadow.bias = -0.0006;
+sun.shadow.normalBias = 0.03;
 scene.add(sun);
+scene.add(sun.target);
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
@@ -666,6 +771,29 @@ const unitBoxGeo = () => sharedGeo('unit-box', () => new THREE.BoxGeometry(1, 1,
 function box(w, h, d, color, x, y, z, opts) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, opts));
   m.position.set(x || 0, y || 0, z || 0);
+  return m;
+}
+// 質感マテリアル: 実寸 w x h (m) からテクスチャ繰り返しを決める。
+// 色は質感の上にかかる (壁色・屋根色・壁紙色)。
+function surfMat(id, color, w, h, opts) {
+  const def = SURFACE_DEFS[id] || SURFACE_DEFS.plaster;
+  return surfaceMaterial(THREE, id, Object.assign({
+    color: color || '#ffffff',
+    repeat: [Math.max(0.05, (w || 1) / def.world[0]),
+      Math.max(0.05, (h || 1) / def.world[1])],
+  }, opts || {}));
+}
+function boxSurf(w, h, d, id, color, x, y, z) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+    surfMat(id, color, Math.max(w, d), h));
+  m.position.set(x || 0, y || 0, z || 0);
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
+function planeSurf(w, h, id, color) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+    surfMat(id, color, w, h));
+  m.receiveShadow = true;
   return m;
 }
 function wrapText(ctx, text, maxWidth, maxLines) {
@@ -738,8 +866,17 @@ function exhibitPreviewUrl(ex) {
 // 展示1枠分の額縁。プレビュー画像があれば画像、無ければ色面+タイトル。
 function makeExhibitFrame(ex, w, h, ref) {
   const g = new THREE.Group();
-  const frame = box(w + 0.12, h + 0.12, 0.06, '#3c342a', 0, 0, -0.02);
+  // 展示額は木枠 (木目入り) + 内側の細い金縁
+  const frame = boxSurf(w + 0.14, h + 0.14, 0.07, 'wood', '#8a6544', 0, 0, -0.02);
   g.add(frame);
+  const trimMat = mat('#c9a86a', { roughness: 0.35, metalness: 0.6 });
+  for (const [tw, th, tx, ty] of [
+    [w + 0.05, 0.035, 0, h / 2 + 0.025], [w + 0.05, 0.035, 0, -h / 2 - 0.025],
+    [0.035, h + 0.05, -w / 2 - 0.025, 0], [0.035, h + 0.05, w / 2 + 0.025, 0]]) {
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(tw, th, 0.075), trimMat);
+    trim.position.set(tx, ty, -0.015);
+    g.add(trim);
+  }
   const planeMat = new THREE.MeshBasicMaterial({ map: panelTexture(ex, ex.url ? 'クリックで開く' : '') });
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), planeMat);
   plane.position.z = 0.02;
@@ -1507,18 +1644,126 @@ function disposeGroup(g) {
   });
 }
 
+// 室内の質感一式: 床・壁 (レンガ/木は奥壁アクセント)・天井と梁・
+// 巾木・側壁の窓枠。壁紙色は質感の上にかかる。
+function addInteriorRoom(g, fd, baseY, height, occupied, opts) {
+  const o = opts || {};
+  const interior = normalizeInterior(fd.interior, 1);
+  const wallColor = fd.wallColor || '#efe6d8';
+  const accent = interior.wallMaterial === 'brick' ||
+    interior.wallMaterial === 'wood';
+  const sideWallMat = accent ? 'plaster' : interior.wallMaterial;
+  if (o.floor !== false) {
+    const floorMesh = planeSurf(7, 8, interior.floorMaterial,
+      occupied ? '#ffffff' : '#c9ced4');
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.position.y = baseY + (o.floorY == null ? 0.03 : o.floorY);
+    g.add(floorMesh);
+    if (occupied) {
+      const rug = new THREE.Mesh(new THREE.CircleGeometry(1.7, 28),
+        surfMat('cloth', '#c97b63', 3.4, 3.4));
+      rug.rotation.x = -Math.PI / 2;
+      rug.position.set(0, baseY + (o.floorY == null ? 0.03 : o.floorY) + 0.015, 0.6);
+      rug.receiveShadow = true;
+      g.add(rug);
+    }
+  }
+  const lining = (w, x, z, ry, materialId) => {
+    const m = planeSurf(w, height, materialId, wallColor);
+    m.position.set(x, baseY + height / 2, z);
+    m.rotation.y = ry;
+    g.add(m);
+  };
+  lining(7, 0, 3.88, Math.PI, interior.wallMaterial); // 奥壁 (アクセント)
+  lining(8, -3.38, 0, Math.PI / 2, sideWallMat);
+  lining(8, 3.38, 0, -Math.PI / 2, sideWallMat);
+  if (o.frontFull) {
+    lining(7, 0, -3.88, 0, sideWallMat);
+  } else {
+    lining(2.7, -2.15, -3.88, 0, sideWallMat);
+    lining(2.7, 2.15, -3.88, 0, sideWallMat);
+    const header = planeSurf(1.6, height - 2.4, sideWallMat, wallColor);
+    header.position.set(0, baseY + 2.4 + (height - 2.4) / 2, -3.88);
+    g.add(header);
+  }
+  // 天井 (漆喰) と木の梁。階段開口がある階は開口を空ける。
+  const ceilingPieces = o.ceilingOpening
+    ? [[5.95, 8, -0.525, 0], [1.05, 2.8, 2.975, -2.6], [1.05, 0.4, 2.975, 3.8]]
+    : [[7, 8, 0, 0]];
+  for (const [cw, cd, cx, cz] of ceilingPieces) {
+    const ceiling = planeSurf(cw, cd, 'plaster', '#f7f0e2');
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.set(cx, baseY + height - 0.02, cz);
+    g.add(ceiling);
+  }
+  for (const bz of [-2.4, 0, 2.4]) {
+    g.add(boxSurf(7, 0.18, 0.26, 'wood', '#9a7350', 0, baseY + height - 0.12, bz));
+  }
+  // 巾木
+  const skirtY = baseY + 0.09;
+  g.add(boxSurf(7, 0.18, 0.05, 'wood', '#a87f5c', 0, skirtY, 3.85));
+  g.add(boxSurf(0.05, 0.18, 8, 'wood', '#a87f5c', -3.35, skirtY, 0));
+  g.add(boxSurf(0.05, 0.18, 8, 'wood', '#a87f5c', 3.35, skirtY, 0));
+  if (!o.frontFull) {
+    g.add(boxSurf(2.7, 0.18, 0.05, 'wood', '#a87f5c', -2.15, skirtY, -3.85));
+    g.add(boxSurf(2.7, 0.18, 0.05, 'wood', '#a87f5c', 2.15, skirtY, -3.85));
+  }
+  // 側壁の窓 (木枠 + 桟 + ガラス)。展示の間 (z=0) に置く。
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#cfeaf5', roughness: 0.12, metalness: 0.1,
+    transparent: true, opacity: 0.72, emissive: '#9fc8dd', emissiveIntensity: 0.25,
+  });
+  for (const side of [-1, 1]) {
+    const wx = side * 3.36, wy = baseY + height * 0.58;
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.45), glassMat);
+    glass.position.set(wx, wy, 0);
+    glass.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+    g.add(glass);
+    g.add(boxSurf(0.09, 1.6, 0.12, 'wood', '#8a6544', wx, wy, -0.71));
+    g.add(boxSurf(0.09, 1.6, 0.12, 'wood', '#8a6544', wx, wy, 0.71));
+    g.add(boxSurf(0.09, 0.12, 1.54, 'wood', '#8a6544', wx, wy + 0.8, 0));
+    g.add(boxSurf(0.09, 0.12, 1.54, 'wood', '#8a6544', wx, wy - 0.8, 0));
+    g.add(boxSurf(0.06, 1.45, 0.06, 'wood', '#9a7350', wx, wy, 0));
+    g.add(boxSurf(0.06, 0.06, 1.3, 'wood', '#9a7350', wx, wy, 0));
+    // 窓台
+    g.add(boxSurf(0.22, 0.07, 1.66, 'wood', '#a87f5c',
+      side * 3.3, wy - 0.9, 0));
+  }
+  // ドア枠 (木)
+  if (!o.frontFull) {
+    g.add(boxSurf(0.12, 2.4, 0.3, 'wood', '#8a6544', -0.84, baseY + 1.2, -3.95));
+    g.add(boxSurf(0.12, 2.4, 0.3, 'wood', '#8a6544', 0.84, baseY + 1.2, -3.95));
+    g.add(boxSurf(1.8, 0.14, 0.3, 'wood', '#8a6544', 0, baseY + 2.47, -3.95));
+  }
+}
+
 function buildBooth(def) {
   const data = state.booths[def.id];
   const g = new THREE.Group();
   const pos = dirOf(def.angle).multiplyScalar(def.radius);
   g.position.copy(pos);
   g.rotation.y = def.angle + Math.PI; // 正面を中心向きに
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.95, 8), mat(data.wallColor));
-  base.position.y = 0.48; g.add(base);
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.7, 10), mat('#8a6a4a'));
-  pole.position.y = 1.8; g.add(pole);
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.75, 0.65, 8), mat(data.occupied ? '#e07856' : '#9aa5b8'));
-  roof.position.y = 2.95; g.add(roof);
+  const interior = normalizeInterior(data.interior, 1);
+  // 展示台: 側面は壁材、天板は床材、支柱は木、屋根は帆布
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.3, 0.95, 8),
+    surfMat(interior.wallMaterial === 'cloth' ? 'wood' : interior.wallMaterial,
+      data.wallColor, 7.5, 0.95));
+  base.position.y = 0.48; base.castShadow = true; base.receiveShadow = true; g.add(base);
+  const counterTop = new THREE.Mesh(new THREE.CircleGeometry(1.16, 8),
+    surfMat(interior.floorMaterial, '#ffffff', 2.3, 2.3));
+  counterTop.rotation.x = -Math.PI / 2;
+  counterTop.rotation.z = Math.PI / 8;
+  counterTop.position.y = 0.965; counterTop.receiveShadow = true; g.add(counterTop);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.16, 0.045, 8, 8),
+    surfMat('wood', '#8a6544', 7.3, 0.3));
+  rim.rotation.x = Math.PI / 2; rim.rotation.z = Math.PI / 8;
+  rim.position.y = 0.96; g.add(rim);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.7, 10),
+    surfMat('wood', '#a87f5c', 0.4, 1.7));
+  pole.position.y = 1.8; pole.castShadow = true; g.add(pole);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.75, 0.65, 8),
+    surfMat('canvas', data.occupied ? '#e07856' : '#9aa5b8', 11, 1.9));
+  roof.position.y = 2.95; roof.castShadow = true; g.add(roof);
   // 展示8枠を八角形に並べる
   for (let i = 0; i < 8; i++) {
     const ex = data.exhibits[i];
@@ -1557,23 +1802,17 @@ function buildRoom(num) {
   g.position.copy(dirOf(a).multiplyScalar(20));
   g.rotation.y = a; // ローカル +z = 外向き(奥), -z = 入口(回廊側)
   const wall = data.wallColor || '#efe6d8';
-  const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(7, 8),
-    mat(data.occupied ? '#e8d5b5' : '#d8d2c8'));
-  floorMesh.rotation.x = -Math.PI / 2; floorMesh.position.y = 0.01; g.add(floorMesh);
-  if (data.occupied) {
-    const rug = new THREE.Mesh(new THREE.CircleGeometry(1.7, 28), mat('#c97b63'));
-    rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.02, 0.6); g.add(rug);
-  }
-  g.add(box(7, 3.2, 0.2, wall, 0, 1.6, 4));                    // 奥壁
-  g.add(box(0.2, 3.2, 8, wall, -3.5, 1.6, 0));                 // 左壁
-  g.add(box(0.2, 3.2, 8, wall, 3.5, 1.6, 0));                  // 右壁
-  g.add(box(2.7, 3.2, 0.2, wall, -2.15, 1.6, -4));             // 入口壁 左
-  g.add(box(2.7, 3.2, 0.2, wall, 2.15, 1.6, -4));              // 入口壁 右
-  g.add(box(1.6, 0.8, 0.2, wall, 0, 2.8, -4));                 // ドア上
-  g.add(box(7, 0.15, 8, '#f7f0e2', 0, 3.28, 0));               // 天井
-  // ドア枠
-  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', -0.82, 1.2, -4));
-  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', 0.82, 1.2, -4));
+  const interior = normalizeInterior(data.interior, num);
+  const shellMat = interior.wallMaterial === 'cloth' ? 'cloth' : 'plaster';
+  // 躯体の壁 (回廊側からも質感が見える)
+  g.add(boxSurf(7, 3.2, 0.2, shellMat, wall, 0, 1.6, 4));      // 奥壁
+  g.add(boxSurf(0.2, 3.2, 8, shellMat, wall, -3.5, 1.6, 0));   // 左壁
+  g.add(boxSurf(0.2, 3.2, 8, shellMat, wall, 3.5, 1.6, 0));    // 右壁
+  g.add(boxSurf(2.7, 3.2, 0.2, shellMat, wall, -2.15, 1.6, -4)); // 入口壁 左
+  g.add(boxSurf(2.7, 3.2, 0.2, shellMat, wall, 2.15, 1.6, -4));  // 入口壁 右
+  g.add(boxSurf(1.6, 0.8, 0.2, shellMat, wall, 0, 2.8, -4));   // ドア上
+  // 室内: 床・壁・天井・巾木・窓枠・ドア枠
+  addInteriorRoom(g, data, 0, 3.2, data.occupied, { floorY: 0.01 });
   // 部屋番号プレート (常時)
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.36),
     new THREE.MeshBasicMaterial({ map: signTexture(id, '', data.occupied ? '#ffe9d6' : '#e8e8ee') }));
@@ -1598,14 +1837,16 @@ function buildRoom(num) {
 function buildGalleryFloor(floor) {
   const g = new THREE.Group();
   // 円環回廊
-  const ring = new THREE.Mesh(new THREE.RingGeometry(8, 16.4, 72), mat('#e9dfca'));
+  const ring = new THREE.Mesh(new THREE.RingGeometry(8, 16.4, 72),
+    surfMat('sidewalk', '#e9dfca', 33, 33));
   ring.rotation.x = -Math.PI / 2; ring.position.y = 0.005; g.add(ring);
   const ring2 = new THREE.Mesh(new THREE.RingGeometry(10.6, 10.85, 72), mat('#d9a05b'));
   ring2.rotation.x = -Math.PI / 2; ring2.position.y = 0.012; g.add(ring2);
   // 吹き抜け: 下階が見える底 + 中央柱 + 手すり
   const pit = new THREE.Mesh(new THREE.CircleGeometry(8, 48), mat('#bcd9ea'));
   pit.rotation.x = -Math.PI / 2; pit.position.y = -3.2; g.add(pit);
-  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 7.5, 20), mat('#f0e2cc'));
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.4, 7.5, 20),
+    surfMat('stone', '#f0e2cc', 8, 7.5));
   pillar.position.y = 0.4; g.add(pillar);
   const orb = new THREE.Mesh(new THREE.SphereGeometry(0.85, 20, 16),
     new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.85 }));
@@ -1635,7 +1876,8 @@ function buildGalleryFloor(floor) {
 
 function buildEventFloor(floor) {
   const g = new THREE.Group();
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(24, 64), mat('#e6dcc8'));
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(24, 64),
+    surfMat('stonefloor', '#e6dcc8', 48, 48));
   disc.rotation.x = -Math.PI / 2; disc.position.y = 0.005; g.add(disc);
   for (const r of [6, 11, 16]) {
     const ring = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.28, 64), mat('#d9a05b'));
@@ -1643,11 +1885,11 @@ function buildEventFloor(floor) {
   }
   // 外周壁 (低い壁+柱で開放感)
   const wallRing = new THREE.Mesh(new THREE.CylinderGeometry(24, 24, 3.4, 64, 1, true),
-    mat('#efe6d8', { side: THREE.BackSide }));
+    surfMat('cloth', '#efe6d8', 150, 3.4, { side: THREE.BackSide }));
   wallRing.position.y = 1.7; g.add(wallRing);
   // ステージ (北側 -z)
-  g.add(box(15, 1, 7, '#c9a8d8', 0, 0.5, -19));
-  g.add(box(15, 0.18, 7.4, '#9a7ab0', 0, 1.05, -19));
+  g.add(boxSurf(15, 1, 7, 'wood', '#c9a8d8', 0, 0.5, -19));
+  g.add(boxSurf(15, 0.18, 7.4, 'oak', '#d8c8e8', 0, 1.05, -19));
   g.add(box(4, 0.5, 1.2, '#7a5a8a', 0, 0.25, -14.9));
   const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(14, 4.6),
     new THREE.MeshBasicMaterial({ map: signTexture(floor + 'F イベントホール', 'ステージ / 広場', '#fff8ec') }));
@@ -1659,7 +1901,8 @@ function buildEventFloor(floor) {
     cone.position.set(sx, 2.15, -19.93); g.add(cone);
   }
   // 広場の中央オブジェ
-  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.8, 3.4, 16), mat('#f0e2cc'));
+  const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.8, 3.4, 16),
+    surfMat('stone', '#f0e2cc', 5, 3.4));
   pillar.position.y = 1.7; g.add(pillar);
   const orb = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 16),
     new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.85 }));
@@ -1769,6 +2012,8 @@ function addInstanced(parent, geo, material, items) {
   });
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
   parent.add(mesh);
   return mesh;
 }
@@ -1789,6 +2034,15 @@ function gableRoofGeo() {
     ];
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+    // 屋根材テクスチャ用UV。斜面は v を斜面長/奥行き比で縮め、
+    // 瓦や板の実寸が斜面でも保たれるようにする。
+    const uv = [
+      0, 0, 1, 0, 1, 0.54, 0, 0, 1, 0.54, 0, 0.54,
+      0, 0, 1, 0, 1, 0.54, 0, 0, 1, 0.54, 0, 0.54,
+      0, 0, 1, 0, 0.5, 0.54,
+      0, 0, 1, 0, 0.5, 0.54,
+    ];
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     g.computeVertexNormals();
     return g;
   });
@@ -1988,7 +2242,8 @@ function resolveBuildingParts(data, plot) {
     'window', 'awning', 'signboard'];
   return { ext, parts: base.concat(saved.filter((p) => !shellIds.includes(p.part))) };
 }
-// 部品列を共通ジオメトリ別のインスタンス一覧へ展開する。
+// 部品列を共通ジオメトリ×素材別のインスタンス一覧へ展開する。
+// geoItems は Map<'geo|surfaceId', items[]>。surfaceId が空なら無地。
 function expandBuildingParts(plot, data, geoItems) {
   const { ext, parts } = resolveBuildingParts(data, plot);
   const roleColor = (shapeDef, partDef) => {
@@ -1998,6 +2253,18 @@ function expandBuildingParts(plot, data, geoItems) {
     if (shapeDef.colorRole === 'door') return data.occupied ? '#8a5a3a' : '#7a8aa0';
     if (shapeDef.colorRole === 'main') return partDef.color || shapeDef.color || '#ffffff';
     return shapeDef.color || '#ffffff';
+  };
+  // 部品ごとの素材。壁・屋根は入居者の選択、それ以外は部品の材質。
+  // 看板板は無地のまま (茶色い板が目立つ問題を再発させない)。
+  const partSurface = (p, shapeDef) => {
+    if (shapeDef.colorRole === 'wall') return ext.wallMaterial;
+    if (shapeDef.colorRole === 'roof') return ext.roofMaterial;
+    if (p.part === 'foundation' || p.part === 'step') return 'stone';
+    if (p.part === 'chimney') return 'brick';
+    if (p.part === 'door' || p.part === 'balcony' || p.part === 'fence' ||
+        p.part === 'planter') return 'wood';
+    if (p.part === 'awning') return 'canvas';
+    return '';
   };
   for (const rawP of parts) {
     // 看板板は保存済みデータの位置・倍率によらず文字面アンカーへ揃える
@@ -2017,8 +2284,9 @@ function expandBuildingParts(plot, data, geoItems) {
     for (const sh of shapes) {
       const lx = p.at[0] + sh.at[0] * cos + sh.at[2] * sin;
       const lz = p.at[2] - sh.at[0] * sin + sh.at[2] * cos;
-      const list = geoItems[sh.geo] || geoItems.box;
-      list.push({
+      const key = sh.geo + '|' + partSurface(p, sh);
+      if (!geoItems.has(key)) geoItems.set(key, []);
+      geoItems.get(key).push({
         pos: plotWorld(plot, lx, lz, p.at[1] + sh.at[1]),
         ry: plot.rotY + (p.ry || 0) + (sh.ry || 0),
         rx: sh.rx || 0, rz: sh.rz || 0, order: 'YXZ',
@@ -2062,41 +2330,31 @@ function buildTownInterior(plot) {
   for (let f = 1; f <= floors; f++) {
     const fd = floorDataOf(data, f);
     const baseY = (f - 1) * BUILDING_FLOOR_H;
-    // 床 (2階以上は階段開口を空ける)
-    if (f === 1) {
-      const floorMesh = new THREE.Mesh(new THREE.PlaneGeometry(7, 8),
-        mat(data.occupied ? '#e8d5b5' : '#d8d2c8'));
-      floorMesh.rotation.x = -Math.PI / 2; floorMesh.position.y = 0.03; g.add(floorMesh);
-      if (data.occupied) {
-        const rug = new THREE.Mesh(new THREE.CircleGeometry(1.7, 24), mat('#c97b63'));
-        rug.rotation.x = -Math.PI / 2; rug.position.set(0, 0.045, 0.6); g.add(rug);
-      }
-    } else {
-      const slabColor = '#e8d5b5';
-      g.add(box(5.95, 0.14, 8, slabColor, -0.525, baseY - 0.07, 0));
-      g.add(box(0.95, 0.14, 2.8, slabColor, 2.925, baseY - 0.07, -2.6));
-      g.add(box(0.95, 0.14, 0.4, slabColor, 2.925, baseY - 0.07, 3.8));
-      // 階段開口の手すり
-      g.add(box(0.07, 0.07, 4.8, '#8a6a4a', STAIR.xMin, baseY + 0.95, 1.2));
+    // 床 (2階以上は階段開口を空ける。床材は階ごと)
+    const interior = normalizeInterior(fd.interior, plot.num);
+    if (f > 1) {
+      const slab = (w, d, x, z) => {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, d),
+          surfMat(interior.floorMaterial, '#ffffff', w, d));
+        m.position.set(x, baseY - 0.07, z);
+        m.castShadow = true; m.receiveShadow = true;
+        g.add(m);
+      };
+      slab(5.95, 8, -0.525, 0);
+      slab(0.95, 2.8, 2.925, -2.6);
+      slab(0.95, 0.4, 2.925, 3.8);
+      // 階段開口の手すり (木)
+      g.add(boxSurf(0.07, 0.07, 4.8, 'wood', '#8a6544', STAIR.xMin, baseY + 0.95, 1.2));
       for (const rz of [-1.0, 0.6, 2.2, 3.5]) {
-        g.add(box(0.06, 0.95, 0.06, '#8a6a4a', STAIR.xMin, baseY + 0.48, rz));
+        g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544', STAIR.xMin, baseY + 0.48, rz));
       }
     }
-    // 内壁のライニング (壁紙色は階ごと)。外壁は外観色のままにする。
-    const lining = (w, h, x, y, z, ry) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
-        mat(fd.wallColor || '#efe6d8'));
-      m.position.set(x, y, z); m.rotation.y = ry; g.add(m);
-    };
-    lining(7, 3.4, 0, baseY + 1.7, 3.88, Math.PI);
-    lining(8, 3.4, -3.38, baseY + 1.7, 0, Math.PI / 2);
-    lining(8, 3.4, 3.38, baseY + 1.7, 0, -Math.PI / 2);
-    if (f === 1) {
-      lining(2.7, 3.4, -2.15, 1.7, -3.88, 0);
-      lining(2.7, 3.4, 2.15, 1.7, -3.88, 0);
-    } else {
-      lining(7, 3.4, 0, baseY + 1.7, -3.88, 0);
-    }
+    // 室内: 床・壁 (壁紙色×質感)・天井と梁・巾木・窓枠・ドア枠。
+    // 2階以上は床スラブが床なので平面は張らない。
+    addInteriorRoom(g, fd, baseY, BUILDING_FLOOR_H, data.occupied, {
+      floor: f === 1, floorY: 0.03, frontFull: f > 1,
+      ceilingOpening: f < floors,
+    });
     // 階数プレート
     if (floors > 1) {
       const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.4),
@@ -2121,16 +2379,20 @@ function buildTownInterior(plot) {
       for (let i = 0; i < steps; i++) {
         const t = (i + 0.5) / steps;
         const z = STAIR.zBottom - t * (STAIR.zBottom - STAIR.zTop);
-        g.add(box(0.95, 0.16, 0.42, '#c98a5a',
+        // 踏み板は木 (木目入り)、蹴込みは少し濃く
+        g.add(boxSurf(0.95, 0.16, 0.42, 'oak', '#e8c9a0',
           2.925, baseY + t * BUILDING_FLOOR_H - 0.08, z));
       }
-      g.add(box(0.07, 0.07, 5.6, '#8a6a4a', STAIR.xMin,
+      g.add(boxSurf(0.07, 0.07, 5.6, 'wood', '#8a6544', STAIR.xMin,
         baseY + BUILDING_FLOOR_H / 2 + 0.95, 1.2));
+      for (let i = 0; i < 5; i++) {
+        const t = i / 4;
+        const z = STAIR.zBottom - t * (STAIR.zBottom - STAIR.zTop);
+        g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544',
+          STAIR.xMin, baseY + t * BUILDING_FLOOR_H + 0.48, z));
+      }
     }
   }
-  g.add(box(7, 0.12, 8, '#f7f0e2', 0, floors * BUILDING_FLOOR_H - 0.06, 0)); // 天井
-  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', -0.82, 1.2, -4));
-  g.add(box(0.1, 2.4, 0.26, '#8a6a4a', 0.82, 1.2, -4));
   return g;
 }
 function updateTownInteriors(force) {
@@ -2179,8 +2441,7 @@ function buildTown() {
     if (!townDistrictGroups.has(districtId)) {
       const dg = new THREE.Group();
       townDistrictGroups.set(districtId, dg);
-      districtGeoItems.set(districtId,
-        { box: [], gable: [], hip: [], sphere: [], cylinder: [] });
+      districtGeoItems.set(districtId, new Map());
       g.add(dg);
     }
     return townDistrictGroups.get(districtId);
@@ -2197,7 +2458,8 @@ function buildTown() {
   // 地面 (芝) と通り・広場。大きさは街レイアウトの範囲から決める
   const townW = TOWN_BOUNDS.maxX - TOWN_BOUNDS.minX + 12;
   const townD = TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ + 12;
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(townW, townD), mat('#b7dfae'));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(townW, townD),
+    surfMat('grass', '#ffffff', townW, townD));
   ground.rotation.x = -Math.PI / 2;
   ground.position.set((TOWN_BOUNDS.minX + TOWN_BOUNDS.maxX) / 2, -0.02,
     (TOWN_BOUNDS.minZ + TOWN_BOUNDS.maxZ) / 2);
@@ -2205,7 +2467,7 @@ function buildTown() {
   // 拡張予定地: 区画線と看板だけ置き、将来地区を足す方向を示す
   for (const area of TOWN_EXPANSION_AREAS) {
     const lot = new THREE.Mesh(new THREE.PlaneGeometry(area.w, area.d),
-      mat('#cfe8c0'));
+      surfMat('gravel', '#d8e4c4', area.w, area.d));
     lot.rotation.x = -Math.PI / 2;
     lot.position.set(area.x, 0.004, area.z);
     g.add(lot);
@@ -2226,19 +2488,52 @@ function buildTown() {
     g.add(box(0.14, 1.4, 0.14, '#8a6a4a', area.x - 2.6, 0.7, board.position.z));
     g.add(box(0.14, 1.4, 0.14, '#8a6a4a', area.x + 2.6, 0.7, board.position.z));
   }
+  // 通りごとに路面の素材と色味を変え、質感で場所が分かるようにする
+  const STREET_SURFACES = {
+    chuo: ['asphalt', '#ffffff'],
+    sakura: ['plaza', '#f2d8dc'],
+    momiji: ['asphalt', '#e8d8c8'],
+    aozora: ['sidewalk', '#d8e6f0'],
+    hoshizora: ['asphalt', '#c8d2e8'],
+  };
+  const roadLines = [];
   for (const street of TOWN_STREETS) {
     const isCentral = street.z === 0;
+    const roadW = isCentral ? 12 : 8;
+    const [roadSurface, roadTint] = STREET_SURFACES[street.id] || ['asphalt', '#ffffff'];
     const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(88, isCentral ? 12 : 8),
-      mat(isCentral ? '#f2dfba' : '#d9c8ae'));
+      new THREE.PlaneGeometry(88, roadW),
+      surfMat(roadSurface, roadTint, 88, roadW));
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0.005, street.z);
+    road.receiveShadow = true;
     g.add(road);
+    // 中央線 (破線) と路側線。中央通りは広場部分を空ける。
+    for (let x = -42; x <= 42; x += 4) {
+      if (isCentral && Math.abs(x) < 9) continue;
+      roadLines.push({
+        pos: new THREE.Vector3(x, 0.02, street.z),
+        sx: 2.2, sy: 0.015, sz: 0.22,
+        color: isCentral ? '#f7d774' : '#f4f1e6',
+      });
+    }
     for (const side of [-1, 1]) {
-      const walk = new THREE.Mesh(new THREE.PlaneGeometry(88, 1.6), mat('#f7ecd4'));
+      roadLines.push({
+        pos: new THREE.Vector3(0, 0.018, street.z + side * (roadW / 2 - 0.35)),
+        sx: 88, sy: 0.015, sz: 0.16, color: '#e8e4d8',
+      });
+      const walk = new THREE.Mesh(new THREE.PlaneGeometry(88, 1.6),
+        surfMat('sidewalk', '#f7ecd4', 88, 1.6));
       walk.rotation.x = -Math.PI / 2;
       walk.position.set(0, 0.012, street.z + side * (isCentral ? 6.8 : 4.8));
+      walk.receiveShadow = true;
       g.add(walk);
+      // 縁石
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(88, 0.14, 0.28),
+        surfMat('stone', '#cfc8ba', 88, 0.3));
+      curb.position.set(0, 0.07, street.z + side * (roadW / 2 + 0.14));
+      curb.receiveShadow = true;
+      g.add(curb);
     }
     // 横断歩道 (東西レーンとの交差部)
     for (const cx of [-38.5, 38.5]) {
@@ -2251,20 +2546,29 @@ function buildTown() {
     }
   }
   for (const lx of [-38.5, 38.5]) {
-    const lane = new THREE.Mesh(new THREE.PlaneGeometry(5, 132), mat('#e6d3ae'));
-    lane.rotation.x = -Math.PI / 2; lane.position.set(lx, 0.008, 0); g.add(lane);
+    // 市場レーンは砂利敷き
+    const lane = new THREE.Mesh(new THREE.PlaneGeometry(5, 132),
+      surfMat('gravel', '#e6d3ae', 5, 132));
+    lane.rotation.x = -Math.PI / 2; lane.position.set(lx, 0.008, 0);
+    lane.receiveShadow = true; g.add(lane);
   }
-  // 中央広場の舗装リングと噴水
-  for (const [r, color] of [[7.5, '#e8b4a0'], [5.6, '#f7ecd4'], [3.8, '#a8d8ea']]) {
-    const ring = new THREE.Mesh(new THREE.CircleGeometry(r, 40), mat(color));
-    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.015 + (7.5 - r) * 0.002; g.add(ring);
-  }
-  const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.8, 0.65, 24), mat('#f0e2cc'));
+  // 中央広場は石畳 (摩耗した石) + 内側の舗装リングと噴水
+  const plazaDisc = new THREE.Mesh(new THREE.CircleGeometry(7.5, 48),
+    surfMat('plaza', '#f0e0cc', 15, 15));
+  plazaDisc.rotation.x = -Math.PI / 2; plazaDisc.position.y = 0.015;
+  plazaDisc.receiveShadow = true; g.add(plazaDisc);
+  const plazaRing = new THREE.Mesh(new THREE.RingGeometry(3.8, 5.6, 48),
+    surfMat('sidewalk', '#f7ecd4', 11.2, 11.2));
+  plazaRing.rotation.x = -Math.PI / 2; plazaRing.position.y = 0.019;
+  plazaRing.receiveShadow = true; g.add(plazaRing);
+  const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.8, 0.65, 24),
+    surfMat('stone', '#f0e2cc', 16, 0.65));
   basin.position.y = 0.33; g.add(basin);
   townWater = new THREE.Mesh(new THREE.CircleGeometry(2.25, 28),
     new THREE.MeshStandardMaterial({ color: '#7ec8e8', roughness: 0.25, transparent: true, opacity: 0.9 }));
   townWater.rotation.x = -Math.PI / 2; townWater.position.y = 0.62; g.add(townWater);
-  const fountainPole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.4, 1.7, 12), mat('#f0e2cc'));
+  const fountainPole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.4, 1.7, 12),
+    surfMat('stone', '#f0e2cc', 2.5, 1.7));
   fountainPole.position.y = 1.3; g.add(fountainPole);
   townOrb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 18, 14),
     new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.8 }));
@@ -2310,21 +2614,32 @@ function buildTown() {
       }
     }
   }
-  // 地区ごとの部品インスタンシング
-  for (const [districtId, items] of districtGeoItems) {
-    const dg = townDistrictGroups.get(districtId);
-    addInstanced(dg, unitBoxGeo(), white, items.box);
-    addInstanced(dg, gableRoofGeo(),
-      sharedMat('#ffffff', { side: THREE.DoubleSide }), items.gable);
-    addInstanced(dg, sharedGeo('hip-roof', () => {
+  // 地区ごとの部品インスタンシング (ジオメトリ×素材ごと)
+  const partGeos = {
+    box: unitBoxGeo(),
+    gable: gableRoofGeo(),
+    hip: sharedGeo('hip-roof', () => {
       const geo = new THREE.CylinderGeometry(0.02, 1, 1, 4, 1);
       geo.rotateY(Math.PI / 4);
       return geo;
-    }), white, items.hip);
-    addInstanced(dg, sharedGeo('part-sphere',
-      () => new THREE.SphereGeometry(0.5, 10, 8)), white, items.sphere);
-    addInstanced(dg, sharedGeo('part-cylinder',
-      () => new THREE.CylinderGeometry(0.5, 0.5, 1, 18)), white, items.cylinder);
+    }),
+    sphere: sharedGeo('part-sphere', () => new THREE.SphereGeometry(0.5, 10, 8)),
+    cylinder: sharedGeo('part-cylinder',
+      () => new THREE.CylinderGeometry(0.5, 0.5, 1, 18)),
+  };
+  for (const [districtId, items] of districtGeoItems) {
+    const dg = townDistrictGroups.get(districtId);
+    for (const [key, list] of items) {
+      const [geoId, surfaceId] = key.split('|');
+      const material = surfaceId
+        ? surfaceMaterial(THREE, surfaceId, {
+            instanced: true,
+            side: geoId === 'gable' ? THREE.DoubleSide : THREE.FrontSide,
+          })
+        : (geoId === 'gable'
+            ? sharedMat('#ffffff', { side: THREE.DoubleSide }) : white);
+      addInstanced(dg, partGeos[geoId] || partGeos.box, material, list);
+    }
   }
 
   // 屋台44基
@@ -2419,15 +2734,21 @@ function buildTown() {
     });
   }
 
-  addInstanced(g, unitBoxGeo(), white, stallBase);
-  addInstanced(g, unitBoxGeo(), white, stallCanopy);
-  addInstanced(g, unitBoxGeo(), white, stallPole);
-  addInstanced(g, unitBoxGeo(), white, treeTrunk);
+  addInstanced(g, unitBoxGeo(),
+    surfaceMaterial(THREE, 'wood', { instanced: true }), stallBase);
+  addInstanced(g, unitBoxGeo(),
+    surfaceMaterial(THREE, 'canvas', { instanced: true }), stallCanopy);
+  addInstanced(g, unitBoxGeo(),
+    surfaceMaterial(THREE, 'wood', { instanced: true }), stallPole);
+  addInstanced(g, unitBoxGeo(),
+    surfaceMaterial(THREE, 'wood', { instanced: true }), treeTrunk);
+  addInstanced(g, unitBoxGeo(), white, roadLines);
   addInstanced(g, sharedGeo('tree-leaf', () => new THREE.IcosahedronGeometry(0.85, 1)), white, treeLeaf);
   addInstanced(g, unitBoxGeo(), white, lampPole);
   addInstanced(g, sharedGeo('lamp-bulb', () => new THREE.SphereGeometry(0.5, 10, 8)),
     sharedMat('#ffffff', { emissive: '#f2c94c', emissiveIntensity: 0.55 }), lampBulb);
-  addInstanced(g, unitBoxGeo(), white, benches);
+  addInstanced(g, unitBoxGeo(),
+    surfaceMaterial(THREE, 'wood', { instanced: true }), benches);
   addInstanced(g, sharedGeo('flower', () => new THREE.SphereGeometry(0.5, 8, 6)), white, flowers);
   addInstanced(g, unitBoxGeo(), white, crosswalks);
   return g;
@@ -3726,6 +4047,25 @@ function openEdit(kind, id, editFloor) {
     '<label>壁紙色（室内' + (floor > 1 ? '・' + floor + 'F' : '') +
     '）<input type="color" name="wallColor" value="' + escapeHtml(fd.wallColor || '#efe6d8') + '"></label>' +
     '</div>' +
+    (() => {
+      const interior = normalizeInterior(fd.interior, isRoom ? Number(id) : 1);
+      const sel = (name, label, ids, current, labels) =>
+        '<label>' + label + '<select name="' + name + '">' +
+        ids.map((v) => '<option value="' + v + '"' +
+          (current === v ? ' selected' : '') + '>' +
+          (labels && labels[v] ? labels[v] : MATERIAL_LABELS[v]) +
+          '</option>').join('') + '</select></label>';
+      return '<div class="grid2">' +
+        sel('floorMaterial', '床材' + (isRoom && floor > 1 ? '（' + floor + 'F）' : ''),
+          FLOOR_MATERIALS, interior.floorMaterial) +
+        sel('interiorWallMaterial',
+          '壁材' + (isRoom && floor > 1 ? '（' + floor + 'F）' : ''),
+          INTERIOR_WALL_MATERIALS, interior.wallMaterial, {
+            plaster: '漆喰', cloth: 'クロス',
+            brick: 'レンガ（アクセント壁）', wood: '木板（アクセント壁）',
+          }) +
+        '</div>';
+    })() +
     (isRoom
       ? '<fieldset class="ex"><legend>家の外観（街モード）</legend><div class="grid2">' +
         '<label>外壁色<input type="color" name="extWallColor" value="' +
@@ -3747,6 +4087,10 @@ function openEdit(kind, id, editFloor) {
               (current === v ? ' selected' : '') + '>' + t + '</option>').join('') +
             '</select></label>';
           return '<div class="grid2">' +
+            sel('extWallMaterial', '外壁材',
+              WALL_MATERIALS.map((v) => [v, MATERIAL_LABELS[v]]), ext.wallMaterial) +
+            sel('extRoofMaterial', '屋根材',
+              ROOF_MATERIALS.map((v) => [v, MATERIAL_LABELS[v]]), ext.roofMaterial) +
             sel('extPreset', '家のタイプ', [['gallery', 'ギャラリー'],
               ['cafe', 'カフェ'], ['house', '家'], ['shop', '店']], ui.preset) +
             sel('extAwning', 'ひさし', [['standard', '標準'], ['wide', 'ワイド'],
@@ -3760,6 +4104,7 @@ function openEdit(kind, id, editFloor) {
               ['2', '2階建て'], ['3', '3階建て']],
               String(buildingFloors(data))) +
             '<p class="muted">タイプと部品の組み合わせで外観が決まります。' +
+            '外壁色・屋根色はレンガや瓦などの質感の上にかかります。' +
             '入口とウィンドウ展示の位置は変わりません。' +
             '階数を減らしても上の階の展示は消えず、再び増やすと戻ります。' +
             'この画面の展示・BGM・壁紙は' + floor + 'Fの分です' +
@@ -3832,6 +4177,10 @@ function openEdit(kind, id, editFloor) {
     draft.occupied = formData.get('occupied') === 'on';
     draft.sign = String(formData.get('sign') || '').trim();
     target.wallColor = String(formData.get('wallColor') || '#efe6d8');
+    target.interior = normalizeInterior({
+      floorMaterial: String(formData.get('floorMaterial') || ''),
+      wallMaterial: String(formData.get('interiorWallMaterial') || ''),
+    }, isRoom ? Number(id) : 1);
     if (isRoom) {
       const preset = String(formData.get('extPreset') || 'gallery');
       const roofStyle = String(formData.get('extRoofStyle') || 'gable');
@@ -3846,6 +4195,8 @@ function openEdit(kind, id, editFloor) {
       draft.exterior = normalizeExterior({
         v: 2,
         preset,
+        wallMaterial: String(formData.get('extWallMaterial') || ''),
+        roofMaterial: String(formData.get('extRoofMaterial') || ''),
         wallColor: String(formData.get('extWallColor') || ''),
         roofColor: String(formData.get('extRoofColor') || ''),
         roofStyle,
@@ -4655,6 +5006,11 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
+  // 影の範囲はプレイヤー周辺に追随させる (4m刻みに丸めてちらつき防止)
+  const shadowCx = Math.round(player.pos.x / 4) * 4;
+  const shadowCz = Math.round(player.pos.z / 4) * 4;
+  sun.position.set(shadowCx + 18, 30, shadowCz + 12);
+  sun.target.position.set(shadowCx, 0, shadowCz);
   if (followMode.active) updateFollowInterpolation(dt);
   if (!followMode.active && viewJoy.active) {
     camYaw -= viewJoy.x * dt * 2.4;
