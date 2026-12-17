@@ -547,6 +547,13 @@ class NeonStore {
           ON account_audit_log (created_at DESC)`;
         await sql`CREATE INDEX IF NOT EXISTS account_audit_target_idx
           ON account_audit_log (target_account_id, created_at DESC)`;
+        await sql`CREATE TABLE IF NOT EXISTS mcp_tokens (
+          token_id text PRIMARY KEY, token_hash text NOT NULL UNIQUE,
+          account_id text, is_superuser boolean NOT NULL DEFAULT false,
+          label text NOT NULL DEFAULT '', scope text NOT NULL DEFAULT 'read',
+          expires_at timestamptz NOT NULL, revoked_at timestamptz,
+          last_used_at timestamptz,
+          created_at timestamptz NOT NULL DEFAULT now())`;
         await sql`CREATE TABLE IF NOT EXISTS login_attempts (
           attempt_key text PRIMARY KEY, failures int NOT NULL DEFAULT 0,
           window_start timestamptz NOT NULL DEFAULT now(),
@@ -870,6 +877,59 @@ class NeonStore {
         detail: r.detail || {}, createdAt: r.created_at,
       })),
     };
+  }
+  // 部屋設定MCP用トークン。平文は保存せず sha256 ハッシュだけ持つ。
+  // scope: read (読むだけ) / write (設定変更可)。有効期限と失効を持つ。
+  async createMcpToken({ accountId, superuser, label, scope, days }) {
+    await this.ensure();
+    const token = 'mcp_' + randomBytes(32).toString('base64url');
+    const tokenId = randomUUID();
+    const expires = new Date(Date.now() +
+      Math.min(365, Math.max(1, Math.trunc(days) || 30)) * 24 * 3600 * 1000).toISOString();
+    await this.sql`INSERT INTO mcp_tokens
+      (token_id, token_hash, account_id, is_superuser, label, scope, expires_at)
+      VALUES (${tokenId}, ${hashToken(token)}, ${accountId || null},
+        ${superuser === true}, ${String(label || '').slice(0, 80)},
+        ${scope === 'write' ? 'write' : 'read'}, ${expires}::timestamptz)`;
+    return { token, tokenId, expiresAt: expires,
+      scope: scope === 'write' ? 'write' : 'read' };
+  }
+  async listMcpTokens() {
+    await this.ensure();
+    const rows = await this.sql`SELECT t.token_id, t.account_id, t.is_superuser,
+        t.label, t.scope, t.expires_at, t.revoked_at, t.last_used_at, t.created_at,
+        a.display_name, a.login_id
+      FROM mcp_tokens t LEFT JOIN accounts a ON a.account_id = t.account_id
+      ORDER BY t.created_at DESC LIMIT 200`;
+    return rows.map((r) => ({
+      tokenId: r.token_id, accountId: r.account_id,
+      superuser: r.is_superuser === true, label: r.label, scope: r.scope,
+      expiresAt: r.expires_at, revokedAt: r.revoked_at,
+      lastUsedAt: r.last_used_at, createdAt: r.created_at,
+      displayName: r.display_name || null, loginId: r.login_id || null,
+    }));
+  }
+  async revokeMcpToken(tokenId) {
+    await this.ensure();
+    const rows = await this.sql`UPDATE mcp_tokens SET revoked_at = now()
+      WHERE token_id = ${tokenId} AND revoked_at IS NULL RETURNING token_id`;
+    return rows.length > 0;
+  }
+  async verifyMcpToken(token) {
+    if (!token) return null;
+    await this.ensure();
+    const rows = await this.sql`SELECT token_id, account_id, is_superuser,
+        label, scope, expires_at, revoked_at
+      FROM mcp_tokens WHERE token_hash = ${hashToken(token)}`;
+    if (!rows.length) return null;
+    const r = rows[0];
+    if (r.revoked_at) return null;
+    if (new Date(r.expires_at).getTime() <= Date.now()) return null;
+    await this.sql`UPDATE mcp_tokens SET last_used_at = now()
+      WHERE token_id = ${r.token_id}`;
+    return { tokenId: r.token_id, accountId: r.account_id,
+      superuser: r.is_superuser === true, label: r.label, scope: r.scope,
+      expiresAt: r.expires_at };
   }
   // 家の再割り当て: 空き家へ移す。入居中の家は展示・BGMごと移し、旧家は空ける。
   // 解放済みアカウントは再割り当てで有効に戻る (家は新規)。
@@ -1202,6 +1262,7 @@ class MemoryStore {
     this.followTokens = new Map();
     this.auditLog = [];
     this.nextAuditId = 1;
+    this.mcpTokens = new Map(); // tokenHash -> record (平文なし)
   }
   async ensure() {}
   async getState() {
@@ -1396,6 +1457,44 @@ class MemoryStore {
       .filter((e) => !accountId || e.targetAccountId === accountId)
       .slice().reverse();
     return { total: all.length, entries: clone(all.slice(off, off + lim)) };
+  }
+  async createMcpToken({ accountId, superuser, label, scope, days }) {
+    const token = 'mcp_' + randomBytes(32).toString('base64url');
+    const tokenId = randomUUID();
+    const expiresAt = new Date(Date.now() +
+      Math.min(365, Math.max(1, Math.trunc(days) || 30)) * 24 * 3600 * 1000).toISOString();
+    const rec = { tokenId, accountId: accountId || null,
+      superuser: superuser === true, label: String(label || '').slice(0, 80),
+      scope: scope === 'write' ? 'write' : 'read', expiresAt,
+      revokedAt: null, lastUsedAt: null, createdAt: new Date().toISOString() };
+    this.mcpTokens.set(hashToken(token), rec);
+    return { token, tokenId, expiresAt, scope: rec.scope };
+  }
+  async listMcpTokens() {
+    return [...this.mcpTokens.values()].slice().reverse().map((r) => {
+      const a = r.accountId ? this.accounts.get(r.accountId) : null;
+      return { ...r, displayName: a ? a.displayName : null,
+        loginId: a ? a.loginId : null };
+    });
+  }
+  async revokeMcpToken(tokenId) {
+    for (const r of this.mcpTokens.values()) {
+      if (r.tokenId === tokenId && !r.revokedAt) {
+        r.revokedAt = new Date().toISOString();
+        return true;
+      }
+    }
+    return false;
+  }
+  async verifyMcpToken(token) {
+    if (!token) return null;
+    const r = this.mcpTokens.get(hashToken(token));
+    if (!r || r.revokedAt) return null;
+    if (new Date(r.expiresAt).getTime() <= Date.now()) return null;
+    r.lastUsedAt = new Date().toISOString();
+    return { tokenId: r.tokenId, accountId: r.accountId,
+      superuser: r.superuser, label: r.label, scope: r.scope,
+      expiresAt: r.expiresAt };
   }
   async reassignAccountRoom(accountId, requestedRoomId) {
     const a = this.accounts.get(accountId);

@@ -131,6 +131,11 @@ export default async function handler(req, res) {
     if (req.method === 'GET') {
       const url = new URL(req.url || '/api/accounts', 'http://localhost');
       const params = Object.fromEntries(url.searchParams.entries());
+      if (params.mcpTokens) {
+        // トークン一覧 (平文・ハッシュは返さない)
+        send(res, 200, { ok: true, tokens: await store.listMcpTokens() });
+        return;
+      }
       if (params.audit) {
         const pageSize = Math.min(100, Math.max(1, Math.trunc(Number(params.pageSize)) || 50));
         const page = Math.max(1, Math.trunc(Number(params.page)) || 1);
@@ -217,6 +222,40 @@ export default async function handler(req, res) {
       return;
     }
 
+    if (action === 'mcp-revoke') {
+      const tokenId = String(body.tokenId || '');
+      const done = tokenId ? await store.revokeMcpToken(tokenId) : false;
+      if (!done) { send(res, 404, { ok: false, reason: 'token-not-found' }); return; }
+      await audit('mcp-revoke', null, { tokenId });
+      send(res, 200, { ok: true });
+      return;
+    }
+    if (action === 'mcp-issue') {
+      // 部屋設定MCPトークン発行。平文はこの応答で一度だけ返す。
+      const scope = body.scope === 'write' ? 'write' : 'read';
+      const days = Math.min(365, Math.max(1, Math.trunc(Number(body.days)) || 30));
+      const label = String(body.label || '').trim().slice(0, 80);
+      if (body.superuser === true) {
+        const issued = await store.createMcpToken({
+          accountId: null, superuser: true, label, scope, days });
+        await audit('mcp-issue', null, {
+          tokenId: issued.tokenId, scope, days, superuser: true });
+        send(res, 200, { ok: true, ...issued, superuser: true });
+        return;
+      }
+      const targetId = String(body.accountId || '');
+      const target = targetId ? await store.getAccountById(targetId) : null;
+      if (!target) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
+      if (target.status !== 'active') {
+        send(res, 409, { ok: false, reason: 'account-not-active' }); return;
+      }
+      const issued = await store.createMcpToken({
+        accountId: target.accountId, superuser: false, label, scope, days });
+      await audit('mcp-issue', target, {
+        tokenId: issued.tokenId, scope, days });
+      send(res, 200, { ok: true, ...issued, account: publicAccount(target) });
+      return;
+    }
     const accountId = String(body.accountId || '');
     const account = accountId ? await store.getAccountById(accountId) : null;
     if (!account) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }

@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-avatar1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-avatar1';
-import { skyStateAt } from './sky-time.js?v=20261218-avatar1';
+} from './town-layout.js?v=20261218-mcp1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-mcp1';
+import { skyStateAt } from './sky-time.js?v=20261218-mcp1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-avatar1';
+} from './town-life.js?v=20261218-mcp1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-avatar1';
+} from './avatar-catalog.js?v=20261218-mcp1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-avatar1';
+} from './asset-manifest.js?v=20261218-mcp1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-avatar1';
+const BOOT_VERSION = '20261218-mcp1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -9029,6 +9029,13 @@ const AUDIT_ACTION_LABEL = {
   issue: 'ID・パスワード発行', reissue: 'パスワード再発行',
   suspend: '権限停止', resume: '再開', release: '家の解放',
   reassign: '家の再割り当て',
+  'mcp-issue': 'MCPトークン発行', 'mcp-revoke': 'MCPトークン失効',
+  'mcp-set-exhibit': 'MCP展示変更', 'mcp-set-bgm': 'MCP BGM変更',
+  'mcp-set-exterior': 'MCP外観変更', 'mcp-set-interior': 'MCP内装変更',
+  'mcp-set-furniture': 'MCP家具変更',
+  'mcp-set-house-name-sign': 'MCP名前・看板変更',
+  'mcp-set-floors': 'MCP階数変更',
+  'mcp-apply-note-exhibits': 'MCP note展示差し替え',
 };
 function formatAdminDate(v) {
   if (!v) return '—';
@@ -9076,6 +9083,21 @@ async function openAccountAdmin() {
     '<div id="accountList">読み込み中…</div>' +
     '<div id="accountPager" class="btn-row"></div>' +
     '<div id="accountDetail"></div>' +
+    '<h3>部屋設定MCPトークン</h3>' +
+    '<p class="muted">AIから家の設定を操作する専用トークンです。パスワードやメールは渡しません。' +
+    'トークンは発行時に1回だけ表示され、平文は保存されません。</p>' +
+    '<form class="edit" id="mcpIssueForm">' +
+    '<label>対象<select name="target" id="mcpTarget">' +
+    '<option value="superuser">スーパーユーザー（全家）</option></select></label>' +
+    '<div class="grid2">' +
+    '<label>権限範囲<select name="scope">' +
+    '<option value="read">読むだけ</option>' +
+    '<option value="write">設定変更可</option></select></label>' +
+    '<label>有効期限（日）<input type="number" name="days" min="1" max="365" value="30"></label>' +
+    '</div>' +
+    '<label>ラベル（任意）<input type="text" name="label" maxlength="80" placeholder="例: note展示更新用"></label>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">MCPトークンを発行</button></div>' +
+    '</form><div id="mcpIssueResult"></div><div id="mcpTokenList">読み込み中…</div>' +
     '<h3>操作記録</h3>' +
     '<div class="btn-row"><button class="btn" id="btnAuditLog">操作記録を見る</button></div>' +
     '<div id="auditLog"></div>');
@@ -9117,7 +9139,79 @@ async function openAccountAdmin() {
     loadAccountList();
   });
   $('btnAuditLog').addEventListener('click', () => loadAuditLog(1));
+  $('mcpIssueForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const target = String(fd.get('target') || 'superuser');
+    const { data } = await authApi('/api/accounts', {
+      action: 'mcp-issue',
+      superuser: target === 'superuser',
+      accountId: target === 'superuser' ? undefined : target,
+      scope: String(fd.get('scope') || 'read'),
+      days: Number(fd.get('days')) || 30,
+      label: String(fd.get('label') || '').trim(),
+    });
+    if (!data.ok) { toast('MCPトークンの発行に失敗しました'); return; }
+    const el = $('mcpIssueResult');
+    el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
+      'トークン: ' + escapeHtml(data.token) + '<br>' +
+      '権限: ' + (data.scope === 'write' ? '設定変更可' : '読むだけ') +
+      '／有効期限: ' + escapeHtml(formatAdminDate(data.expiresAt)) +
+      '<div class="btn-row"><button class="btn primary" id="btnCopyMcpToken">トークンをコピー</button></div></div>';
+    $('btnCopyMcpToken').addEventListener('click',
+      () => copyText(data.token, 'コピーしました'));
+    loadMcpTokens();
+  });
   loadAccountList();
+  loadMcpTokens();
+}
+async function loadMcpTokens() {
+  const el = $('mcpTokenList');
+  if (!el) return;
+  const { data } = await authApi('/api/accounts?mcpTokens=1', null);
+  if (!data.ok) { el.textContent = 'トークン一覧を取得できませんでした'; return; }
+  const target = $('mcpTarget');
+  if (target && accountAdminState.accounts) {
+    const current = target.value;
+    target.innerHTML = '<option value="superuser">スーパーユーザー（全家）</option>' +
+      accountAdminState.accounts.filter((a) => a.status === 'active').map((a) =>
+        '<option value="' + escapeHtml(a.accountId) + '">' +
+        escapeHtml(a.displayName) + '（' + escapeHtml(accountHouseLabel(a)) +
+        '）</option>').join('');
+    target.value = current;
+  }
+  if (!data.tokens.length) {
+    el.innerHTML = '<p class="muted">発行済みトークンはありません。</p>';
+    return;
+  }
+  el.innerHTML = '<div class="account-list">' + data.tokens.map((t) => {
+    const expired = new Date(t.expiresAt).getTime() <= Date.now();
+    const state = t.revokedAt ? '失効済み' : expired ? '期限切れ' : '有効';
+    return '<div class="account-card"><div class="account-head"><b>' +
+      escapeHtml(t.superuser ? 'スーパーユーザー（全家）'
+        : (t.displayName || '不明') + (t.loginId ? ' (' + t.loginId + ')' : '')) +
+      '</b><span class="account-badge">' + state + '</span></div>' +
+      '<div class="account-meta">' +
+      '<span>' + (t.scope === 'write' ? '設定変更可' : '読むだけ') + '</span>' +
+      (t.label ? '<span>' + escapeHtml(t.label) + '</span>' : '') +
+      '<span>期限: ' + escapeHtml(formatAdminDate(t.expiresAt)) + '</span>' +
+      '<span>最終使用: ' + escapeHtml(t.lastUsedAt ? formatAdminDate(t.lastUsedAt) : '未使用') + '</span>' +
+      '</div>' +
+      (!t.revokedAt && !expired
+        ? '<div class="btn-row"><button class="btn danger" data-mcp-revoke="' +
+          escapeHtml(t.tokenId) + '">失効させる</button></div>' : '') +
+      '</div>';
+  }).join('') + '</div>';
+  el.querySelectorAll('[data-mcp-revoke]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!window.confirm('このMCPトークンを失効させますか。')) return;
+      const { data: result } = await authApi('/api/accounts', {
+        action: 'mcp-revoke', tokenId: btn.dataset.mcpRevoke });
+      if (!result.ok) { toast('失効に失敗しました'); return; }
+      toast('失効させました');
+      loadMcpTokens();
+    });
+  });
 }
 function showIssuedCredential(data) {
   const el = $('issueResult');
@@ -9254,6 +9348,8 @@ function auditEntryHtml(e) {
   } else if (detail.roomId) bits.push('家' + detail.roomId);
   if (detail.address) bits.push(detail.address);
   if (detail.toAddress) bits.push(detail.toAddress);
+  if (detail.roomId && detail.tool) bits.push('家' + detail.roomId);
+  if (detail.noteUrl) bits.push(detail.noteUrl + ' から' + (detail.applied || 0) + '件');
   return '<div class="audit-entry">' +
     '<span class="muted">' + escapeHtml(formatAdminDate(e.createdAt)) + '</span> ' +
     '<b>' + escapeHtml(AUDIT_ACTION_LABEL[e.action] || e.action) + '</b> ' +
