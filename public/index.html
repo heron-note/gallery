@@ -6,15 +6,16 @@
 <title>展示室</title>
 <meta name="description" content="歩き回れる3D展示室。中央公園と通りに家が並び、家の中が展示室になります。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23e07856'/%3E%3Crect x='24' y='24' width='52' height='52' rx='8' fill='none' stroke='white' stroke-width='8'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css?v=20261218-modal1">
+<link rel="stylesheet" href="/style.css?v=20261219-start1">
 <script type="importmap">
 {"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
 </script>
 <style>
 html,body{margin:0;background:#a8c8e8;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
 #bootOverlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
-background:linear-gradient(180deg,#8fb8dd 0%,#c8ddef 45%,#f2e3c8 100%);transition:opacity .15s ease}
+background:transparent;pointer-events:none;transition:opacity .15s ease}
 #bootOverlay.done{opacity:0;pointer-events:none}
+.early-pressed{outline:3px solid rgba(224,120,86,.85)!important;outline-offset:2px;transform:scale(.94)}
 .boot-card{width:min(360px,86vw);text-align:center;color:#2b2438;background:rgba(255,250,240,.88);
 border-radius:20px;padding:26px 24px 22px;box-shadow:0 18px 50px rgba(43,36,56,.25)}
 .boot-title{font-size:24px;font-weight:800;letter-spacing:.08em}
@@ -25,7 +26,7 @@ transition:width .3s ease}
 #bootLabel{font-size:13.5px;font-weight:700;min-height:1.4em}
 #bootPercent{font-size:12px;color:#6a5f7a}
 #bootRetry{margin-top:12px;padding:10px 22px;border:0;border-radius:999px;background:#e07856;color:#fff;
-font:inherit;font-weight:800;cursor:pointer}
+font:inherit;font-weight:800;cursor:pointer;pointer-events:auto}
 #bootRetry.hidden{display:none}
 </style>
 </head>
@@ -108,6 +109,6 @@ font:inherit;font-weight:800;cursor:pointer}
 </div>
 
 <audio id="bgmAudio" preload="none"></audio>
-<script type="module" src="/boot.js?v=20261218-modal1"></script>
+<script type="module" src="/boot.js?v=20261219-start1"></script>
 </body>
 </html>

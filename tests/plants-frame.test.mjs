@@ -54,7 +54,7 @@ test('おもちさんの顔部品は体の表面へ埋めて付ける', () => {
 });
 
 test('移動中は順次ロードを止め、フレーム計測を持つ', () => {
-  assert.match(app, /移動・視点・\n  \/\/ ボタン・メニュー操作中は裏側の読み込みを止め、操作を優先する/);
+  assert.match(app, /移動・視点・ボタン・メニュー操作中と\n  \/\/ モーダル表示中は裏側の読み込みを止める/);
   assert.match(app, /!interacting && !modalIsOpen\(\)/);
   assert.match(app, /maxSteps: 1, maxStarts: 1/);
   assert.match(app, /frameStats/);
@@ -96,8 +96,8 @@ test('木は幹・枝・葉房の骨格で球や塊ではない', () => {
 });
 
 test('植物素材は共有カタログを使い回す', () => {
-  assert.match(app, /function plantAssetGeo\(assetId\)/);
-  assert.match(app, /return sharedGeo\(assetId/);
+  assert.match(app, /function plantAssetGeo\(assetId, simple = false\)/);
+  assert.match(app, /return sharedGeo\(cacheKey/);
   assert.match(app, /plantAssetGeo\('plant:hedge-spray'\)/);
   assert.match(app, /plantAssetGeo\('plant:leaf-spray-broad'\)/);
   assert.match(app, /plantAssetGeo\('plant:shrub-stem'\)/);
@@ -117,14 +117,14 @@ test('共有植物素材は区画を離れて戻っても再生成しない', ()
 });
 
 test('ロード完了と操作可能を合わせ裏側読み込みで止めない', () => {
-  assert.match(app, /キャラと街の最初の画面が出たら、そこでロード完了として操作可能にする/);
-  assert.match(app, /近くの素材が残っていても裏側で順次読み込み、操作を止めない/);
+  assert.match(app, /キャラと街の最初の画面が出た時点でロード完了として操作可能に/);
+  assert.match(app, /重い描画フレームを2回待ってから覆いを外すと、その間/);
   assert.doesNotMatch(app, /bootDeadline/);
   assert.match(app, /player\.moving \|\| joy\.active \|\| viewJoy\.active/);
   assert.match(app, /!!drag \|\| Object\.values\(keys\)\.some\(Boolean\)/);
   assert.match(app, /ロードのために動かない機能があっては本末転倒/);
   assert.match(app, /operationPriorityUntil = performance\.now\(\) \+ 350/);
   assert.match(app, /!interacting && !modalIsOpen\(\)/);
-  assert.match(app, /performance\.now\(\) >= operationPriorityUntil/);
+  assert.match(app, /nowMs >= operationPriorityUntil/);
   assert.match(app, /assetQueue\.pump\(IS_MOBILE \? 1\.2 : 2, \{ maxSteps: 1, maxStarts: 1 \}\)/);
 });

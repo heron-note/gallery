@@ -33,7 +33,7 @@ const isCoarsePointer = typeof matchMedia !== 'undefined' &&
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
   (navigator.hardwareConcurrency || 8) <= 4;
 const QUALITY = IS_MOBILE ? {
-  name: 'mobile', pixelRatioCap: 1.5, shadowSize: 640, shadowRange: 30,
+  name: 'mobile', pixelRatioCap: 1.25, shadowSize: 640, shadowRange: 30,
   starCount: 520, milkyCount: 560, nebulaCount: 5, cloudCount: 16,
   rainCount: 520, snowCount: 380, nearDetailRadius: 27,
   interiorRadius: 19, detailRadius: 28, furnitureRadius: 24,
@@ -54,6 +54,7 @@ setSurfaceQuality(IS_MOBILE
       cacheLimit: 40, materialLimit: 220 });
 
 let bootPlayable = false;
+let bootPlayableAt = 0;
 function setBootProgress(value, text) {
   if (typeof window !== 'undefined' && window.__setBootProgress) {
     window.__setBootProgress(value, text);
@@ -62,12 +63,15 @@ function setBootProgress(value, text) {
 function finishBoot() {
   if (bootPlayable) return;
   bootPlayable = true;
+  bootPlayableAt = performance.now();
   setBootProgress(100, '街に入りました');
   const overlay = document.getElementById('bootOverlay');
-  if (overlay) {
-    overlay.classList.add('done');
-    setTimeout(() => overlay.remove(), 180);
-  }
+  // 透明な覆いを残さない。タイマー待ちの間に重いフレームが入ると
+  // 入力を塞ぐため、最初の画面が出た時点で即座に取り除く。
+  if (overlay) overlay.remove();
+  // 本体が来る前に押された一人称切り替え・キャラメイク・メニューや、
+  // 倒したままのスティック・キーをここで引き継ぐ。
+  if (typeof applyEarlyInput === 'function') applyEarlyInput();
   updateLoadChip();
 }
 let loadChipTimer = 0;
@@ -748,6 +752,21 @@ function normalizeState(raw) {
 
 let state = normalizeState(null);
 let storageMode = 'seed'; // 'neon' | 'local' | 'seed'
+let bootStateLoadPromise = null;
+let bootStateLoadDone = false;
+let bootPersonalDirty = false;
+let bootGuestProfile = null;
+const bootEditedSpaces = new Set();
+let bootTownRefreshPending = false;
+function applyLocalPersonalForBoot(local) {
+  if (bootGuestProfile) return bootGuestProfile;
+  const localPersonal = readLocalPersonal(local);
+  const guest = normalizePersonal(localPersonal.raw);
+  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
+  bootGuestProfile = guest.profile;
+  applyPersonal(guest.profile);
+  return bootGuestProfile;
+}
 
 // ログイン中の個人設定を DB から読む。戻り値:
 // {status:'ok', profile|null} / {status:'unauthorized'} / {status:'unavailable'}
@@ -796,6 +815,7 @@ async function putDbProfile(profile) {
 // 個人設定の保存: ログイン中は DB 優先 (端末はアカウント用キャッシュのみ。
 // 未ログイン用のローカル設定は上書きしない)。未ログインはローカル保存。
 async function savePersonalSettings() {
+  if (!bootStateLoadDone) bootPersonalDirty = true;
   const profile = personalFromState();
   if (authUser) {
     saveAccountCache(authUser, profile);
@@ -807,12 +827,22 @@ async function savePersonalSettings() {
 
 async function loadState() {
   const local = readJsonKey(LS_KEY);
+  // 通信を待つ前に端末側の名前・姿・音量を適用する。初期取得が
+  // 遅れても、キャラと街を先に出して操作できるようにするため。
+  const guestProfile = applyLocalPersonalForBoot(local);
   try {
     const reqStart = Date.now();
     const res = await fetch('/api/state?view=bootstrap', { cache: 'no-store' });
     if (!res.ok) throw new Error('api ' + res.status);
     const data = await res.json();
     updateServerClock(data.serverNow, reqStart);
+    // 取得中にユーザーが変えた名前・姿・音量を、共有状態の
+    // 差し替えで消さない。
+    const personalNow = personalFromState();
+    const editedSpaces = [...bootEditedSpaces].map((key) => {
+      const [kind, id] = key.split(':');
+      return [kind, id, kind === 'room' ? state.rooms[id] : state.booths[id]];
+    });
     if (data.database) {
       state = normalizeState(data.state);
       storageMode = 'neon';
@@ -823,52 +853,131 @@ async function loadState() {
       state = normalizeState(data.state);
       storageMode = 'seed';
     }
+    for (const [kind, id, space] of editedSpaces) {
+      if (space) {
+        if (kind === 'room') state.rooms[id] = space;
+        else state.booths[id] = space;
+      }
+    }
+    applyPersonal(personalNow);
   } catch (e) {
+    const personalNow = personalFromState();
+    const editedSpaces = [...bootEditedSpaces].map((key) => {
+      const [kind, id] = key.split(':');
+      return [kind, id, kind === 'room' ? state.rooms[id] : state.booths[id]];
+    });
     state = normalizeState(local);
     storageMode = local ? 'local' : 'seed';
+    for (const [kind, id, space] of editedSpaces) {
+      if (space) {
+        if (kind === 'room') state.rooms[id] = space;
+        else state.booths[id] = space;
+      }
+    }
+    applyPersonal(personalNow);
   }
-  // 個人設定 (名前・色・表示情報・音量) は共有状態からは取らない。
-  // 未ログイン: ローカル保存を読む。保存が無ければ髪・服の色を
-  // ランダムに決めてローカルへ保存し、次回も同じ姿で開く。
-  const localPersonal = readLocalPersonal(local);
-  const guest = normalizePersonal(localPersonal.raw);
-  if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
-  applyPersonal(guest.profile);
 
+  const preservePersonal = () => bootPersonalDirty || avatarSettingsOpen;
   if (authUser && authUser.sessionToken) {
     // ログイン中は DB 優先。DB に無ければ今の姿を初回として DB へ移す。
     const db = await fetchDbProfile();
     if (db.status === 'ok' && db.profile) {
-      const fromDb = normalizePersonal(db.profile);
-      applyPersonal(fromDb.profile);
-      saveAccountCache(authUser, fromDb.profile);
-      if (fromDb.filled) await putDbProfile(fromDb.profile);
+      if (!preservePersonal()) {
+        const fromDb = normalizePersonal(db.profile);
+        applyPersonal(fromDb.profile);
+        saveAccountCache(authUser, fromDb.profile);
+        if (fromDb.filled) await putDbProfile(fromDb.profile);
+      } else {
+        // 読み込み中にキャラメイク等で変えた設定を優先し、DBへ保存する。
+        saveAccountCache(authUser, personalFromState());
+        await putDbProfile(personalFromState());
+      }
     } else if (db.status === 'ok') {
-      saveAccountCache(authUser, guest.profile);
-      await putDbProfile(guest.profile);
+      const profile = preservePersonal() ? personalFromState() : guestProfile;
+      saveAccountCache(authUser, profile);
+      await putDbProfile(profile);
     } else if (db.status === 'unauthorized') {
       if (db.reason === 'session-replaced' && db.followToken) {
         // 後勝ちで置き換えられた: 初期化後に追従・録画モードへ入る
         pendingFollowToken = db.followToken;
         const cache = readAccountCache(authUser);
-        if (cache) applyPersonal(normalizePersonal(cache).profile);
+        if (cache && !preservePersonal()) {
+          applyPersonal(normalizePersonal(cache).profile);
+        }
         setAuthUser(null);
       } else {
         authSessionExpired = true;
         const cache = readAccountCache(authUser);
-        if (cache) applyPersonal(normalizePersonal(cache).profile);
+        if (cache && !preservePersonal()) {
+          applyPersonal(normalizePersonal(cache).profile);
+        }
       }
     } else {
       // DB に届かない間はアカウント用キャッシュ、それも無ければローカル
       const cache = readAccountCache(authUser);
-      if (cache) applyPersonal(normalizePersonal(cache).profile);
+      if (cache && !preservePersonal()) {
+        applyPersonal(normalizePersonal(cache).profile);
+      }
     }
   } else if (authUser) {
     // 旧版ログイン (セッション無し) は DB 保存できない。再ログインを促す。
     authSessionExpired = true;
     const cache = readAccountCache(authUser);
-    if (cache) applyPersonal(normalizePersonal(cache).profile);
+    if (cache && !preservePersonal()) {
+      applyPersonal(normalizePersonal(cache).profile);
+    }
   }
+}
+
+function reconcileBootStateLoad() {
+  if (!bootPlayable) return;
+  if (pendingFollowToken && !followMode.active) {
+    const token = pendingFollowToken;
+    pendingFollowToken = '';
+    enterFollowMode(token);
+    return;
+  }
+  if (avatarSettingsOpen) {
+    bootTownRefreshPending = true;
+    return;
+  }
+  bootTownRefreshPending = false;
+  // 先に操作を始めていても、位置・向き・視点は保ったまま
+  // 取得できた街・家・自分の姿へ差し替える。
+  const pos = player.pos.clone();
+  const yaw = player.yaw;
+  const floor = player.buildingFloor;
+  refreshPlayerAvatar();
+  applyVolume();
+  showTown(pos);
+  player.pos.copy(pos);
+  player.yaw = yaw;
+  player.buildingFloor = floor;
+  if (player.avatar) {
+    player.avatar.position.copy(player.pos);
+    player.avatar.rotation.y = player.yaw;
+    player.avatar.visible = !player.firstPerson;
+  }
+  locationInfo = detectLocation();
+  renderRoomPanel();
+  updateBgmForLocation();
+  if (!state.avatar.nameCustom && !modalIsOpen() && !followMode.active) {
+    openNamePrompt();
+  } else if (authSessionExpired && !modalIsOpen()) {
+    toast('名前やアバターを保存するため、もう一度ログインしてください', 4600);
+  }
+}
+
+function startBootStateLoad() {
+  if (!bootStateLoadPromise) {
+    bootStateLoadPromise = loadState()
+      .catch(() => { /* loadState 内で代替状態へ落とす */ })
+      .then(() => {
+        bootStateLoadDone = true;
+        reconcileBootStateLoad();
+      });
+  }
+  return bootStateLoadPromise;
 }
 
 // アップロード素材の本体は初期取得に入っていない。必要になった1件だけ取る。
@@ -916,6 +1025,7 @@ let saveTimer = null;
 // 個人設定の保存と、家/屋台のローカル退避 (個人設定は含めない)。
 // 共有状態の編集は saveSharedSpace で1件ずつサーバーへ送る。
 function saveState(immediate) {
+  if (!bootStateLoadDone) bootPersonalDirty = true;
   const run = async () => {
     if (!followMode.active) await savePersonalSettings();
     try {
@@ -970,6 +1080,7 @@ async function saveSharedSpace(kind, id, draft) {
       state.booths = normalized.booths;
       storageMode = 'neon';
     }
+    if (!bootStateLoadDone) bootEditedSpaces.add(kind + ':' + id);
     return true;
   } catch (e) {
     toast('保存に失敗しました');
@@ -995,8 +1106,14 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color('#dfe7e4');
 scene.fog = new THREE.Fog('#dfe7e4', 70, 150);
 const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 300);
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, QUALITY.pixelRatioCap));
+// スマホでは起動直後の操作を優先し、まず低解像度・AAなしで出す。
+// フレームが安定したら animate 側で解像度だけ段階的に上げる。
+const renderer = new THREE.WebGLRenderer({
+  antialias: !IS_MOBILE, alpha: false, stencil: false,
+  powerPreference: 'high-performance',
+});
+let adaptivePixelRatio = IS_MOBILE ? 1 : QUALITY.pixelRatioCap;
+renderer.setPixelRatio(Math.min(devicePixelRatio, adaptivePixelRatio));
 renderer.setSize(innerWidth, innerHeight);
 $('scene').appendChild(renderer.domElement);
 const hemiLight = new THREE.HemisphereLight(0xfff6e8, 0xb8c8d8, 1.75);
@@ -1008,6 +1125,10 @@ sun.position.set(18, 30, 12);
 // 質感が光と影で読めるよう、プレイヤー周辺だけ影を落とす (1024px)
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// 街の大半は静止物。影を毎フレーム描き直すと起動直後と移動中の
+// 入力処理まで遅れるため、影の更新は間引く (animate 側)。
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 sun.castShadow = true;
 sun.shadow.mapSize.set(QUALITY.shadowSize, QUALITY.shadowSize);
 sun.shadow.camera.left = -QUALITY.shadowRange;
@@ -1640,10 +1761,10 @@ const unitBoxGeo = () => sharedGeo('unit-box', () => new THREE.BoxGeometry(1, 1,
    ジオメトリと質感を使い回す。配置側は位置・大きさ・向き・色だけを持ち、
    植物ごとに同じ形を複製して作らない。葉は球や塊ではなく、小さな葉が
    枝先に集まった房として作り、重なりと隙間が見える形にする。 */
-function plantLeafGeometry(length, width, curl) {
-  return petalGeometry(length, width, curl, 0.018, 4, 3);
+function plantLeafGeometry(length, width, curl, rows = 4, cols = 3) {
+  return petalGeometry(length, width, curl, 0.018, rows, cols);
 }
-function leafSprayGeometry(kind) {
+function leafSprayGeometry(kind, simple = false) {
   const defs = {
     broad: { count: 32, length: 0.52, width: 0.085, curl: -0.05, lift: 0.36 },
     blossom: { count: 34, length: 0.4, width: 0.072, curl: 0.035, lift: 0.27 },
@@ -1652,9 +1773,17 @@ function leafSprayGeometry(kind) {
     needle: { count: 42, length: 0.64, width: 0.02, curl: -0.08, lift: 0.18 },
     hedge: { count: 34, length: 0.4, width: 0.07, curl: -0.03, lift: 0.3 },
   };
-  const def = defs[kind] || defs.broad;
+  const baseDef = defs[kind] || defs.broad;
+  // 簡略表示でも球や塊には戻さない。ただし詳細用と同じ葉数を
+  // 全ての遠い木へ使うと、初期表示だけで数十万三角形になるため、
+  // 遠景用は葉を大きく少なくした同じ葉房の形を使う。
+  const def = simple ? Object.assign({}, baseDef, {
+    count: Math.max(9, Math.round(baseDef.count / 3)),
+    length: baseDef.length * 1.35,
+    width: baseDef.width * 1.55,
+  }) : baseDef;
   const parts = [];
-  const twig = new THREE.CylinderGeometry(0.012, 0.026, 0.42, 6);
+  const twig = new THREE.CylinderGeometry(0.012, 0.026, 0.42, simple ? 4 : 6);
   twig.translate(0, 0.16, 0);
   parts.push(twig);
   let seed = kind.length * 977 + def.count * 131;
@@ -1666,7 +1795,8 @@ function leafSprayGeometry(kind) {
     const leaf = plantLeafGeometry(
       def.length * (0.72 + rnd() * 0.55),
       def.width * (0.78 + rnd() * 0.5),
-      def.curl * (0.6 + rnd() * 0.9));
+      def.curl * (0.6 + rnd() * 0.9),
+      simple ? 3 : 4, simple ? 2 : 3);
     const a = (i / def.count) * Math.PI * 2 + rnd() * 0.85;
     const tilt = -0.08 - rnd() * 1.05;
     leaf.rotateZ(tilt);
@@ -1678,8 +1808,9 @@ function leafSprayGeometry(kind) {
   }
   return mergeGeometries(parts);
 }
-function plantAssetGeo(assetId) {
-  return sharedGeo(assetId, () => {
+function plantAssetGeo(assetId, simple = false) {
+  const cacheKey = simple ? assetId + ':simple' : assetId;
+  return sharedGeo(cacheKey, () => {
     if (assetId === 'plant:trunk-segment' ||
         assetId === 'plant:shrub-stem') {
       // 根元側が太く、先へ細くなる節。幹・枝・低木の茎で共有する。
@@ -1692,16 +1823,16 @@ function plantAssetGeo(assetId) {
       geo.translate(0, 0, 0.28);
       return geo;
     }
-    if (assetId === 'plant:leaf-spray-broad') return leafSprayGeometry('broad');
-    if (assetId === 'plant:leaf-spray-blossom') return leafSprayGeometry('blossom');
-    if (assetId === 'plant:leaf-spray-maple') return leafSprayGeometry('maple');
-    if (assetId === 'plant:leaf-spray-fan') return leafSprayGeometry('fan');
-    if (assetId === 'plant:leaf-spray-needle') return leafSprayGeometry('needle');
-    if (assetId === 'plant:hedge-spray') return leafSprayGeometry('hedge');
+    if (assetId === 'plant:leaf-spray-broad') return leafSprayGeometry('broad', simple);
+    if (assetId === 'plant:leaf-spray-blossom') return leafSprayGeometry('blossom', simple);
+    if (assetId === 'plant:leaf-spray-maple') return leafSprayGeometry('maple', simple);
+    if (assetId === 'plant:leaf-spray-fan') return leafSprayGeometry('fan', simple);
+    if (assetId === 'plant:leaf-spray-needle') return leafSprayGeometry('needle', simple);
+    if (assetId === 'plant:hedge-spray') return leafSprayGeometry('hedge', simple);
     if (assetId === 'plant:flower-stem') return flowerStemGeometry(0.13);
     if (assetId === 'plant:flower-leaf') return flowerLeafGeometry();
     if (assetId === 'plant:flower-head') return flowerHeadGeometry(0);
-    return leafSprayGeometry('broad');
+    return leafSprayGeometry('broad', simple);
   });
 }
 const plantAssetMaterialCache = new Map();
@@ -3539,11 +3670,14 @@ function townSignTexture(main, sub, bg) {
     }
   }));
 }
-function addInstanced(parent, geo, material, items) {
+function addInstanced(parent, geo, material, items, opts = {}) {
   if (!items.length) return null;
   const mesh = new THREE.InstancedMesh(geo, material, items.length);
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
+  const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+  const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+  let maxScale = 0;
   items.forEach((it, i) => {
     dummy.position.copy(it.pos);
     dummy.rotation.order = it.order || 'XYZ';
@@ -3552,11 +3686,23 @@ function addInstanced(parent, geo, material, items) {
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
     if (it.color) mesh.setColorAt(i, color.set(it.color));
+    min.min(it.pos);
+    max.max(it.pos);
+    maxScale = Math.max(maxScale,
+      Math.abs(it.sx || 1), Math.abs(it.sy || 1), Math.abs(it.sz || 1));
   });
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  // インスタンス全体の境界を持たせ、画面外・影の範囲外の区画を
+  // 描画対象から外せるようにする。
+  if (!geo.boundingSphere) geo.computeBoundingSphere();
+  const center = min.clone().add(max).multiplyScalar(0.5);
+  const radius = center.distanceTo(max) +
+    (geo.boundingSphere ? geo.boundingSphere.radius : 0.5) * maxScale + 0.05;
+  mesh.boundingSphere = new THREE.Sphere(center, radius);
+  mesh.frustumCulled = true;
+  mesh.castShadow = opts.castShadow !== false;
+  mesh.receiveShadow = opts.receiveShadow !== false;
   parent.add(mesh);
   return mesh;
 }
@@ -5112,11 +5258,13 @@ function buildTown(focus) {
     }
     for (const [assetId, items] of plantItems) {
       addInstanced(cell.furniturePlaceholder,
-        plantAssetGeo(assetId), plantAssetMaterial(assetId), items);
+        plantAssetGeo(assetId, true), plantAssetMaterial(assetId), items,
+        { castShadow: false });
     }
-    addInstanced(cell.furniturePlaceholder, unitBoxGeo(), white, poles);
+    addInstanced(cell.furniturePlaceholder, unitBoxGeo(), white, poles,
+      { castShadow: false });
     addInstanced(cell.furniturePlaceholder, unitBoxGeo(),
-      sharedLampGlassMat(), glasses);
+      sharedLampGlassMat(), glasses, { castShadow: false });
   }
   // 近いセルから順次ロード。遠いセルは近づくまで簡略表示のまま。
   const sortedCells = [...townCells].sort((a, b) =>
@@ -7522,6 +7670,10 @@ function closeModal() {
   $('modalBody').innerHTML = '';
   stopAvatarPreview();
   assetQueue.cancelWhere((task) => task.id.startsWith('avatar-thumb:'));
+  if (bootTownRefreshPending && bootStateLoadDone) {
+    bootTownRefreshPending = false;
+    reconcileBootStateLoad();
+  }
 }
 $('modalClose').addEventListener('click', closeModal);
 $('modalOverlay').addEventListener('click', (e) => { if (e.target === $('modalOverlay')) closeModal(); });
@@ -8163,7 +8315,7 @@ function startAvatarPreview(canvas, cfg) {
   stopAvatarPreview();
   let r;
   try {
-    r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    r = new THREE.WebGLRenderer({ canvas, antialias: !IS_MOBILE, alpha: true });
   } catch (e) {
     preview = { fallback: true, canvas, cfg, avatar: {}, raf: 0, yaw: 0 };
     drawPreviewFallback(cfg);
@@ -8176,7 +8328,7 @@ function startAvatarPreview(canvas, cfg) {
     preview.canvas = canvas;
     drawPreviewFallback(preview.cfg || cfg);
   }, { once: true });
-  r.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE ? 1.25 : 2));
+  r.setPixelRatio(Math.min(devicePixelRatio, IS_MOBILE ? 1 : 2));
   r.setSize(220, 260, false);
   const s = new THREE.Scene();
   s.add(new THREE.HemisphereLight(0xffffff, 0x8a7a9e, 1.3));
@@ -8266,7 +8418,7 @@ function avatarThumb(cfg, focus) {
       canvas.width = 120; canvas.height = 140;
       thumbRenderer = {
         canvas,
-        renderer: new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true }),
+        renderer: new THREE.WebGLRenderer({ canvas, antialias: !IS_MOBILE, alpha: true, preserveDrawingBuffer: true }),
         scene: new THREE.Scene(),
         camera: new THREE.PerspectiveCamera(36, 120 / 140, 0.1, 50),
       };
@@ -8358,6 +8510,7 @@ function openAvatarSettings() {
     }
   };
   const applyCfg = () => {
+    if (!bootStateLoadDone) bootPersonalDirty = true;
     Object.assign(cfg, normalizeAvatarCatalog(cfg));
     setPreviewAvatar(cfg);
     state.avatar = Object.assign({}, cfg);
@@ -9080,6 +9233,54 @@ bindJoystick('joystick', 'stick', joy, () => {
 });
 bindJoystick('viewJoystick', 'viewStick', viewJoy, null);
 
+// boot.js が本体の到着前に受け付けた操作を引き継ぐ。押された
+// ボタンは順に実行し、倒したままのスティックとキーはそのまま
+// 現在の入力状態にする。
+function applyEarlyInput() {
+  const early = window.__earlyInput;
+  if (!early || early.ready) return;
+  early.ready = true;
+  if (pendingFollowToken || followMode.active) {
+    early.actions.length = 0;
+    return;
+  }
+  for (const [key, down] of Object.entries(early.keys || {})) {
+    keys[key] = !!down;
+  }
+  const applyStick = (saved, state, elId, stickId) => {
+    if (!saved || !saved.active) return;
+    state.active = true;
+    state.id = saved.id;
+    state.x = saved.x || 0;
+    state.y = saved.y || 0;
+    const el = $(elId);
+    const stick = $(stickId);
+    if (el && stick) {
+      const max = Math.max(1, el.getBoundingClientRect().width / 2 - 8);
+      stick.style.transform = 'translate(calc(-50% + ' +
+        (state.x * max) + 'px), calc(-50% + ' + (state.y * max) + 'px))';
+    }
+  };
+  applyStick(early.joysticks && early.joysticks.joystick,
+    joy, 'joystick', 'stick');
+  applyStick(early.joysticks && early.joysticks.viewJoystick,
+    viewJoy, 'viewJoystick', 'viewStick');
+  if ((joy.active || viewJoy.active) && tour.active) {
+    stopTour('手動操作のため自動巡回を止めました');
+  }
+  const actions = early.actions.splice(0, early.actions.length);
+  for (const id of actions) {
+    if (modalIsOpen()) break;
+    if (id === 'btnCamera') toggleCamera();
+    else if (id === 'btnAvatar') openAvatarSettings();
+    else if (id === 'btnPlaceMenu') openPlaceMenu();
+    else if (id === 'btnMove') openMoveMenu();
+    else if (id === 'btnMyHome') goMyHome();
+    else if (id === 'btnHelp') openHelp();
+    else if (id === 'btnLogin') openLogin();
+  }
+}
+
 /* ---------------- ミニマップ ---------------- */
 const mm = $('minimap').getContext('2d');
 let mmAt = 0;
@@ -9158,25 +9359,33 @@ function drawMinimap(t) {
 
 /* ---------------- メインループ ---------------- */
 const clock = new THREE.Clock();
+let lastShadowUpdateAt = 0;
+let healthyFrameCount = 0;
+let lastPixelRatioChangeAt = 0;
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.05);
   frameStats.push(rawDt * 1000);
+  if (IS_MOBILE && bootPlayable && adaptivePixelRatio < QUALITY.pixelRatioCap) {
+    healthyFrameCount = rawDt > 0 && rawDt <= 0.02
+      ? healthyFrameCount + 1 : 0;
+    const nowForQuality = performance.now();
+    if (healthyFrameCount >= 90 &&
+        nowForQuality - bootPlayableAt >= 3000 &&
+        nowForQuality - lastPixelRatioChangeAt >= 2000) {
+      adaptivePixelRatio = Math.min(
+        QUALITY.pixelRatioCap, adaptivePixelRatio + 0.125);
+      renderer.setPixelRatio(Math.min(devicePixelRatio, adaptivePixelRatio));
+      renderer.setSize(innerWidth, innerHeight);
+      healthyFrameCount = 0;
+      lastPixelRatioChangeAt = nowForQuality;
+    }
+  }
   // 順次ロードは毎フレーム少しだけ進める。移動中・操作中は予算を
   // 絞り、重い生成でフレームを落とさない (遠景の先読みは後回し)。
   const interacting = player.moving || joy.active || viewJoy.active ||
     !!drag || Object.values(keys).some(Boolean);
-  // ロードのために動かない機能があっては本末転倒。移動・視点・
-  // ボタン・メニュー操作中は裏側の読み込みを止め、操作を優先する。
-  // 静止しているときも生成単位と新規開始は1フレームに1つまで。
-  if (avatarSettingsOpen) {
-    // 設定画面のサンプルだけを1つずつ進める (裏側は集中モードで停止中)
-    assetQueue.pump(IS_MOBILE ? 5 : 7, { maxSteps: 1, maxStarts: 1 });
-  } else if (!interacting && !modalIsOpen() &&
-      performance.now() >= operationPriorityUntil) {
-    assetQueue.pump(IS_MOBILE ? 1.2 : 2, { maxSteps: 1, maxStarts: 1 });
-  }
   // アプリ内時間・空・天候・あかり (自動巡回・追従でも追随する)
   updateSky(dt, clock.elapsedTime);
   if (followMode.active) updateFollowInterpolation(dt);
@@ -9266,7 +9475,26 @@ function animate() {
   updateCameraView();
   updateBubbles();
   drawMinimap(performance.now());
+  const nowMs = performance.now();
+  if (!avatarSettingsOpen && nowMs - lastShadowUpdateAt >= 150) {
+    renderer.shadowMap.needsUpdate = true;
+    lastShadowUpdateAt = nowMs;
+  }
   if (!avatarSettingsOpen) renderer.render(scene, camera);
+
+  // ロードのために動かない機能があっては本末転倒。入力・カメラ・
+  // 描画を終えてから裏側を少しだけ進める。起動直後は操作できる
+  // 時間を先に確保し、移動・視点・ボタン・メニュー操作中と
+  // モーダル表示中は裏側の読み込みを止める。
+  if (avatarSettingsOpen && nowMs >= operationPriorityUntil) {
+    // 設定画面のサンプルだけを1つずつ進める (裏側は集中モードで停止中)。
+    // 部位ボタン等の操作直後はサンプル生成より入力を優先する。
+    assetQueue.pump(IS_MOBILE ? 5 : 7, { maxSteps: 1, maxStarts: 1 });
+  } else if (bootPlayable && nowMs - bootPlayableAt >= 700 &&
+      !interacting && !modalIsOpen() &&
+      nowMs >= operationPriorityUntil) {
+    assetQueue.pump(IS_MOBILE ? 1.2 : 2, { maxSteps: 1, maxStarts: 1 });
+  }
 }
 
 
@@ -10332,20 +10560,17 @@ window.__galleryPerf = {
 /* ---------------- 初期化 ---------------- */
 (async function init() {
   setBootProgress(30, '街の情報を読み込んでいます…');
-  await loadState();
+  // 初期取得が遅い場合でも、端末側の姿と街の骨組みで先に操作可能に
+  // する。取得できた内容は位置・向き・視点を保って後から差し替える。
+  const stateLoad = startBootStateLoad();
+  await Promise.race([
+    stateLoad,
+    new Promise((resolve) => setTimeout(resolve, 800)),
+  ]);
   setBootProgress(45, '空の状態と自分の姿を用意しています…');
-  await nextFrame();
-  if (pendingAppleCredential) {
-    const credential = pendingAppleCredential;
-    pendingAppleCredential = '';
-    if (await completeLogin('Apple', credential)) {
-      setTimeout(() => toast('Appleでログインしました'), 800);
-    }
-  }
   applyVolume();
   refreshPlayerAvatar();
   setBootProgress(58, '近くの家と街灯を用意しています…');
-  await nextFrame();
   const params = new URLSearchParams(location.search);
   const roomParam = params.get('room');
   const buildingParam = params.get('building');
@@ -10356,38 +10581,49 @@ window.__galleryPerf = {
     : null;
   if (buildingPlot) {
     teleportToBuilding(buildingPlot.buildingId);
-    if (!state.rooms[buildingPlot.id].occupied) {
+    if (bootStateLoadDone && !state.rooms[buildingPlot.id].occupied) {
       toast(buildingPlot.address + ' は空きです (直リンクは入居した家のみ発行)');
     }
   } else if (roomParam && /^\d{1,2}$/.test(roomParam)) {
     // 旧リンクは街の家として開く。
     const num = clamp(parseInt(roomParam, 10), 1, 75);
     teleportToBuilding(num);
-    if (!state.rooms[pad2(num)].occupied) toast('家' + pad2(num) + ' は空きです (直リンクは入居した家のみ発行)');
+    if (bootStateLoadDone && !state.rooms[pad2(num)].occupied) {
+      toast('家' + pad2(num) + ' は空きです (直リンクは入居した家のみ発行)');
+    }
   } else {
     spawnTown();
   }
   renderRoomPanel();
   setBootProgress(92, '街を表示しています…');
   animate();
-  // キャラと街の最初の画面が出たら、そこでロード完了として操作可能にする。
-  // 近くの素材が残っていても裏側で順次読み込み、操作を止めない。
-  // ロード表示だけ先に終わって操作できない時間を残さない。
-  await nextFrame();
-  await nextFrame();
+  // キャラと街の最初の画面が出た時点でロード完了として操作可能に
+  // する。重い描画フレームを2回待ってから覆いを外すと、その間
+  // 全ての操作が塞がれるため、ここでは待たない。
   finishBoot();
   updateBgmForLocation();
   startMulti();
+  if (pendingAppleCredential) {
+    const credential = pendingAppleCredential;
+    pendingAppleCredential = '';
+    completeLogin('Apple', credential).then((ok) => {
+      if (ok) toast('Appleでログインしました');
+    });
+  }
   if (pendingFollowToken) {
     const token = pendingFollowToken;
     pendingFollowToken = '';
     enterFollowMode(token);
-  } else if (!state.avatar.nameCustom) {
-    // 名前未設定なら、開いたときに入力画面を出して設定を促す
+  } else if (!bootStateLoadDone && authUser && authUser.sessionToken) {
+    // DB側の名前がまだ分からない間は、名前入力で操作を塞がない。
+    // 取得後に未設定なら reconcileBootStateLoad が促す。
+  } else if (!state.avatar.nameCustom && !modalIsOpen()) {
+    // 名前未設定なら、開いたときに入力画面を出して設定を促す。
+    // ただし起動前に押されたキャラメイク・メニューを上書きしない。
     openNamePrompt();
-  } else if (authSessionExpired) {
+  } else if (authSessionExpired && !modalIsOpen()) {
     setTimeout(() => toast('名前やアバターを保存するため、もう一度ログインしてください', 4600), 600);
-  } else {
+  } else if (!modalIsOpen()) {
     setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
   }
 })();
