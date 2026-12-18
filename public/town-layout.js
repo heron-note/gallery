@@ -8,8 +8,10 @@
 //
 // 敷地は少し広めに取る: 区画間隔 10.2m、家の正面 (z=-4) の前に
 // 前庭 1.4m (区画前面は家ローカル z=-5.4)。玄関ポーチ・バルコニー・
-// 柵・植栽・プランターが歩道へはみ出さずに収まる余白を確保しつつ、
-// 通り間隔は 30.4m に抑えて街が間延びしないようにする。
+// 柵・植栽・プランターが歩道へはみ出さずに収まる余白を確保する。
+// 中央通りだけは家を南北へ離し、道幅ではない中央公園
+// (52m × 36.2m) を確保する。住所・家の並び・部屋対応は変えず、
+// 隣の通りと拡張予定地も同じだけ外へずらして敷地を重ねない。
 
 export const TOWN_LOT_WIDTH = 10.2; // 区画の間口 (隣家との間隔)
 export const TOWN_LOT_FRONT = 5.4; // 家中心から区画前面まで (前庭込み)
@@ -30,21 +32,21 @@ export const TOWN_DISTRICTS = [
     id: 'central',
     name: '中央地区',
     origin: { x: 0, z: 0 },
-    plaza: { x: 0, z: 0 },
+    plaza: { x: 0, z: 0, halfX: 26, halfZ: 18.1, fountainRadius: 3.45 },
     streets: [
-      { id: 'chuo', name: '中央通り', z: 0, roomStart: 1, rowOffset: 11.5,
-        order: 'plaza-first', roadWidth: 9.4, sidewalkWidth: 1.4,
+      { id: 'chuo', name: '中央通り', z: 0, roomStart: 1, rowOffset: 23.5,
+        order: 'plaza-first', roadWidth: 15.4, sidewalkWidth: 1.6,
         lotBackNorth: 4.45, lotBackSouth: 4.45 },
-      { id: 'sakura', name: 'さくら通り', z: -30.4, roomStart: 16, rowOffset: 10,
+      { id: 'sakura', name: 'さくら通り', z: -44.4, roomStart: 16, rowOffset: 10,
         roadWidth: 6.4, sidewalkWidth: 1.4,
         lotBackNorth: 5.2, lotBackSouth: 4.45 },
-      { id: 'momiji', name: 'もみじ通り', z: 30.4, roomStart: 31, rowOffset: 10,
+      { id: 'momiji', name: 'もみじ通り', z: 44.4, roomStart: 31, rowOffset: 10,
         roadWidth: 6.4, sidewalkWidth: 1.4,
         lotBackNorth: 4.45, lotBackSouth: 5.2 },
-      { id: 'aozora', name: 'あおぞら通り', z: -60.8, roomStart: 46, rowOffset: 10,
+      { id: 'aozora', name: 'あおぞら通り', z: -74.8, roomStart: 46, rowOffset: 10,
         roadWidth: 6.4, sidewalkWidth: 1.4,
         lotBackNorth: 5.6, lotBackSouth: 5.2 },
-      { id: 'hoshizora', name: 'ほしぞら通り', z: 60.8, roomStart: 61, rowOffset: 10,
+      { id: 'hoshizora', name: 'ほしぞら通り', z: 74.8, roomStart: 61, rowOffset: 10,
         roadWidth: 6.4, sidewalkWidth: 1.4,
         lotBackNorth: 5.2, lotBackSouth: 5.6 },
     ],
@@ -54,8 +56,8 @@ export const TOWN_DISTRICTS = [
 // 拡張予定地: 将来地区を足す方向を示す空き地。建物は建てず、
 // 看板と区画線だけを表示する。地区を追加するときはここを置き換える。
 export const TOWN_EXPANSION_AREAS = [
-  { id: 'north', name: '北地区（拡張予定）', x: 0, z: -80, w: 92, d: 7 },
-  { id: 'south', name: '南地区（拡張予定）', x: 0, z: 80, w: 92, d: 7 },
+  { id: 'north', name: '北地区（拡張予定）', x: 0, z: -94, w: 92, d: 7 },
+  { id: 'south', name: '南地区（拡張予定）', x: 0, z: 94, w: 92, d: 7 },
 ];
 
 const padRoomId = (n) => String(n).padStart(2, '0');

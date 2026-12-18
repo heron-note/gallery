@@ -2,16 +2,14 @@
 // 家・屋台・噴水にめり込まない、モデル造形の静的確認。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { WALKER_ROUTES, walkerPositionAt } from '../public/town-life.js';
+import {
+  WALKER_ROUTES, walkerPositionAt, buildTownStallSpots,
+} from '../public/town-life.js';
 import { buildTownPlots } from '../public/town-layout.js';
 
 const plots = buildTownPlots();
-// 屋台位置 (app.js buildTownStalls と同じ配置)
-const stalls = [];
-for (let i = 0; i < 9; i++) stalls.push({ x: -40.8 + i * 10.2, z: -4.8 });
-for (let i = 0; i < 8; i++) stalls.push({ x: -35.7 + i * 10.2, z: 4.8 });
-for (let i = 0; i < 13; i++) stalls.push({ x: 43.5, z: -26 + i * 4.35 });
-for (let i = 0; i < 13; i++) stalls.push({ x: -43.5, z: -26 + i * 4.35 });
+const stalls = buildTownStallSpots();
+assert.equal(stalls.length, 44);
 
 for (const [id, route] of Object.entries(WALKER_ROUTES)) {
   // 同じ時刻なら同じ位置 (決定論的)
@@ -33,7 +31,7 @@ for (const [id, route] of Object.entries(WALKER_ROUTES)) {
       assert.ok(!(dx < 4.6 && dz < 5.2),
         id + ' 家' + plot.id + 'の敷地に入らない ' + JSON.stringify(at));
     }
-    assert.ok(Math.abs(at.x) < 46 && Math.abs(at.z) < 72, id + ' 街の範囲内');
+    assert.ok(Math.abs(at.x) < 46 && Math.abs(at.z) < 80, id + ' 街の範囲内');
   }
   // 歩く区間と止まる区間の両方がある
   let moving = 0, dwell = 0;

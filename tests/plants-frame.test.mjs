@@ -4,15 +4,32 @@ import { readFileSync } from 'node:fs';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 
 test('花は花びら・中心・葉で構成され玉ではない', () => {
-  assert.match(app, /flower-petals/);
+  assert.match(app, /flower-head-/);
+  assert.match(app, /flower-stem-/);
+  assert.match(app, /petalGeometry/);
+  assert.match(app, /headTilt/);
   assert.match(app, /flower-center/);
   assert.match(app, /flower-leaf/);
   assert.doesNotMatch(app, /sharedGeo\('flower', \(\) => new THREE\.IcosahedronGeometry/);
 });
 
-test('おもちさんの足は前下へ突き出して見える', () => {
-  assert.match(app, /foot\.position\.set\(side \* 0\.24, 0\.055, 0\.40\)/);
-  assert.match(app, /footOutline/);
+test('花は真上を向かず種類ごとに横・斜め下へ傾く', () => {
+  assert.match(app, /kind === 0 \? 1\.12 \+ h3 \* 0\.48/);
+  assert.match(app, /kind === 1 \? 0\.48 \+ h3 \* 0\.42/);
+  assert.match(app, /kind === 2 \? 1\.35 \+ h3 \* 0\.55/);
+  assert.match(app, /: 0\.62 \+ h3 \* 0\.55/);
+  assert.match(app, /ry: headDir, rx: headTilt, rz: headRoll/);
+  assert.match(app, /stemTipOut/);
+});
+
+test('おもちさんは高さと幅がほぼ同じで足まで一体形状', () => {
+  assert.match(app, /function omochiBodyGeometry\(\)/);
+  assert.match(app, /底の左右だけを/);
+  assert.match(app, /同じ表面のまま下へ膨らませて足にする/);
+  assert.match(app, /Math\.abs\(x\) - 0\.22/);
+  assert.match(app, /vertexColors: kind === 'omochi'/);
+  assert.match(app, /おもちさんの足は一体形状の輪郭に含まれているため、別部品は置かない/);
+  assert.doesNotMatch(app, /const footMat = kind === 'omochi'/);
 });
 
 test('移動中は順次ロード予算を絞り、フレーム計測を持つ', () => {
@@ -28,4 +45,13 @@ test('頭は元のまん丸モデルに戻した', () => {
   assert.match(app, /skull\.scale\.set\(1, 0\.94, 0\.96\)/);
   assert.match(app, /onFace\(nose, 0, -0\.045, -0\.006\)/);
   assert.doesNotMatch(app, /naturalHeadGeometry/);
+});
+
+test('中央公園は道幅ではなく噴水と区画遅延ロードがある', () => {
+  assert.match(app, /TOWN_PLAZA\.halfX \* 2/);
+  assert.match(app, /fountain-jet/);
+  assert.match(app, /fountain-fall/);
+  assert.doesNotMatch(app, /townOrb/);
+  assert.match(app, /parkQuadrant/);
+  assert.match(app, /52m × 36\.2m/);
 });

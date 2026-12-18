@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-emote1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-emote1';
-import { skyStateAt } from './sky-time.js?v=20261218-emote1';
+} from './town-layout.js?v=20261218-park1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-park1';
+import { skyStateAt } from './sky-time.js?v=20261218-park1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
-  WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-emote1';
+  WALKER_ROUTES, walkerPositionAt, buildTownStallSpots,
+} from './town-life.js?v=20261218-park1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-emote1';
+} from './avatar-catalog.js?v=20261218-park1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-emote1';
+} from './asset-manifest.js?v=20261218-park1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-emote1';
+const BOOT_VERSION = '20261218-park1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1529,7 +1529,6 @@ function updateSky(dt, elapsed) {
   sharedWindowGlassMat(true).color.set('#cfeaf5')
     .lerp(new THREE.Color('#ffd9a0'), lamp * 0.75);
   if (townLampGlowMat) townLampGlowMat.opacity = lamp * 0.62 * flicker;
-  if (townOrb) townOrb.material.emissiveIntensity = 0.35 + lamp * 1.1;
   // 一番近い街灯 (または室内) にだけ実ライトを置く
   const inside = viewMode === 'town' ? townPlotInside(player.pos) : null;
   if (lamp > 0.03 && inside) {
@@ -3580,7 +3579,7 @@ function showFloor(floor) {
 }
 
 /* ---------------- 街モード (試作) ----------------
-   中央広場と5つの通り。既存75部屋を建物に対応付け、建物に入ると
+   中央公園と5つの通り。既存75部屋を建物に対応付け、建物に入ると
    既存の部屋内装 (展示8枠・BGM・壁紙) に入る。展示室ビル表示とは
    上部の街ボタンで切り替える。販売・決済は行わない試作。 */
 // viewMode: 'town' | 'building' (宣言はフロア構築の冒頭)
@@ -3616,21 +3615,19 @@ const plotFrontPos = (plot, dist) => new THREE.Vector3(
 
 // ブース44基を広場と東西の市場レーンの屋台に対応付ける
 function buildTownStalls() {
-  const spots = [];
-  for (let i = 0; i < 9; i++) spots.push({ x: -40.8 + i * 10.2, z: -4.8, rotY: 0 });
-  for (let i = 0; i < 8; i++) spots.push({ x: -35.7 + i * 10.2, z: 4.8, rotY: Math.PI });
-  for (let i = 0; i < 13; i++) spots.push({ x: 43.5, z: -26 + i * 4.35, rotY: -Math.PI / 2 });
-  for (let i = 0; i < 13; i++) spots.push({ x: -43.5, z: -26 + i * 4.35, rotY: Math.PI / 2 });
-  spots.push({ x: -40.8, z: 0, rotY: Math.PI / 2 });
+  const spots = buildTownStallSpots();
   return BOOTH_DEFS.map((def, i) => Object.assign({}, spots[i], { def, id: def.id }));
 }
+const TOWN_PLAZA = Object.assign(
+  { x: 0, z: 0, halfX: 26, halfZ: 18.1, fountainRadius: 3.45 },
+  (TOWN_DISTRICTS[0] && TOWN_DISTRICTS[0].plaza) || {});
 const TOWN_STALLS = buildTownStalls();
 const townStallById = (id) => TOWN_STALLS.find((s) => s.id === id) || null;
 
 // townInteriors: roomId -> Group (近くの建物だけ内装を出す)
 let townWater = null;
 let townDistrictGroups = new Map(); // districtId -> Group (距離で描画を切る)
-let townOrb = null;
+let townFountain = null;
 let townInteriorCheckAt = 0;
 let townDoors = []; // {plot, group, leaves:[{pivot,dir}], openness, type}
 let townBenchSeats = []; // 座れるベンチ {x,z,y,ry,id}
@@ -4762,54 +4759,69 @@ function buildTown(focus) {
     const detailedRoad = isCentral || streetDist <= QUALITY.nearDetailRadius;
     const simpleRoadColor = roadSurface === 'plaza' ? '#c9b4a4'
       : roadSurface === 'sidewalk' ? '#aebfcc' : '#6d7278';
-    const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(roadLen, roadW),
-      detailedRoad
-        ? registerWetMaterial(surfMat(roadSurface, roadTint, roadLen, roadW))
-        : mat(simpleRoadColor));
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0.005, street.z);
-    road.receiveShadow = true;
-    g.add(road);
-    // 中央線 (破線) と路側線。中央通りは広場部分を空ける。
+    // 中央通りは広場の矩形で路面・歩道・縁石を止め、広場を
+    // 道が横切る形にしない。他の通りは全長を1枚で敷く。
+    const segments = isCentral
+      ? [[TOWN_BOUNDS.minX, -TOWN_PLAZA.halfX],
+         [TOWN_PLAZA.halfX, TOWN_BOUNDS.maxX]]
+      : [[TOWN_BOUNDS.minX, TOWN_BOUNDS.maxX]];
+    for (const [segMinX, segMaxX] of segments) {
+      const segLen = segMaxX - segMinX;
+      const segX = (segMinX + segMaxX) / 2;
+      const road = new THREE.Mesh(
+        new THREE.PlaneGeometry(segLen, roadW),
+        detailedRoad
+          ? registerWetMaterial(surfMat(roadSurface, roadTint, segLen, roadW))
+          : mat(simpleRoadColor));
+      road.rotation.x = -Math.PI / 2;
+      road.position.set(segX, 0.005, street.z);
+      road.receiveShadow = true;
+      g.add(road);
+      if (!detailedRoad) {
+        roadUpgrades.push({ mesh: road, surface: roadSurface, tint: roadTint,
+          w: segLen, d: roadW, wet: true, streetName: street.name,
+          distance: streetDist });
+      }
+      for (const side of [-1, 1]) {
+        roadLines.push({
+          pos: new THREE.Vector3(segX, 0.018,
+            street.z + side * (roadW / 2 - 0.35)),
+          sx: segLen, sy: 0.015, sz: 0.16, color: '#e8e4d8',
+        });
+        const walk = new THREE.Mesh(new THREE.PlaneGeometry(segLen, walkW),
+          detailedRoad
+            ? registerWetMaterial(surfMat('sidewalk', '#f7ecd4', segLen, walkW))
+            : mat('#d8cbb2'));
+        walk.rotation.x = -Math.PI / 2;
+        walk.position.set(segX, 0.012,
+          street.z + side * (roadW / 2 + walkW / 2));
+        walk.receiveShadow = true;
+        g.add(walk);
+        const curb = new THREE.Mesh(
+          new THREE.BoxGeometry(segLen, 0.14, 0.28),
+          detailedRoad ? surfMat('stone', '#cfc8ba', segLen, 0.3)
+            : mat('#b8b0a0'));
+        curb.position.set(segX, 0.07,
+          street.z + side * (roadW / 2 + 0.14));
+        curb.receiveShadow = true;
+        g.add(curb);
+        if (!detailedRoad) {
+          roadUpgrades.push({ mesh: walk, surface: 'sidewalk',
+            tint: '#f7ecd4', w: segLen, d: walkW, wet: true,
+            streetName: street.name, distance: streetDist });
+          roadUpgrades.push({ mesh: curb, surface: 'stone',
+            tint: '#cfc8ba', w: segLen, d: 0.3, wet: false,
+            streetName: street.name, distance: streetDist });
+        }
+      }
+    }
     for (let x = -44; x <= 44; x += 4) {
-      if (isCentral && Math.abs(x) < 9) continue;
+      if (isCentral && Math.abs(x) < TOWN_PLAZA.halfX + 1) continue;
       roadLines.push({
         pos: new THREE.Vector3(x, 0.02, street.z),
         sx: 2.2, sy: 0.015, sz: 0.22,
         color: isCentral ? '#f7d774' : '#f4f1e6',
       });
-    }
-    for (const side of [-1, 1]) {
-      roadLines.push({
-        pos: new THREE.Vector3(0, 0.018, street.z + side * (roadW / 2 - 0.35)),
-        sx: roadLen, sy: 0.015, sz: 0.16, color: '#e8e4d8',
-      });
-      const walk = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, walkW),
-        detailedRoad
-          ? registerWetMaterial(surfMat('sidewalk', '#f7ecd4', roadLen, walkW))
-          : mat('#d8cbb2'));
-      walk.rotation.x = -Math.PI / 2;
-      walk.position.set(0, 0.012, street.z + side * (roadW / 2 + walkW / 2));
-      walk.receiveShadow = true;
-      g.add(walk);
-      // 縁石
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 0.28),
-        detailedRoad ? surfMat('stone', '#cfc8ba', roadLen, 0.3) : mat('#b8b0a0'));
-      curb.position.set(0, 0.07, street.z + side * (roadW / 2 + 0.14));
-      curb.receiveShadow = true;
-      g.add(curb);
-      if (!detailedRoad) {
-        roadUpgrades.push({ mesh: walk, surface: 'sidewalk', tint: '#f7ecd4',
-          w: roadLen, d: walkW, wet: true });
-        roadUpgrades.push({ mesh: curb, surface: 'stone', tint: '#cfc8ba',
-          w: roadLen, d: 0.3, wet: false });
-      }
-    }
-    if (!detailedRoad) {
-      roadUpgrades.push({ mesh: road, surface: roadSurface, tint: roadTint,
-        w: roadLen, d: roadW, wet: true, streetName: street.name,
-        distance: streetDist });
     }
     // 横断歩道 (東西レーンとの交差部)
     for (const cx of [-43.5, 43.5]) {
@@ -4829,27 +4841,146 @@ function buildTown(focus) {
     lane.rotation.x = -Math.PI / 2; lane.position.set(lx, 0.008, 0);
     lane.receiveShadow = true; g.add(lane);
   }
-  // 中央広場は石畳 (摩耗した石) + 内側の舗装リングと噴水
-  const plazaDisc = new THREE.Mesh(new THREE.CircleGeometry(7.5, 48),
-    registerWetMaterial(surfMat('plaza', '#f0e0cc', 15, 15)));
-  plazaDisc.rotation.x = -Math.PI / 2; plazaDisc.position.y = 0.015;
-  plazaDisc.receiveShadow = true; g.add(plazaDisc);
-  const plazaRing = new THREE.Mesh(new THREE.RingGeometry(3.8, 5.6, 48),
-    surfMat('sidewalk', '#f7ecd4', 11.2, 11.2));
-  plazaRing.rotation.x = -Math.PI / 2; plazaRing.position.y = 0.019;
-  plazaRing.receiveShadow = true; g.add(plazaRing);
-  const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.8, 0.65, 24),
-    surfMat('stone', '#f0e2cc', 16, 0.65));
-  basin.position.y = 0.33; g.add(basin);
-  townWater = new THREE.Mesh(new THREE.CircleGeometry(2.25, 28),
-    new THREE.MeshStandardMaterial({ color: '#7ec8e8', roughness: 0.25, transparent: true, opacity: 0.9 }));
-  townWater.rotation.x = -Math.PI / 2; townWater.position.y = 0.62; g.add(townWater);
-  const fountainPole = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.4, 1.7, 12),
-    surfMat('stone', '#f0e2cc', 2.5, 1.7));
-  fountainPole.position.y = 1.3; g.add(fountainPole);
-  townOrb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 18, 14),
-    new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: '#e8a13a', emissiveIntensity: 0.8 }));
-  townOrb.position.y = 2.55; g.add(townOrb);
+  // 中央公園: 52m × 36.2m。土台は色だけの芝と石の十字路だけを
+  // 先に出し、芝生の質感・木・花壇・ベンチは区画ごとに遅延ロードする。
+  // 中央は球ではなく、水盤・上段の鉢・放物線の水流・波紋まで見える噴水。
+  const plazaFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(TOWN_PLAZA.halfX * 2, TOWN_PLAZA.halfZ * 2),
+    mat('#8fbf74'));
+  plazaFloor.rotation.x = -Math.PI / 2;
+  plazaFloor.position.set(TOWN_PLAZA.x, 0.014, TOWN_PLAZA.z);
+  plazaFloor.receiveShadow = true;
+  g.add(plazaFloor);
+  for (const [pw, pd] of [[TOWN_PLAZA.halfX * 2, 5.2],
+      [5.2, TOWN_PLAZA.halfZ * 2]]) {
+    const parkPath = new THREE.Mesh(new THREE.PlaneGeometry(pw, pd),
+      registerWetMaterial(surfMat('plaza', '#f0e0cc', pw, pd)));
+    parkPath.rotation.x = -Math.PI / 2;
+    parkPath.position.set(TOWN_PLAZA.x, 0.018, TOWN_PLAZA.z);
+    parkPath.receiveShadow = true;
+    g.add(parkPath);
+  }
+  const plazaDisc = new THREE.Mesh(new THREE.CircleGeometry(11.2, 64),
+    surfMat('sidewalk', '#f7ecd4', 22.4, 22.4));
+  plazaDisc.rotation.x = -Math.PI / 2;
+  plazaDisc.position.set(TOWN_PLAZA.x, 0.02, TOWN_PLAZA.z);
+  plazaDisc.receiveShadow = true;
+  g.add(plazaDisc);
+  const plazaRing = new THREE.Mesh(new THREE.RingGeometry(4.1, 6.9, 64),
+    registerWetMaterial(surfMat('plaza', '#e8d3b8', 13.8, 13.8)));
+  plazaRing.rotation.x = -Math.PI / 2;
+  plazaRing.position.set(TOWN_PLAZA.x, 0.024, TOWN_PLAZA.z);
+  plazaRing.receiveShadow = true;
+  g.add(plazaRing);
+
+  townFountain = new THREE.Group();
+  townFountain.position.set(TOWN_PLAZA.x, 0, TOWN_PLAZA.z);
+  const stoneMat = surfMat('stone', '#f0e2cc', 18, 1);
+  const basinWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(3.15, 3.35, 0.72, 36, 1, true), stoneMat);
+  basinWall.position.y = 0.36;
+  basinWall.castShadow = true; basinWall.receiveShadow = true;
+  townFountain.add(basinWall);
+  const basinRim = new THREE.Mesh(
+    new THREE.TorusGeometry(3.15, 0.14, 10, 40), stoneMat);
+  basinRim.rotation.x = Math.PI / 2;
+  basinRim.position.y = 0.74;
+  basinRim.castShadow = true;
+  townFountain.add(basinRim);
+  const basinFloor = new THREE.Mesh(
+    new THREE.CircleGeometry(3.15, 36),
+    surfMat('stone', '#cdbb9e', 6.3, 6.3));
+  basinFloor.rotation.x = -Math.PI / 2;
+  basinFloor.position.y = 0.08;
+  townFountain.add(basinFloor);
+  townWater = new THREE.Mesh(new THREE.CircleGeometry(2.98, 40),
+    new THREE.MeshStandardMaterial({
+      color: '#69b7dd', roughness: 0.18, metalness: 0,
+      transparent: true, opacity: 0.88,
+    }));
+  townWater.rotation.x = -Math.PI / 2;
+  townWater.position.y = 0.64;
+  townFountain.add(townWater);
+
+  const pedestal = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.34, 0.58, 1.35, 18), stoneMat);
+  pedestal.position.y = 1.18;
+  pedestal.castShadow = true;
+  townFountain.add(pedestal);
+  const upperBowl = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.18, 0.42, 0.42, 28), stoneMat);
+  upperBowl.position.y = 1.98;
+  upperBowl.castShadow = true;
+  townFountain.add(upperBowl);
+  const upperRim = new THREE.Mesh(
+    new THREE.TorusGeometry(1.18, 0.075, 8, 32), stoneMat);
+  upperRim.rotation.x = Math.PI / 2;
+  upperRim.position.y = 2.19;
+  townFountain.add(upperRim);
+  const upperWater = new THREE.Mesh(new THREE.CircleGeometry(1.05, 28),
+    townWater.material);
+  upperWater.rotation.x = -Math.PI / 2;
+  upperWater.position.y = 2.16;
+  townFountain.add(upperWater);
+  const spout = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.10, 0.20, 0.72, 14), stoneMat);
+  spout.position.y = 2.48;
+  spout.castShadow = true;
+  townFountain.add(spout);
+  const nozzle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.10, 0.18, 14),
+    sharedMat('#8a6a4a', { metalness: 0.45, roughness: 0.4 }));
+  nozzle.position.y = 2.88;
+  townFountain.add(nozzle);
+
+  // 水流は共有ジオメトリの細い管を放射状に置く。遠くでも
+  // 噴水だと分かるよう、頂部から水盤まで途切れずに見せる。
+  const jetMat = new THREE.MeshStandardMaterial({
+    color: '#bfe9ff', roughness: 0.12, transparent: true, opacity: 0.72,
+    emissive: '#5aa8cf', emissiveIntensity: 0.18, depthWrite: false,
+  });
+  const jetCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 2.94, 0),
+    new THREE.Vector3(0.48, 3.42, 0),
+    new THREE.Vector3(1.18, 3.28, 0),
+    new THREE.Vector3(1.92, 2.45, 0),
+    new THREE.Vector3(2.48, 0.72, 0),
+  ]);
+  const jetGeo = sharedGeo('fountain-jet',
+    () => new THREE.TubeGeometry(jetCurve, 24, 0.035, 6, false));
+  const fallCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(1.02, 2.16, 0),
+    new THREE.Vector3(1.28, 1.72, 0),
+    new THREE.Vector3(1.48, 1.12, 0),
+    new THREE.Vector3(1.62, 0.68, 0),
+  ]);
+  const fallGeo = sharedGeo('fountain-fall',
+    () => new THREE.TubeGeometry(fallCurve, 16, 0.026, 6, false));
+  const jets = new THREE.Group();
+  for (let i = 0; i < 10; i++) {
+    const jet = new THREE.Mesh(jetGeo, jetMat);
+    jet.rotation.y = (i / 10) * Math.PI * 2;
+    jets.add(jet);
+    const fall = new THREE.Mesh(fallGeo, jetMat);
+    fall.rotation.y = ((i + 0.5) / 10) * Math.PI * 2;
+    jets.add(fall);
+  }
+  townFountain.add(jets);
+  const ripples = [];
+  for (let i = 0; i < 3; i++) {
+    const ripple = new THREE.Mesh(
+      new THREE.RingGeometry(0.46, 0.52, 40),
+      new THREE.MeshBasicMaterial({
+        color: '#e8f8ff', transparent: true, opacity: 0.45,
+        depthWrite: false, side: THREE.DoubleSide,
+      }));
+    ripple.rotation.x = -Math.PI / 2;
+    ripple.position.y = 0.665;
+    townFountain.add(ripple);
+    ripples.push(ripple);
+  }
+  townFountain.userData = { jets, jetMat, ripples, upperWater };
+  g.add(townFountain);
 
   // 建物: 部品カタログの組み合わせを地区ごとに展開する
 
@@ -4901,12 +5032,44 @@ function buildTown(focus) {
       const cell = {
         key, districtId: first.districtId, streetId: first.streetId,
         streetName: first.street, streetZ: first.streetZ,
-        isCentral: first.streetZ === 0,
+        isCentral: first.streetZ === 0 &&
+          plots.some((plot) => plot.roomId === '01'),
         center: {
           x: plots.reduce((sum, plot) => sum + plot.x, 0) / plots.length,
           z: plots.reduce((sum, plot) => sum + plot.z, 0) / plots.length,
         },
         plots, trees: [], lamps: [], benches: [],
+        group,
+        placeholder: new THREE.Group(),
+        detailed: new THREE.Group(),
+        furniturePlaceholder: new THREE.Group(),
+        furnitureDetailed: new THREE.Group(),
+        placeholderSigns: [],
+        built: false, queued: false,
+        furnitureBuilt: false, furnitureQueued: false,
+      };
+      group.add(cell.placeholder);
+      group.add(cell.detailed);
+      group.add(cell.furniturePlaceholder);
+      group.add(cell.furnitureDetailed);
+      townCells.push(cell);
+      townCellByKey.set(key, cell);
+    }
+  }
+  // 中央公園は四つの区画に分け、近い区画だけ詳細化する。
+  // 公園を広げても、遠い区画の木・花・ベンチは最初から作らない。
+  for (const qx of [-1, 1]) {
+    for (const qz of [-1, 1]) {
+      const key = 'park:' + (qx < 0 ? 'w' : 'e') + (qz < 0 ? 'n' : 's');
+      const group = new THREE.Group();
+      districtGroupOf(TOWN_DISTRICTS[0].id).add(group);
+      const cell = {
+        key, districtId: TOWN_DISTRICTS[0].id, streetId: 'chuo',
+        streetName: '中央公園', streetZ: 0, isCentral: false,
+        parkQuadrant: { x: qx, z: qz },
+        center: { x: qx * TOWN_PLAZA.halfX / 2,
+          z: qz * TOWN_PLAZA.halfZ / 2 },
+        plots: [], trees: [], lamps: [], benches: [],
         group,
         placeholder: new THREE.Group(),
         detailed: new THREE.Group(),
@@ -4981,8 +5144,14 @@ function buildTown(focus) {
       }));
     }
   }
-  const plan = planStreetFurniture(streetsForPlan, TOWN_PLOTS, TOWN_STALLS, 13);
+  const plan = planStreetFurniture(streetsForPlan, TOWN_PLOTS, TOWN_STALLS,
+    Object.assign({ benchRadius: 13 }, TOWN_PLAZA));
   const cellForPoint = (x, z) => {
+    if (Math.abs(x) <= TOWN_PLAZA.halfX &&
+        Math.abs(z) <= TOWN_PLAZA.halfZ) {
+      const key = 'park:' + (x < 0 ? 'w' : 'e') + (z < 0 ? 'n' : 's');
+      return townCellByKey.get(key);
+    }
     let best = townCells[0], bestDist = Infinity;
     for (const cell of townCells) {
       const d = Math.hypot(x - cell.center.x, z - cell.center.z);
@@ -5311,12 +5480,91 @@ function mergeGeometries(parts) {
   out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   return out;
 }
+// 花びら・葉の共通形。長さ方向に反り、中央に稜を持たせる。
+// 平らな円盤や潰した球ではなく、向きを付けたときに立体に見える。
+function petalGeometry(length, width, curl, ridge) {
+  const rows = 5, cols = 5;
+  const pos = [], idx = [];
+  for (let r = 0; r < rows; r++) {
+    const t = r / (rows - 1);
+    const w = width * Math.sin(Math.PI * (0.12 + t * 0.82)) *
+      (1 - t * 0.18);
+    for (let c = 0; c < cols; c++) {
+      const u = c / (cols - 1) * 2 - 1;
+      pos.push(t * length,
+        curl * t * t + ridge * (1 - Math.abs(u)) -
+          Math.abs(u) * width * 0.16,
+        u * w);
+    }
+  }
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c, b = a + 1, d = a + cols, e = d + 1;
+      idx.push(a, d, b, b, d, e);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+function flowerHeadGeometry(kind) {
+  const parts = [];
+  const addPetals = (count, length, width, curl, tilt, y) => {
+    for (let i = 0; i < count; i++) {
+      const petal = petalGeometry(length, width, curl, 0.012);
+      petal.rotateZ(tilt);
+      petal.translate(0.018, y || 0, 0);
+      petal.rotateY((i / count) * Math.PI * 2 + kind * 0.37);
+      parts.push(petal);
+    }
+  };
+  if (kind === 0) {
+    // マーガレット系: 細い花びらが少し反って開く
+    addPetals(12, 0.16, 0.035, 0.035, 0.10, 0);
+  } else if (kind === 1) {
+    // チューリップ系: 幅広い花びらが立ち上がって杯になる
+    addPetals(6, 0.20, 0.075, 0.055, 0.92, -0.035);
+    addPetals(3, 0.16, 0.062, 0.04, 1.12, -0.02);
+  } else if (kind === 2) {
+    // パンジー系: 大きな花びらが下向きに垂れる
+    addPetals(5, 0.17, 0.095, -0.045, -0.34, 0.01);
+  } else {
+    // ラベンダー系: 曲がった穂に小さなつぼみが並ぶ
+    for (let i = 0; i < 13; i++) {
+      const t = i / 12;
+      const bud = new THREE.SphereGeometry(0.035 - t * 0.010, 8, 6);
+      bud.scale(0.82, 1.35, 0.82);
+      bud.translate(Math.sin(i * 2.4) * 0.035,
+        -0.015 + t * 0.30, Math.cos(i * 2.4) * 0.035);
+      parts.push(bud);
+    }
+  }
+  return mergeGeometries(parts);
+}
+function flowerStemGeometry(bend) {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(bend * 0.25, 0.34, 0),
+    new THREE.Vector3(bend * 0.72, 0.68, 0),
+    new THREE.Vector3(bend, 1, 0),
+  ]);
+  return new THREE.TubeGeometry(curve, 10, 0.018, 6, false);
+}
+function flowerLeafGeometry() {
+  const leaf = petalGeometry(0.30, 0.075, -0.075, 0.018);
+  leaf.rotateZ(0.28);
+  return leaf;
+}
 function* buildTownFurniture(cell) {
   const g = cell.furnitureDetailed;
   const white = sharedMat('#ffffff');
   const treeTrunk = [], treeBranch = [], treeLeaf = [];
   const lampDark = [], lampGlass = [], lampFlame = [], lampCap = [];
-  const benches = [], benchLegs = [], flowers = [], flowerCenters = [], flowerLeaves = [], flowerStems = [], flowerBeds = [];
+  const benches = [], benchLegs = [], flowerCenters = [], flowerLeaves = [], flowerBeds = [];
+  const flowerHeads = [[], [], [], []];
+  const flowerStems = [[], [], []];
   const monthNow = new Date().getMonth() + 1;
   const shadeColor = (hex, f) => '#' + new THREE.Color(hex).multiplyScalar(f).getHexString();
   let itemCount = 0;
@@ -5404,6 +5652,16 @@ function* buildTownFurniture(cell) {
     glow.scale.set(3.1, 3.1, 1);
     g.add(glow);
   }
+  if (cell.parkQuadrant) {
+    const lawn = new THREE.Mesh(new THREE.PlaneGeometry(
+      TOWN_PLAZA.halfX - 2.6, TOWN_PLAZA.halfZ - 2.6),
+      surfMat('grass', '#dff0c8', TOWN_PLAZA.halfX, TOWN_PLAZA.halfZ));
+    lawn.rotation.x = -Math.PI / 2;
+    lawn.position.set(cell.center.x, 0.016, cell.center.z);
+    lawn.receiveShadow = true;
+    g.add(lawn);
+    yield;
+  }
   // ベンチ (広場周り、座れる): 板張り座面・背もたれ・鉄脚
   for (const bench of cell.benches) {
     if (++itemCount % 2 === 0) yield;
@@ -5421,12 +5679,16 @@ function* buildTownFurniture(cell) {
       benchLegs.push({ pos: at(lx, 0.62, 0.3), ry: bench.ry, rx: -0.16, order: 'YXZ', sx: 0.08, sy: 0.62, sz: 0.07, color: '#46525f' });
     }
   }
-  // 広場の旗: 冒険の街らしい彩り (ベンチ半径6.6の外、門動線の外)
-  if (cell.isCentral) {
-    const flagColors = ['#e07856', '#4a9eb8', '#e8b84b', '#5a9e7a', '#c94f6d', '#7a6ac9'];
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const fx = Math.sin(a) * 8.6, fz = Math.cos(a) * 8.6;
+  // 公園の旗は各区画の隅に1本だけ置き、中央・ベンチ・屋台・門動線を塞がない。
+  if (cell.parkQuadrant) {
+    const flagColors = ['#e07856', '#4a9eb8', '#e8b84b', '#5a9e7a'];
+    const flagColorIndex = (cell.parkQuadrant.x > 0 ? 1 : 0) +
+      (cell.parkQuadrant.z > 0 ? 2 : 0);
+    const flagSpots = [[cell.parkQuadrant.x * 20.5,
+      cell.parkQuadrant.z * 15]];
+    for (let i = 0; i < flagSpots.length; i++) {
+      const [fx, fz] = flagSpots[i];
+      const a = Math.atan2(fx, fz);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 4.4, 10),
         surfMat('wood', '#8a6544', 0.3, 4.4));
       pole.position.set(fx, 2.2, fz); pole.castShadow = true; g.add(pole);
@@ -5441,47 +5703,122 @@ function* buildTownFurniture(cell) {
       }
       flagGeo.computeVertexNormals();
       const flag = new THREE.Mesh(flagGeo,
-        fabricMat(flagColors[i % flagColors.length], { side: THREE.DoubleSide }));
-      flag.position.set(fx + Math.cos(a) * 0.6, 4.05, fz - Math.sin(a) * 0.6);
+        fabricMat(flagColors[flagColorIndex % flagColors.length], { side: THREE.DoubleSide }));
+      flag.position.set(fx + Math.cos(a) * 0.6, 4.05,
+        fz - Math.sin(a) * 0.6);
       flag.rotation.y = a + Math.PI / 2;
       flag.castShadow = true;
       g.add(flag);
       yield;
     }
   }
-  // 花壇: 土と葉の土台の上に茎と花。噴水周りのリング状。
-  const flowerColors = ['#f28bb4', '#ffd166', '#c39bd3', '#ff8a75', '#ffffff', '#e86a92'];
-  for (let i = 0; i < (cell.isCentral ? 72 : 0); i++) {
-    const a = (i / 72) * Math.PI * 2;
-    const r = 3.35 + (i % 3) * 0.5;
-    const fx = Math.sin(a) * r, fz = Math.cos(a) * r;
-    if (i % 2 === 0) {
-      flowerBeds.push({ pos: new THREE.Vector3(fx, 0.13, fz), sx: 0.62, sy: 0.26, sz: 0.62, ry: a, color: '#4a7a4e' });
+  // 花壇は噴水周りの四つの弧に分け、公園区画ごとに遅延ロードする。
+  // 東西南北の歩行線を開け、株ごとに種類・茎の曲がり・花の向き・
+  // 高さを決定的にばらつかせる。花の局所+Y軸を顔・杯・穂の向きとし、
+  // 真上には向けず、茎先で横向きから斜め下向きへ自然に傾ける。
+  if (cell.parkQuadrant) {
+    const palettes = [
+      ['#ffffff', '#f28bb4', '#ffd166'],
+      ['#e86a92', '#f2c94c', '#c94f6d'],
+      ['#c39bd3', '#7a6ac9', '#f28bb4'],
+      ['#8a7ad8', '#6a5ac9', '#b8a8e8'],
+    ];
+    const hash = (n) => {
+      let x = (Math.trunc(n) * 1103515245 + 12345) >>> 0;
+      x ^= x >> 13; x = Math.imul(x, 1274126177) >>> 0; x ^= x >> 16;
+      return (x % 10000) / 10000;
+    };
+    let plantIndex = 0;
+    for (let arc = 0; arc < 4; arc++) {
+      for (let j = 0; j < 30; j++, plantIndex++) {
+        const i = plantIndex;
+        const h1 = hash(i * 17 + 3), h2 = hash(i * 29 + 11);
+        const h3 = hash(i * 43 + 7), h4 = hash(i * 59 + 19);
+        const a = arc * Math.PI / 2 + Math.PI / 4 +
+          (j / 29 - 0.5) * 1.08 + (h1 - 0.5) * 0.05;
+        const r = 4.65 + (j % 3) * 0.52 + (h2 - 0.5) * 0.22;
+        const fx = Math.sin(a) * r, fz = Math.cos(a) * r;
+        if ((fx < 0) !== (cell.parkQuadrant.x < 0) ||
+            (fz < 0) !== (cell.parkQuadrant.z < 0)) continue;
+        const kind = (arc + j + (h3 > 0.72 ? 1 : 0)) % 4;
+        const stemKind = i % 3;
+        const bend = [0.05, 0.13, 0.22][stemKind];
+        const stemH = kind === 3 ? 0.72 + h4 * 0.24
+          : 0.48 + h4 * 0.30;
+        const leanDir = a + (h1 - 0.5) * 2.4;
+        const lean = 0.08 + h2 * 0.30;
+        // 茎ジオメトリの先端 (bend, stemH) を同じ回転で移し、
+        // 花の付け根を茎先から浮かせない。
+        const stemTipOut = bend * Math.cos(lean) +
+          stemH * Math.sin(lean);
+        const topX = fx + Math.sin(leanDir) * stemTipOut;
+        const topZ = fz + Math.cos(leanDir) * stemTipOut;
+        const topY = 0.14 - bend * Math.sin(lean) +
+          stemH * Math.cos(lean);
+        if (j % 2 === 0) {
+          flowerBeds.push({
+            pos: new THREE.Vector3(fx, 0.10, fz),
+            sx: 0.72 + h3 * 0.25, sy: 0.20, sz: 0.72 + h1 * 0.25,
+            ry: a + h2, color: h3 > 0.5 ? '#527a4a' : '#456f42',
+          });
+        }
+        flowerStems[stemKind].push({
+          pos: new THREE.Vector3(fx, 0.14, fz),
+          sx: 1, sy: stemH, sz: 1,
+          ry: leanDir - Math.PI / 2, rz: -lean, order: 'YXZ',
+          color: kind === 3 ? '#5e7a52' : '#4e7a46',
+        });
+        // 茎の途中と株元から、向きと垂れ方の違う葉を出す。
+        for (let leafIndex = 0; leafIndex < 3; leafIndex++) {
+          const lh = hash(i * 71 + leafIndex * 13 + 5);
+          const leafY = leafIndex === 2 ? 0.20
+            : 0.24 + stemH * (0.22 + leafIndex * 0.24);
+          const leafDir = leanDir + (leafIndex - 1) * 1.55 +
+            (lh - 0.5) * 0.7;
+          flowerLeaves.push({
+            pos: new THREE.Vector3(
+              fx + Math.sin(leafDir) * 0.035, leafY,
+              fz + Math.cos(leafDir) * 0.035),
+            sx: 0.82 + lh * 0.45, sy: 1, sz: 1,
+            ry: leafDir - Math.PI / 2,
+            rz: -0.18 - lh * 0.42, order: 'YXZ',
+            color: lh > 0.5 ? '#5e9455' : '#6fa862',
+          });
+        }
+        // 鉛直からの傾き。マーガレットは横向き前後、チューリップは
+        // 斜めに傾いた杯、パンジーは横から斜め下向き、ラベンダーは
+        // 斜めに倒れた穂にする。どの種類も真上には向けない。
+        const headTilt = kind === 0 ? 1.12 + h3 * 0.48
+          : kind === 1 ? 0.48 + h3 * 0.42
+          : kind === 2 ? 1.35 + h3 * 0.55
+          : 0.62 + h3 * 0.55;
+        const headDir = leanDir + (h4 - 0.5) * 1.05;
+        const headRoll = (h2 - 0.5) * 0.22;
+        const headScale = 0.92 + h1 * 0.38;
+        // Euler YXZ で ry=headDir、rx=headTilt とすると、局所+Y軸が
+        // headDir 方位へ headTilt だけ倒れた向きになる。
+        flowerHeads[kind].push({
+          pos: new THREE.Vector3(topX, topY, topZ),
+          sx: headScale, sy: headScale, sz: headScale,
+          ry: headDir, rx: headTilt, rz: headRoll,
+          order: 'YXZ',
+          color: palettes[kind][i % palettes[kind].length],
+        });
+        if (kind !== 3) {
+          const faceOut = 0.026 * headScale;
+          flowerCenters.push({
+            pos: new THREE.Vector3(
+              topX + Math.sin(headDir) * Math.sin(headTilt) * faceOut,
+              topY + Math.cos(headTilt) * faceOut,
+              topZ + Math.cos(headDir) * Math.sin(headTilt) * faceOut),
+            sx: headScale, sy: headScale, sz: headScale,
+            ry: headDir, rx: headTilt, rz: headRoll, order: 'YXZ',
+            color: kind === 2 ? '#f2c94c' : '#d99a35',
+          });
+        }
+        if (i % 10 === 9) yield;
+      }
     }
-    const headY = 0.5 + (i % 4) * 0.035;
-    flowerStems.push({ pos: new THREE.Vector3(fx, 0.3, fz), sx: 0.04, sy: 0.36, sz: 0.04, color: '#4e7a46' });
-    // 茎から出る葉2枚
-    for (const ls of [-1, 1]) {
-      flowerLeaves.push({
-        pos: new THREE.Vector3(fx + ls * 0.09, 0.3, fz),
-        sx: 1, sy: 1, sz: 1, ry: a + ls * 0.9, rz: ls * -0.7,
-        color: ls < 0 ? '#5e9455' : '#6fa862',
-      });
-    }
-    // 花びら6枚の花頭 (種類で色と大きさが変わる) + 中心
-    const kind = i % 3;
-    flowers.push({
-      pos: new THREE.Vector3(fx, headY, fz),
-      sx: kind === 0 ? 1.15 : kind === 1 ? 0.9 : 1.0,
-      sy: 1, sz: kind === 0 ? 1.15 : kind === 1 ? 0.9 : 1.0,
-      ry: a, color: flowerColors[i % flowerColors.length],
-    });
-    flowerCenters.push({
-      pos: new THREE.Vector3(fx, headY + 0.015, fz),
-      sx: 1, sy: 1, sz: 1, ry: a,
-      color: kind === 1 ? '#8a5a2e' : '#f2c94c',
-    });
-    if (i % 12 === 11) yield;
   }
   yield;
 
@@ -5527,19 +5864,19 @@ function* buildTownFurniture(cell) {
   }), white, lampCap);
   yield;
   // 水たまり (雨・雪のあとに現れる)
-  if (cell.isCentral) {
-    const rnd = seededRandom(24680);
+  if (cell.parkQuadrant) {
+    const rnd = seededRandom(24680 +
+      (cell.parkQuadrant.x > 0 ? 10 : 0) +
+      (cell.parkQuadrant.z > 0 ? 20 : 0));
     const puddleGeo = sharedGeo('puddle', () => new THREE.CircleGeometry(0.5, 20));
-    for (const street of TOWN_STREETS) {
-      for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 5; i++) {
         const puddle = new THREE.Mesh(puddleGeo, sharedPuddleMat());
         puddle.rotation.x = -Math.PI / 2;
-        puddle.position.set(-42 + rnd() * 84, 0.035,
-          street.z + (rnd() - 0.5) * ((street.roadWidth || 6.4) - 1));
+        puddle.position.set(cell.center.x + (rnd() - 0.5) * 18, 0.035,
+          cell.center.z + (rnd() - 0.5) * 12);
         puddle.scale.set(1.6 + rnd() * 2.6, 0.9 + rnd() * 1.4, 1);
         puddle.renderOrder = 2;
         g.add(puddle);
-      }
     }
   }
   addInstanced(g, unitBoxGeo(),
@@ -5547,38 +5884,32 @@ function* buildTownFurniture(cell) {
   yield;
   addInstanced(g, unitBoxGeo(), white, benchLegs);
   yield;
-  addInstanced(g, sharedGeo('flower-bed', () => new THREE.IcosahedronGeometry(0.55, 1)),
-    surfaceMaterial(THREE, 'hedgeleaf', { instanced: true }), flowerBeds);
+  addInstanced(g, sharedGeo('flower-bed', () => {
+    const geo = new THREE.IcosahedronGeometry(0.55, 1);
+    geo.scale(1, 0.42, 1);
+    return geo;
+  }), surfaceMaterial(THREE, 'hedgeleaf', { instanced: true }), flowerBeds);
   yield;
-  addInstanced(g, unitBoxGeo(), white, flowerStems);
-  yield;
-  addInstanced(g, sharedGeo('flower-petals', () => {
-    // 花びら6枚: 潰した球を放射状に並べ、先を少し上げる
-    const parts = [];
-    for (let k = 0; k < 6; k++) {
-      const petal = new THREE.SphereGeometry(0.085, 10, 8);
-      petal.scale(1, 0.32, 0.62);
-      petal.translate(0.085, 0, 0);
-      petal.rotateZ(0.28);
-      petal.rotateY((k / 6) * Math.PI * 2);
-      parts.push(petal);
-    }
-    return mergeGeometries(parts);
-  }), white, flowers);
-  yield;
+  const flowerMat = sharedMat('#ffffff', { side: THREE.DoubleSide });
+  for (let stemKind = 0; stemKind < flowerStems.length; stemKind++) {
+    const bend = [0.05, 0.13, 0.22][stemKind];
+    addInstanced(g, sharedGeo('flower-stem-' + stemKind,
+      () => flowerStemGeometry(bend)), white, flowerStems[stemKind]);
+    yield;
+  }
+  for (let kind = 0; kind < flowerHeads.length; kind++) {
+    addInstanced(g, sharedGeo('flower-head-' + kind,
+      () => flowerHeadGeometry(kind)), flowerMat, flowerHeads[kind]);
+    yield;
+  }
   addInstanced(g, sharedGeo('flower-center', () => {
-    const geo = new THREE.SphereGeometry(0.05, 12, 8);
-    geo.scale(1, 0.55, 1);
+    const geo = new THREE.SphereGeometry(0.055, 12, 8);
+    geo.scale(1, 0.58, 1);
     return geo;
   }), white, flowerCenters);
   yield;
-  addInstanced(g, sharedGeo('flower-leaf', () => {
-    const geo = new THREE.ConeGeometry(0.055, 0.24, 8);
-    geo.scale(1, 1, 0.32);
-    geo.rotateZ(-Math.PI / 2.4);
-    geo.translate(0.1, 0.02, 0);
-    return geo;
-  }), white, flowerLeaves);
+  addInstanced(g, sharedGeo('flower-leaf', flowerLeafGeometry),
+    flowerMat, flowerLeaves);
   yield;
   return g;
 }
@@ -5605,7 +5936,7 @@ function refreshScene() {
 }
 function spawnTown() {
   if (tour.active) stopTour('');
-  player.pos.set(0, 0, 4.4);
+  player.pos.set(0, 0, 12);
   showTown(player.pos);
   player.yaw = Math.PI; camYaw = Math.PI; camPitch = 0.3;
   placeNpcs();
@@ -5948,7 +6279,7 @@ const NPC_DEFS = [
     lines: [
       'こんにちは！案内役のミカです。街の歩き方を説明しますね。',
       '移動はWASDキーか左のジョイスティック、視点はドラッグか右のジョイスティックです。',
-      'ここは街です。中央広場と5つの通りに家が並んでいます。家に入ると展示が見られます。',
+      'ここは街です。中央公園と5つの通りに家が並んでいます。家に入ると展示が見られます。',
       '額縁をクリックすると展示の詳細とリンクが開きます。',
       '左上の表示が今いる場所です。メニューボタンで家の一覧や屋台へ行けます。',
       '自分の家では、設定ボタンから展示・BGM・看板・家具・外観を変えられます。',
@@ -6024,7 +6355,7 @@ function queueNpcs() {
 }
 function placeNpcs() {
   npcs.forEach((npc, i) => {
-    if (viewMode === 'town') npc.pos.set(i === 0 ? 4.5 : -5.5, 0, 3.2);
+    if (viewMode === 'town') npc.pos.set(i === 0 ? 5.5 : -6.5, 0, 7.4);
     else npc.pos.set(i === 0 ? 4.5 : -5.5, 0, currentFloor <= 5 ? 11 : 9);
     npc.target = null; npc.wait = 1 + i;
   });
@@ -6037,10 +6368,11 @@ function updateNpcs(dt, t) {
     else {
       if (!npc.target) {
         if (viewMode === 'town') {
-          // 中央広場と中央通りを歩く (噴水は避ける)
-          let tx = (Math.random() * 2 - 1) * 17;
-          let tz = (Math.random() * 2 - 1) * 4.6;
-          if (Math.hypot(tx, tz) < 4) tx += tx >= 0 ? 6 : -6;
+          // 中央公園と中央通りを歩く (噴水は避ける)
+          const ta = Math.random() * Math.PI * 2;
+          const tr = 11 + Math.random() * 6;
+          let tx = Math.sin(ta) * tr;
+          let tz = Math.cos(ta) * Math.min(tr, 15.5);
           npc.target = new THREE.Vector3(tx, 0, tz);
         } else {
           const a = Math.random() * Math.PI * 2;
@@ -6084,31 +6416,59 @@ function updateNpcs(dt, t) {
    両脇の小さな手・底の小さな足と水色グレーの陰・角やくびれなし) を守る。
    位置はサーバー時刻から決まる決定論的な巡回で、全員の画面で同じ場所。
    DBには書き込まない。生成は初期表示の後に順次ロードへ積む。 */
-function walkerBodyGeometry(kind) {
-  // 回転体プロファイル: おもちさんは卵型、マシュマロは底の閉じた円筒
-  const pts = [];
-  if (kind === 'marshmallow') {
-    const prof = [
-      [0.001, 0.02], [0.30, 0.02], [0.40, 0.06], [0.44, 0.16],
-      [0.45, 0.42], [0.44, 0.66], [0.40, 0.80], [0.30, 0.90],
-      [0.16, 0.96], [0.001, 0.98],
-    ];
-    for (const [x, y] of prof) pts.push(new THREE.Vector2(x, y));
-  } else {
-    const prof = [
-      [0.001, 0.03], [0.26, 0.03], [0.42, 0.08], [0.50, 0.20],
-      [0.53, 0.38], [0.52, 0.58], [0.47, 0.76], [0.37, 0.90],
-      [0.22, 0.99], [0.001, 1.03],
-    ];
-    for (const [x, y] of prof) pts.push(new THREE.Vector2(x, y));
+function omochiBodyGeometry() {
+  // デザイン画どおり高さと幅がほぼ同じ丸い体にし、底の左右だけを
+  // 同じ表面のまま下へ膨らませて足にする。体を持ち上げて下に
+  // 別部品の球を置く形にはせず、輪郭が足まで一続きにつながる。
+  const prof = [
+    [0.001, 0.12], [0.10, 0.115], [0.20, 0.112], [0.30, 0.125],
+    [0.38, 0.17], [0.435, 0.27], [0.46, 0.42], [0.455, 0.58],
+    [0.42, 0.75], [0.35, 0.88], [0.23, 0.97], [0.001, 1.01],
+  ];
+  const spline = new THREE.SplineCurve(
+    prof.map(([x, y]) => new THREE.Vector2(x, y)));
+  const geo = new THREE.LatheGeometry(spline.getPoints(64), 72);
+  const pos0 = geo.attributes.position;
+  for (let i = 0; i < pos0.count; i++) {
+    const x = pos0.getX(i), y = pos0.getY(i), z = pos0.getZ(i);
+    const d = Math.hypot((Math.abs(x) - 0.22) / 0.14, z / 0.22);
+    const lobe = THREE.MathUtils.smoothstep(1 - d, 0, 0.65);
+    const bottom = THREE.MathUtils.clamp((0.30 - y) / 0.18, 0, 1);
+    pos0.setY(i, y - 0.105 * lobe * bottom * bottom);
   }
-  return new THREE.LatheGeometry(pts, 48);
+  geo.computeVertexNormals();
+  // 下部と足だけ青灰色へ寄せる。別メッシュを重ねない。
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const white = new THREE.Color('#ffffff');
+  const shade = new THREE.Color('#b9c9cf');
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    const k = THREE.MathUtils.clamp((0.24 - y) / 0.20, 0, 1);
+    c.copy(white).lerp(shade, k * 0.72);
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+function walkerBodyGeometry(kind) {
+  if (kind === 'omochi') return omochiBodyGeometry();
+  // マシュマロは底の閉じた円筒
+  const prof = [
+    [0.001, 0.02], [0.30, 0.02], [0.40, 0.06], [0.44, 0.16],
+    [0.45, 0.42], [0.44, 0.66], [0.40, 0.80], [0.30, 0.90],
+    [0.16, 0.96], [0.001, 0.98],
+  ];
+  return new THREE.LatheGeometry(
+    prof.map(([x, y]) => new THREE.Vector2(x, y)), 48);
 }
 function buildWalker(kind, bodyColor) {
   const g = new THREE.Group();
   const bodyGeo = walkerBodyGeometry(kind);
   const bodyMat = new THREE.MeshStandardMaterial({
     color: bodyColor, roughness: 0.85, metalness: 0,
+    vertexColors: kind === 'omochi',
   });
   const body = new THREE.Mesh(bodyGeo, bodyMat);
   body.castShadow = true;
@@ -6120,22 +6480,25 @@ function buildWalker(kind, bodyColor) {
   outline.scale.set(1.045, 1.03, 1.045);
   outline.position.y = -0.008;
   g.add(outline);
-  // 底の水色グレーの陰 (下部だけ薄く重ねる)
-  const shadeGeo = new THREE.LatheGeometry([
-    new THREE.Vector2(0.001, 0.035), new THREE.Vector2(0.27, 0.035),
-    new THREE.Vector2(0.43, 0.085), new THREE.Vector2(0.505, 0.20),
-    new THREE.Vector2(0.525, 0.30),
-  ], 28);
-  const shade = new THREE.Mesh(shadeGeo, new THREE.MeshStandardMaterial({
-    color: '#b9c9cf', roughness: 0.9, transparent: true, opacity: 0.55,
-  }));
-  shade.scale.set(1.012, 1, 1.012);
-  g.add(shade);
+  // おもちさんの下部の青灰色は一体形状の頂点色で出す。
+  // マシュマロだけ底の陰を薄く重ねる。
+  if (kind === 'marshmallow') {
+    const shadeProf = [[0.001, 0.025], [0.31, 0.025], [0.41, 0.065],
+      [0.45, 0.16], [0.455, 0.28]];
+    const shadeGeo = new THREE.LatheGeometry(
+      shadeProf.map(([x, y]) => new THREE.Vector2(x, y)), 28);
+    const shade = new THREE.Mesh(shadeGeo, new THREE.MeshStandardMaterial({
+      color: '#b9c9cf', roughness: 0.9, transparent: true, opacity: 0.55,
+    }));
+    shade.scale.set(1.012, 1, 1.012);
+    g.add(shade);
+  }
   const dark = new THREE.MeshStandardMaterial({ color: '#303030', roughness: 0.6 });
   // 点目
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 8), dark);
-    eye.position.set(side * 0.17, 0.66, 0.475);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), dark);
+    eye.position.set(side * 0.155, 0.67,
+      kind === 'omochi' ? 0.452 : 0.475);
     eye.scale.z = 0.55;
     g.add(eye);
     // ピンクほっぺ
@@ -6143,15 +6506,20 @@ function buildWalker(kind, bodyColor) {
       new THREE.MeshStandardMaterial({
         color: '#f6c9d4', roughness: 1, transparent: true, opacity: 0.9,
       }));
-    cheek.position.set(side * 0.30, 0.56, 0.42);
-    cheek.scale.set(1, 0.62, 0.35);
+    cheek.position.set(side * (kind === 'omochi' ? 0.265 : 0.30), 0.57,
+      kind === 'omochi' ? 0.43 : 0.42);
+    cheek.scale.set(0.9, 0.55, kind === 'omochi' ? 0.16 : 0.28);
     cheek.rotation.y = side * 0.5;
     g.add(cheek);
     // 両脇の小さな手
-    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.14, 4, 10),
-      bodyMat);
-    arm.position.set(side * 0.52, 0.42, 0.02);
-    arm.rotation.z = side * 0.5;
+    const armMat = new THREE.MeshStandardMaterial({
+      color: bodyColor, roughness: 0.85, metalness: 0,
+    });
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(
+      kind === 'omochi' ? 0.055 : 0.075,
+      kind === 'omochi' ? 0.09 : 0.14, 4, 10), armMat);
+    arm.position.set(side * (kind === 'omochi' ? 0.445 : 0.52), 0.45, 0.02);
+    arm.rotation.z = side * 0.36;
     arm.castShadow = true;
     arm.name = side < 0 ? 'armL' : 'armR';
     g.add(arm);
@@ -6161,25 +6529,26 @@ function buildWalker(kind, bodyColor) {
     armOutline.scale.setScalar(1.18);
     armOutline.name = arm.name + 'Outline';
     g.add(armOutline);
-    // 底の小さな足 (輪郭と一体化した突起)。体の下に埋めず、
-    // 前下へ突き出して正面・横から見える形にする。
-    const foot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 12),
-      bodyMat);
-    foot.position.set(side * 0.24, 0.055, 0.40);
-    foot.scale.set(1.05, 0.52, 1.45);
-    foot.castShadow = true;
-    foot.name = side < 0 ? 'footL' : 'footR';
-    g.add(foot);
-    const footOutline = new THREE.Mesh(foot.geometry, outline.material);
-    footOutline.position.copy(foot.position);
-    footOutline.scale.set(1.16, 0.60, 1.58);
-    footOutline.name = foot.name + 'Outline';
-    g.add(footOutline);
+    // おもちさんの足は一体形状の輪郭に含まれているため、別部品は置かない。
+    if (kind === 'marshmallow') {
+      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12),
+        bodyMat);
+      foot.position.set(side * 0.235, 0.07, 0);
+      foot.scale.set(0.72, 0.72, 0.84);
+      foot.castShadow = true;
+      foot.name = side < 0 ? 'footL' : 'footR';
+      g.add(foot);
+      const footOutline = new THREE.Mesh(foot.geometry, outline.material);
+      footOutline.position.copy(foot.position);
+      footOutline.scale.set(0.84, 0.82, 0.96);
+      footOutline.name = foot.name + 'Outline';
+      g.add(footOutline);
+    }
   }
   // 小さな口 (弧)
   const mouth = new THREE.Mesh(
     new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI), dark);
-  mouth.position.set(0, 0.60, 0.54);
+  mouth.position.set(0, 0.61, kind === 'omochi' ? 0.465 : 0.54);
   mouth.rotation.z = Math.PI;
   g.add(mouth);
   g.userData.walkerKind = kind;
@@ -6259,10 +6628,10 @@ function updateWalkers(dt, t) {
         ['footLOutline', 1], ['footROutline', -1]]) {
       const foot = walker.avatar.getObjectByName(name);
       if (foot) {
-        foot.position.z = 0.40 +
-          (at.moving ? Math.sin(at.phase) * 0.09 * sign : 0);
-        foot.position.y = 0.055 +
-          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.035 : 0);
+        foot.position.z = at.moving
+          ? Math.sin(at.phase) * 0.012 * sign : 0;
+        foot.position.y = 0.07 +
+          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.012 : 0);
       }
     }
     // 近づいたら挨拶 (会話前提の説明はしない)
@@ -6294,7 +6663,8 @@ const PLAYER_R = 0.35;
 function canMoveTown(to) {
   if (to.x < TOWN_BOUNDS.minX || to.x > TOWN_BOUNDS.maxX ||
       to.z < TOWN_BOUNDS.minZ || to.z > TOWN_BOUNDS.maxZ) return false;
-  if (Math.hypot(to.x, to.z) < 3.05) return false; // 噴水
+  if (Math.hypot(to.x - TOWN_PLAZA.x, to.z - TOWN_PLAZA.z) <
+      TOWN_PLAZA.fountainRadius) return false; // 噴水
   for (const stall of TOWN_STALLS) {
     if (Math.hypot(to.x - stall.x, to.z - stall.z) < 1.25) return false;
   }
@@ -6497,8 +6867,9 @@ function detectLocation() {
       return { kind: 'building', id: best.id,
         label: best.address + ' ' + houseNameOf(state.rooms[best.id], best.id) };
     }
-    if (Math.abs(p.x) < 20 && Math.abs(p.z) < 7) {
-      return { kind: 'plaza', id: null, label: '中央広場' };
+    if (Math.abs(p.x - TOWN_PLAZA.x) < TOWN_PLAZA.halfX &&
+        Math.abs(p.z - TOWN_PLAZA.z) < TOWN_PLAZA.halfZ) {
+      return { kind: 'plaza', id: null, label: '中央公園' };
     }
     let street = TOWN_STREETS[0], sd = 1e9;
     for (const st of TOWN_STREETS) {
@@ -6858,9 +7229,9 @@ function buildTownTourSteps() {
       firstPerson: tour.prevFirstPerson,
     }));
   };
-  steps.push(tourStep(new THREE.Vector3(0, 0, 4.4), {
+  steps.push(tourStep(new THREE.Vector3(0, 0, 12), {
     lookAt: new THREE.Vector3(0, 1.6, 0), firstPerson: tour.prevFirstPerson,
-    label: '中央広場',
+    label: '中央公園',
   }));
   let prevPlot = null;
   for (const plot of TOWN_PLOTS) {
@@ -6969,9 +7340,9 @@ function buildTownTourSteps() {
     steps.push(tourStep(new THREE.Vector3(-24, 0, 0), { firstPerson: tour.prevFirstPerson }));
     steps.push(tourStep(new THREE.Vector3(24, 0, 0), { firstPerson: tour.prevFirstPerson }));
   }
-  steps.push(tourStep(new THREE.Vector3(0, 0, 4.4), {
+  steps.push(tourStep(new THREE.Vector3(0, 0, 12), {
     lookAt: new THREE.Vector3(0, 1.6, 0), firstPerson: tour.prevFirstPerson,
-    label: '中央広場に戻りました',
+    label: '中央公園に戻りました',
   }));
   return steps;
 }
@@ -7232,7 +7603,7 @@ function fillPlaceMenu(body) {
       .map((pl) => pl.num);
     if (viewMode === 'town') {
       body.innerHTML =
-        '<p class="muted">中央広場と通りに' + TOWN_PLOTS.length + '棟の家が並んでいます。' +
+        '<p class="muted">中央公園と通りに' + TOWN_PLOTS.length + '棟の家が並んでいます。' +
         '家に入ると展示室になります。南北の端は拡張予定地です。' +
         '広場では入居した家のBGMが順番に流れます。</p>' +
         (occupied.length ? '<p>入居中: ' + occupied.map((n) => {
@@ -7368,7 +7739,7 @@ addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
 function openElevator() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   let html = '<div class="btn-row" style="margin-bottom:12px">' +
-    '<button class="btn primary" id="elevatorTown">街へ行く（中央広場）</button>' +
+    '<button class="btn primary" id="elevatorTown">街へ行く（中央公園）</button>' +
     '<button class="btn" id="elevatorBuildings">家一覧</button></div>' +
     '<p class="muted">展示室ビル:</p><div class="floor-grid">';
   for (let f = 1; f <= 10; f++) {
@@ -7388,7 +7759,7 @@ function openElevator() {
   if (!any) html += '<p class="muted">入居中の部屋はまだありません。</p>';
   html += '</div>';
   openModal('移動', html);
-  $('elevatorTown').addEventListener('click', () => { closeModal(); spawnTown(); toast('街の中央広場に移動しました'); });
+  $('elevatorTown').addEventListener('click', () => { closeModal(); spawnTown(); toast('街の中央公園に移動しました'); });
   $('elevatorBuildings').addEventListener('click', openBuildingList);
   $('modalBody').querySelectorAll('[data-floor]').forEach((b) =>
     b.addEventListener('click', () => { closeModal(); spawnHall(Number(b.dataset.floor)); toast(b.dataset.floor + 'F に移動しました'); }));
@@ -7399,7 +7770,7 @@ $('btnElevator').addEventListener('click', openElevator);
 $('btnTown').addEventListener('click', () => {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   if (viewMode === 'town') { spawnHall(currentFloor); toast('展示室ビルに移動しました'); }
-  else { spawnTown(); toast('街の中央広場に移動しました'); }
+  else { spawnTown(); toast('街の中央公園に移動しました'); }
 });
 
 function openExhibit(ref) {
@@ -7437,7 +7808,7 @@ function openHelp() {
     '<p><b>今の場所</b>: 左上に半透明で表示されます。メニューボタンで家の一覧・屋台へ行けます。</p>' +
     '<p><b>展示</b>: 家に入って額縁をクリックすると詳細とリンクが開きます。広場と市場レーンの屋台にも展示があります。</p>' +
     '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある家を順に眺めます。手動操作で停止します。</p>' +
-    '<p><b>街</b>: 中央広場と5つの通りに家が並んでいます。住所は家の看板とメニューに出ます。南北の端は拡張予定地です。</p>' +
+    '<p><b>街</b>: 中央公園と5つの通りに家が並んでいます。住所は家の看板とメニューに出ます。南北の端は拡張予定地です。</p>' +
     '<p><b>家を持つ</b>: Googleログインすると、地図から空き家を選んで自分の家を持てます (1アカウント1家)。</p>' +
     '<p><b>BGM</b>: 家に入るとその家のBGM、広場では入居した家のBGMが順番に流れます。音量は上部スライダー。</p>' +
     '<p><b>チャット</b>: 左下のチャットボタン。近くにいるユーザーに届きます。案内役は会話ではなく、近づくと使い方を説明します。</p>' +
@@ -8651,7 +9022,7 @@ function npcReply(text) {
   if (/アバター|着せ替え|顔|うさみみ|猫耳|王冠|髪型/.test(t))
     return '上部のアバターボタンで名前・顔・髪型・服を設定できます。頭・眼鏡・耳・首・持ち物は部位ごとに付け替えられます。';
   if (/街|家|建物|住所|広場|通り|屋台|外観|屋根|増築/.test(t))
-    return '街は中央広場と通りに家が並んでいます。家に入ると展示室になり、看板クリックやメニューの家一覧から住所と入居情報が見られます。南北の端は拡張予定地です。広場と市場レーンには屋台の展示もあります。';
+    return '街は中央公園と通りに家が並んでいます。家に入ると展示室になり、看板クリックやメニューの家一覧から住所と入居情報が見られます。南北の端は拡張予定地です。広場と市場レーンには屋台の展示もあります。';
   if (/部屋|room|へろん|直リンク|リンク/.test(t))
     return '中央通り8番地が「へろんの家」です。家一覧から直接行けます。入居した家の直リンクを開くと、その家の中に直接入ります。';
   if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
@@ -8659,7 +9030,7 @@ function npcReply(text) {
   if (/展示|作品|額縁|クリック/.test(t))
     return '額縁をクリックすると展示の詳細とリンクが開きます。';
   if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))
-    return '今は街だけです。中央広場と5つの通りに家が並び、屋台の展示もあります。増築した家は中の階段で上の階へ行けます。';
+    return '今は街だけです。中央公園と5つの通りに家が並び、屋台の展示もあります。増築した家は中の階段で上の階へ行けます。';
   if (/ありがとう|thanks/.test(t))
     return 'どういたしまして。近づくと案内役が使い方を順番に説明します。';
   return '案内役は会話ではなくシステム説明専用です。「移動」「巡回」「チャット」「保存」「アバター」「BGM」「家」のような言葉で説明します。';
@@ -8857,10 +9228,13 @@ function drawMinimap(t) {
       mm.fillRect(mx(TOWN_BOUNDS.minX), mz(st.z - rw / 2),
         (TOWN_BOUNDS.maxX - TOWN_BOUNDS.minX) * sx, rw * sz);
     }
-    mm.fillStyle = '#f7e8bd';
-    mm.beginPath(); mm.arc(mx(0), mz(0), 7 * sx, 0, 7); mm.fill();
+    mm.fillStyle = '#9fce82';
+    mm.fillRect(mx(TOWN_PLAZA.x - TOWN_PLAZA.halfX),
+      mz(TOWN_PLAZA.z - TOWN_PLAZA.halfZ),
+      TOWN_PLAZA.halfX * 2 * sx, TOWN_PLAZA.halfZ * 2 * sz);
     mm.fillStyle = '#8ec9e8';
-    mm.beginPath(); mm.arc(mx(0), mz(0), 2.4 * sx, 0, 7); mm.fill();
+    mm.beginPath(); mm.arc(mx(TOWN_PLAZA.x), mz(TOWN_PLAZA.z),
+      3.15 * sx, 0, 7); mm.fill();
     for (const plot of TOWN_PLOTS) {
       // 敷地 (庭) と家本体を分けて描く
       const lotTopZ = plot.z - plot.front.z * plot.lotBack;
@@ -9018,10 +9392,24 @@ function animate() {
   if (viewMode === 'town') {
     updateTownInteriors();
     if (townWater) {
-      townWater.position.y = 0.62 + Math.sin(performance.now() / 420) * 0.02;
-      townWater.rotation.z += dt * 0.2;
+      townWater.position.y = 0.64 + Math.sin(performance.now() / 420) * 0.012;
+      townWater.rotation.z += dt * 0.12;
     }
-    if (townOrb) townOrb.position.y = 2.55 + Math.sin(performance.now() / 650) * 0.08;
+    if (townFountain) {
+      const fu = townFountain.userData;
+      const ft = performance.now() / 1000;
+      if (fu.jets) fu.jets.rotation.y = Math.sin(ft * 0.35) * 0.018;
+      if (fu.jetMat) fu.jetMat.opacity = 0.66 + Math.sin(ft * 5.2) * 0.08;
+      if (fu.upperWater) {
+        fu.upperWater.position.y = 2.16 + Math.sin(ft * 2.4) * 0.008;
+      }
+      (fu.ripples || []).forEach((ripple, i) => {
+        const k = ((ft * 0.32 + i / 3) % 1 + 1) % 1;
+        const scale = 1 + k * 4.6;
+        ripple.scale.set(scale, scale, 1);
+        ripple.material.opacity = 0.42 * (1 - k);
+      });
+    }
   }
   updateRemoteUsers(dt, t);
   updateTownDoors(dt);

@@ -28,14 +28,20 @@ for (const street of TOWN_DISTRICTS[0].streets) {
   const row = plots.filter((p) => p.streetId === street.id);
   for (const p of row) {
     const dist = Math.abs(p.z - street.z);
-    assert.ok(Math.abs(dist - p.lotFront -
-      (street.roadWidth / 2 + street.sidewalkWidth)) < 1e-9, p.address);
+    const verge = dist - p.lotFront -
+      (street.roadWidth / 2 + street.sidewalkWidth);
+    if (street.id === 'chuo') {
+      assert.ok(Math.abs(verge - 8.8) < 1e-9, p.address + ' 公園側の余白');
+    } else {
+      assert.ok(Math.abs(verge) < 1e-9, p.address);
+    }
   }
 }
 // 背中合わせの区画は境界を分け合う (重ならない)
 const backEdge = (p) => p.z - p.front.z * p.lotBack;
-assert.ok(Math.abs(backEdge(plots.find((p) => p.address === '中央通り1番地')) -
-  backEdge(plots.find((p) => p.address === 'さくら通り2番地'))) < 1e-9);
+assert.ok(backEdge(plots.find((p) => p.address === '中央通り1番地')) >
+  backEdge(plots.find((p) => p.address === 'さくら通り2番地')),
+  '中央公園拡張後も背中合わせの敷地が重ならない');
 // 地区を足しても既存の住所・座標・対応は変わらない
 const withDistrict = buildTownPlots([...TOWN_DISTRICTS, {
   id: 'north', name: '北地区', origin: { x: 0, z: -110 },

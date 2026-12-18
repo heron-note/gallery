@@ -23,8 +23,14 @@ export const PLACEMENT_CLEARANCE = {
 };
 
 // streets: [{id,z,roadWidth,sidewalkWidth}], plots: buildTownPlots の結果,
-// stalls: [{x,z}], plazaRadius: 広場中央を開ける半径
-export function planStreetFurniture(streets, plots, stalls, plazaRadius) {
+// stalls: [{x,z}], plaza: 広場中央を開ける範囲
+export function planStreetFurniture(streets, plots, stalls, plaza) {
+  const plazaRect = plaza && typeof plaza === 'object' ? plaza : null;
+  const plazaRadius = plazaRect ? 0 : (plaza || 13);
+  const inPlaza = (pt) => plazaRect
+    ? Math.abs(pt.x) < plazaRect.halfX + 1.2 &&
+      Math.abs(pt.z) < plazaRect.halfZ + 1.2
+    : Math.hypot(pt.x, pt.z) < plazaRadius;
   const trees = [], lamps = [], benches = [];
   const gates = (plots || []).map((p) => ({
     x: p.x, z: p.z + p.front.z * (p.lotFront + 0.7),
@@ -45,7 +51,7 @@ export function planStreetFurniture(streets, plots, stalls, plazaRadius) {
       // 木: 区画境界寄りを優先しつつ、門から離れた候補だけを間隔を空けて選ぶ
       for (let x = -45.9; x <= 46; x += 2.55) {
         const pt = { x: Math.round(x * 100) / 100, z };
-        if (street.z === 0 && Math.hypot(pt.x, pt.z) < (plazaRadius || 13)) continue;
+        if (street.z === 0 && inPlaza(pt)) continue;
         if (!gateClear(pt, street, side, PLACEMENT_CLEARANCE.treeGate)) continue;
         // 木どうしの間隔は同じ通り・同じ側だけ (向かい側とは道を挟む)
         if (!clearOf(pt, trees.filter((t) => t.streetId === street.id && t.side === side),
@@ -56,7 +62,7 @@ export function planStreetFurniture(streets, plots, stalls, plazaRadius) {
       // 街灯: 木と門の両方から離れた候補だけを選ぶ (木と同座標にしない)
       for (let x = -45.05; x <= 45; x += 0.85) {
         const pt = { x: Math.round(x * 100) / 100, z };
-        if (street.z === 0 && Math.hypot(pt.x, pt.z) < (plazaRadius || 13)) continue;
+        if (street.z === 0 && inPlaza(pt)) continue;
         if (!gateClear(pt, street, side, PLACEMENT_CLEARANCE.lampGate)) continue;
         if (!clearOf(pt, trees, PLACEMENT_CLEARANCE.lampTree)) continue;
         if (!clearOf(pt, lamps.filter((l) => l.streetId === street.id && l.side === side),
@@ -66,10 +72,30 @@ export function planStreetFurniture(streets, plots, stalls, plazaRadius) {
       }
     }
   }
+  if (plazaRect && plazaRect.halfX >= 24) {
+    const parkTrees = [
+      [-19, -13], [-10, -8], [-17, -5], [-8, -14],
+      [19, -13], [10, -8], [17, -5], [8, -14],
+      [-19, 13], [-10, 8], [-17, 5], [-8, 14],
+      [19, 13], [10, 8], [17, 5], [8, 14],
+    ];
+    for (const [x, z] of parkTrees) {
+      trees.push({ x, z, streetId: 'chuo', side: z < 0 ? 'north' : 'south' });
+    }
+    const parkLamps = [
+      [-20, -10], [-12, -15], [12, -15], [20, -10],
+      [-20, 10], [-12, 15], [12, 15], [20, 10],
+      [-20, 0], [20, 0],
+    ];
+    for (const [x, z] of parkLamps) {
+      lamps.push({ x, z, streetId: 'chuo', side: z < 0 ? 'north' : 'south' });
+    }
+  }
   // ベンチ: 広場の周りに斜め配置し、噴水・花壇・門・街灯・木を避ける
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-    const pt = { x: Math.sin(a) * 6.6, z: Math.cos(a) * 6.6, ry: a + Math.PI };
+    const benchRadius = plazaRect ? (plazaRect.benchRadius || 9.3) : 6.6;
+    const pt = { x: Math.sin(a) * benchRadius, z: Math.cos(a) * benchRadius, ry: a + Math.PI };
     if (!clearOf(pt, lamps, PLACEMENT_CLEARANCE.lampBench)) continue;
     if (!clearOf(pt, trees, PLACEMENT_CLEARANCE.treeBench)) continue;
     if (!clearOf(pt, benches, PLACEMENT_CLEARANCE.benchBench)) continue;
@@ -236,26 +262,43 @@ export const doorAngleOf = (openness) =>
    サーバー時刻から位置が決まるので、全員の画面で同じ場所にいる。
    DBには書き込まない。経路は広場と歩道の上だけを通り、
    家・屋台・噴水・街灯・木にめり込まない。 */
+export function buildTownStallSpots() {
+  const spots = [];
+  for (let i = 0; i < 9; i++) {
+    spots.push({ x: 23.8, z: -12 + i * 3, rotY: -Math.PI / 2 });
+  }
+  for (let i = 0; i < 9; i++) {
+    spots.push({ x: -23.8, z: -12 + i * 3, rotY: Math.PI / 2 });
+  }
+  for (let i = 0; i < 13; i++) {
+    spots.push({ x: 43.5, z: -26 + i * 4.35, rotY: -Math.PI / 2 });
+  }
+  for (let i = 0; i < 13; i++) {
+    spots.push({ x: -43.5, z: -26 + i * 4.35, rotY: Math.PI / 2 });
+  }
+  return spots;
+}
+
 export const WALKER_ROUTES = {
-  // おもちさん: 中央広場をぐるっと回る (噴水 r=3.05 の外側)
+  // おもちさん: 中央公園をぐるっと回る (噴水と花壇の外側)
   omochi: {
     speed: 0.55, dwell: 2.5, phase: 0,
-    points: [[-13, 3.55], [13, 3.55], [17, 0], [13, -3.55], [-13, -3.55], [-17, 0]],
+    points: [[0, 10.5], [7.4, 7.4], [10.5, 0], [7.4, -7.4], [0, -10.5], [-7.4, -7.4], [-10.5, 0], [-7.4, 7.4]],
   },
   // マシュマロ緑: 中央通り北側 (屋台レーンの内側) を行き来する
   marshGreen: {
     speed: 0.5, dwell: 3, phase: 40, pingpong: true,
-    points: [[-34, 3.55], [34, 3.55]],
+    points: [[-34, 15.5], [34, 15.5]],
   },
   // マシュマロ赤: 中央通り南側 (屋台レーンの内側)
   marshRed: {
     speed: 0.48, dwell: 3, phase: 130, pingpong: true,
-    points: [[34, -3.55], [-34, -3.55]],
+    points: [[34, -15.5], [-34, -15.5]],
   },
   // マシュマロ黄: もみじ通り北側の歩道
   marshYellow: {
     speed: 0.46, dwell: 4, phase: 220, pingpong: true,
-    points: [[-30, 26.3], [30, 26.3]],
+    points: [[-30, 40.5], [30, 40.5]],
   },
 };
 // 時刻 tSec (サーバー時刻の秒) から位置と向きと歩行位相を決める。

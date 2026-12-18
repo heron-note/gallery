@@ -23,7 +23,7 @@ function layoutChecks() {
   const extended = [
     ...TOWN_DISTRICTS,
     {
-      id: 'north', name: '北地区', origin: { x: 0, z: -92 },
+      id: 'north', name: '北地区', origin: { x: 0, z: -116 },
       streets: [
         { id: 'kita', name: 'きた通り', z: 0, roomStart: 76, rowOffset: 8 },
         {

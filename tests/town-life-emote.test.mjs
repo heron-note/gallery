@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   PLACEMENT_CLEARANCE, planStreetFurniture, treeVariant, seasonalLeafColor,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
-  doorStepOpenness, doorAngleOf,
+  doorStepOpenness, doorAngleOf, buildTownStallSpots,
 } from '../public/town-life.js';
 import { buildTownPlots, TOWN_DISTRICTS } from '../public/town-layout.js';
 import {
@@ -18,14 +18,13 @@ import { sanitizeProfile } from '../api/_auth.js';
 
 const plots = buildTownPlots();
 const streets = TOWN_DISTRICTS[0].streets;
-// 屋台位置 (app.js buildTownStalls と同じ配置)
-const stalls = [];
-for (let i = 0; i < 9; i++) stalls.push({ x: -40.8 + i * 10.2, z: -4.8 });
-for (let i = 0; i < 8; i++) stalls.push({ x: -35.7 + i * 10.2, z: 4.8 });
-for (const lx of [-43.5, 43.5]) {
-  for (let i = 0; i < 15; i++) stalls.push({ x: lx, z: -66 + i * 9.4 });
-}
-const plan = planStreetFurniture(streets, plots, stalls, 13);
+const stalls = buildTownStallSpots();
+assert.equal(stalls.length, 44);
+const plan = planStreetFurniture(streets, plots, stalls,
+  Object.assign({ benchRadius: 13 }, TOWN_DISTRICTS[0].plaza));
+assert.ok(plan.benches.every((b) => Math.hypot(b.x, b.z) > 12.9));
+assert.equal(plan.trees.filter((t) => Math.abs(t.x) <= 26 && Math.abs(t.z) <= 18.1).length, 16);
+assert.equal(plan.lamps.filter((t) => Math.abs(t.x) <= 26 && Math.abs(t.z) <= 18.1).length, 10);
 assert.ok(plan.trees.length > 40, 'trees ' + plan.trees.length);
 assert.ok(plan.lamps.length > 20, 'lamps ' + plan.lamps.length);
 assert.ok(plan.benches.length >= 6, 'benches ' + plan.benches.length);
