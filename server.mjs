@@ -12,6 +12,8 @@ import multiHandler from './api/multi.js';
 import profileHandler from './api/profile.js';
 import configHandler from './api/config.js';
 import accountsHandler from './api/accounts.js';
+import mcpHandler from './api/mcp.js';
+import facebookHandler from './api/facebook.js';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), 'public');
 const port = Number(process.env.PORT || 3000);
@@ -32,6 +34,8 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/profile') { await profileHandler(req, res); return; }
   if (url.pathname === '/api/config') { configHandler(req, res); return; }
   if (url.pathname === '/api/accounts') { await accountsHandler(req, res); return; }
+  if (url.pathname === '/api/mcp') { await mcpHandler(req, res); return; }
+  if (url.pathname === '/api/facebook') { await facebookHandler(req, res); return; }
   let path = decodeURIComponent(url.pathname);
   if (path === '/') path = '/index.html';
   const file = normalize(join(root, path));

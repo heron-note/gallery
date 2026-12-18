@@ -6,6 +6,9 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import { accountHashOf } from './_store.js';
+import {
+  AVATAR_CATALOG, normalizeAvatarCatalog, normalizeEmoteOrder,
+} from '../public/avatar-catalog.js';
 
 export function send(res, status, obj) {
   if (typeof res.status === 'function' && typeof res.json === 'function') {
@@ -161,13 +164,8 @@ export function isSuperuserClaims(provider, claims) {
 }
 
 /* ---------------- 個人設定の検証 ---------------- */
-const ENUMS = {
-  gender: ['female', 'male'],
-  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
-  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
-  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
-};
+const ENUMS = Object.fromEntries(
+  Object.entries(AVATAR_CATALOG).map(([k, opts]) => [k, opts.map(([id]) => id)]));
 export function sanitizeProfile(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const a = (raw.avatar && typeof raw.avatar === 'object' && !Array.isArray(raw.avatar))
@@ -176,17 +174,18 @@ export function sanitizeProfile(raw) {
     name: String(a.name == null ? '' : a.name).trim().slice(0, 16),
     nameCustom: a.nameCustom === true,
   };
-  for (const [field, allowed] of Object.entries(ENUMS)) {
-    avatar[field] = allowed.includes(a[field]) ? a[field] : allowed[0];
-  }
+  Object.assign(avatar, normalizeAvatarCatalog(a));
   const fp = Math.trunc(Number(a.facePattern));
   avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
-  for (const field of ['skin', 'hairColor', 'topColor', 'bottomColor']) {
+  for (const field of ['skin', 'hairColor', 'topColor', 'bottomColor', 'shoeColor', 'eyeColor']) {
     avatar[field] = /^#[0-9a-fA-F]{6}$/.test(a[field] || '') ? a[field].toLowerCase() : null;
   }
   const volume = typeof raw.volume === 'number' && Number.isFinite(raw.volume)
     ? Math.min(1, Math.max(0, raw.volume)) : 0.6;
-  return { avatar, volume, muted: raw.muted === true };
+  return {
+    avatar, volume, muted: raw.muted === true,
+    emoteOrder: normalizeEmoteOrder(raw.emoteOrder),
+  };
 }
 
 /* ---------------- セッション / アカウント ---------------- */
@@ -202,6 +201,8 @@ export function publicUser({ provider, name, sub, superuser, account }) {
     displayName: account ? account.displayName : null,
     roomId: account ? account.roomId : null,
     googleLinked: account ? account.googleLinked === true : false,
+    facebookLinked: account ? account.facebookLinked === true : false,
+    needsHouse: !!(account && !account.roomId && account.status === 'active'),
   };
 }
 // 新規セッション発行 = 同一アカウントの旧セッション失効 (後勝ち1セッション)
@@ -227,6 +228,7 @@ export function authFailureReason(session) {
   if (!session || session.status === 'invalid') return 'login-required';
   if (session.status === 'replaced') return 'session-replaced';
   if (session.status === 'credentials-changed') return 'credentials-changed';
+  if (session.status === 'account-banned') return 'account-banned';
   if (session.status === 'account-suspended') return 'account-suspended';
   if (session.status === 'expired') return 'session-expired';
   return 'login-required';

@@ -9,34 +9,25 @@ import {
   accountHashOf, CHAT_MAX_CHARS, getStore, sanitizeDbError,
 } from './_store.js';
 import { bearerToken, readBody, send } from './_auth.js';
+import {
+  normalizeAvatarCatalog, sanitizeEmote,
+} from '../public/avatar-catalog.js';
 
-const AVATAR_ENUMS = {
-  gender: ['female', 'male'],
-  hairStyle: ['short', 'bob', 'long', 'twin', 'ponytail', 'mohawk'],
-  topStyle: ['tshirt', 'hoodie', 'sailor', 'dress', 'suit', 'leather', 'kimono'],
-  bottomType: ['longPants', 'shorts', 'miniSkirt', 'longSkirt'],
-  accessory: ['none', 'bunnyWhite', 'bunnyPink', 'catEars', 'crown'],
-};
-const AVATAR_DEFAULTS = {
-  name: '', gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob',
-  hairColor: '#6b4226', topStyle: 'hoodie', topColor: '#7fb3d5',
-  bottomType: 'longPants', bottomColor: '#4a5a7a', accessory: 'none',
-};
 function sanitizeName(raw) {
   return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
 }
 function sanitizeAvatar(raw) {
-  const out = Object.assign({}, AVATAR_DEFAULTS);
-  if (!raw || typeof raw !== 'object') return out;
-  for (const [key, allowed] of Object.entries(AVATAR_ENUMS)) {
-    if (allowed.includes(raw[key])) out[key] = raw[key];
-  }
+  const a = raw && typeof raw === 'object' ? raw : {};
+  const out = Object.assign({
+    name: '', facePattern: 1, skin: '#ffe0bd', hairColor: '#6b4226',
+    topColor: '#7fb3d5', bottomColor: '#4a5a7a',
+  }, normalizeAvatarCatalog(a));
   for (const key of ['skin', 'hairColor', 'topColor', 'bottomColor']) {
-    if (typeof raw[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw[key])) out[key] = raw[key];
+    if (typeof a[key] === 'string' && /^#[0-9a-fA-F]{6}$/.test(a[key])) out[key] = a[key];
   }
-  const fp = Math.trunc(Number(raw.facePattern));
+  const fp = Math.trunc(Number(a.facePattern));
   out.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
-  out.name = sanitizeName(raw.name);
+  out.name = sanitizeName(a.name);
   return out;
 }
 function guestNameForSession(sessionId) {
@@ -71,6 +62,7 @@ function parseInput(body) {
     camDist: clampNum(body.camDist, 2.6, 11, 6.2),
     firstPerson: body.firstPerson === true,
     touring: body.touring === true,
+    emote: sanitizeEmote(body.emote, Date.now()),
     chatText: typeof body.chatText === 'string'
       ? body.chatText.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, CHAT_MAX_CHARS)
       : '',
@@ -104,12 +96,12 @@ export default async function handler(req, res) {
       if (body.followLeave === true) {
         await store.revokeFollowToken(followToken);
         send(res, 200, {
-          ok: true, follow: { status: 'ended', reason: 'left' },
+          ok: true, serverNow: Date.now(), follow: { status: 'ended', reason: 'left' },
           peers: [], chats: [], latestChatId: input.lastChatId, online: 0,
         });
         return;
       }
-      send(res, 200, await store.pollFollow(input, followToken));
+      send(res, 200, { serverNow: Date.now(), ...(await store.pollFollow(input, followToken)) });
       return;
     }
 
@@ -122,6 +114,7 @@ export default async function handler(req, res) {
         await store.deletePresence(input.sessionId);
         const reason = session.status === 'replaced' ? 'session-replaced'
           : session.status === 'credentials-changed' ? 'credentials-changed'
+          : session.status === 'account-banned' ? 'account-banned'
           : session.status === 'account-suspended' ? 'account-suspended'
           : session.status === 'expired' ? 'session-expired' : 'login-required';
         const issued = session.status === 'replaced' && session.userKey
@@ -131,7 +124,7 @@ export default async function handler(req, res) {
             input.sessionId)
           : null;
         send(res, 200, {
-          ok: true, auth: { status: reason }, followToken: issued,
+          ok: true, serverNow: Date.now(), auth: { status: reason }, followToken: issued,
           peers: [], chats: [], latestChatId: input.lastChatId, online: 0,
           chatAccepted: false, chatRejected: input.chatText ? reason : '',
         });
@@ -139,7 +132,7 @@ export default async function handler(req, res) {
       }
       auth = { userKey: session.userKey, accountHash: accountHashOf(session.userKey) };
     }
-    send(res, 200, await store.pollPresence(input, auth));
+    send(res, 200, { serverNow: Date.now(), ...(await store.pollPresence(input, auth)) });
   } catch (err) {
     console.error('gallery multi error:', sanitizeDbError(err));
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';

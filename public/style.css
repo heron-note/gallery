@@ -39,7 +39,6 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 /* collapsible panels */
 .panel{position:fixed;z-index:16;width:min(320px,calc(100vw - 16px));background:var(--paper);
   border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
-#roomPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom))}
 #chatPanel{left:8px;bottom:calc(58px + env(safe-area-inset-bottom));z-index:17}
 .panel-head{width:100%;display:flex;justify-content:space-between;align-items:center;gap:8px;
   padding:10px 12px;border:0;background:transparent;font:inherit;font-weight:800;cursor:pointer;text-align:left;
@@ -102,9 +101,39 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 .joy-key-a{left:4px;top:50%;transform:translateY(-50%)}
 .joy-key-d{right:4px;top:50%;transform:translateY(-50%)}
 .joy-key.active{background:var(--accent);color:#fff}
-/* PC: 左下ジョイスティックと重ならないよう部屋/チャットパネルを右へずらす */
+/* PC: 左下ジョイスティックと重ならないようチャットパネルを右へずらす */
 @media (min-width:641px) and (min-height:481px){
-  #roomPanel,#chatPanel{left:142px}
+  #chatPanel{left:142px}
+}
+/* 今の場所: 左上の半透明表示。常時大きなパネルは出さず、
+   設定・家一覧・移動は小さなボタンから開く */
+#placeBadge{position:fixed;left:10px;top:calc(64px + env(safe-area-inset-top));z-index:15;
+  max-width:min(340px,calc(100vw - 170px));padding:7px 12px;border-radius:12px;
+  background:rgba(255,251,243,.55);border:1px solid rgba(255,255,255,.55);
+  box-shadow:0 4px 14px rgba(43,36,56,.12);pointer-events:none;color:var(--ink)}
+#placeTitle{font-weight:800;font-size:15px;line-height:1.25;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#placeSub{font-size:12px;font-weight:700;opacity:.78;line-height:1.3;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#placeSub:empty{display:none}
+#placeActions{position:fixed;left:10px;top:calc(122px + env(safe-area-inset-top));z-index:15;
+  display:flex;gap:6px}
+#placeActions button{min-height:40px;padding:8px 16px;border-radius:999px;
+  border:1px solid rgba(255,255,255,.6);background:rgba(255,251,243,.72);
+  box-shadow:0 4px 14px rgba(43,36,56,.14);font:inherit;font-size:13px;
+  font-weight:800;color:var(--ink);cursor:pointer}
+#btnPlaceSettings{background:rgba(224,120,86,.88);color:#fff}
+#placeActions button.hidden{display:none}
+@media (max-width:640px){
+  #placeBadge{top:calc(60px + env(safe-area-inset-top));
+    max-width:calc(100vw - 118px);padding:6px 10px}
+  #placeTitle{font-size:13.5px}
+  #placeActions{top:calc(112px + env(safe-area-inset-top))}
+  #placeActions button{min-height:38px;padding:7px 13px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  #placeBadge{top:calc(58px + env(safe-area-inset-top));max-width:min(300px,calc(100vw - 130px))}
+  #placeActions{top:calc(110px + env(safe-area-inset-top))}
 }
 
 #toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%);z-index:40;
@@ -129,7 +158,7 @@ form.edit input[type=text],form.edit input[type=url],form.edit select{padding:8p
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 fieldset.ex{border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;gap:8px}
 fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
-.avatar-layout{display:grid;grid-template-columns:220px 1fr;gap:14px}
+.avatar-layout{display:grid;grid-template-columns:220px 1fr;gap:14px;align-items:start}
 #avatarPreview{width:220px;height:260px;border-radius:14px;background:linear-gradient(#cfe4f5,#f7ead2);border:1px solid var(--line)}
 .avatar-controls{display:grid;gap:9px;align-content:start}
 .avatar-controls label{display:grid;gap:4px;font-size:12.5px;font-weight:700}
@@ -154,15 +183,14 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   .brand-text{display:none}
   #volume{width:52px}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
-  /* 部屋パネルは上部 (トップバー直下・ミニマップの左) に置く。
-     下部に置くとジョイスティックとアバターに重なって使えない */
-  #roomPanel{top:calc(64px + env(safe-area-inset-top));bottom:auto;left:8px;
-    width:min(268px,calc(100vw - 112px))}
   #chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
   #toast{top:calc(116px + env(safe-area-inset-top))}
   .panel-body{max-height:34vh}
   .avatar-layout{grid-template-columns:1fr}
-  #avatarPreview{margin:0 auto}
+  .avatar-preview-wrap{top:-14px;margin:-14px -16px 0;padding:10px 16px 4px;
+    box-shadow:0 8px 14px rgba(43,36,56,.10)}
+  #avatarPreview{margin:0 auto;width:160px;height:190px}
+  .avatar-preview-wrap .muted{margin:2px 0 0}
   .grid2{grid-template-columns:1fr}
   .floor-grid{grid-template-columns:repeat(5,1fr)}
   .floor-grid button{padding:10px 2px;font-size:13px}
@@ -170,8 +198,6 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 /* landscape phones: keep panels short, joystick reachable */
 @media (max-height:480px) and (orientation:landscape){
   #minimap{width:76px;height:76px;top:calc(60px + env(safe-area-inset-top))}
-  #roomPanel{top:calc(60px + env(safe-area-inset-top));bottom:auto;left:8px;
-    width:min(300px,calc(100vw - 104px))}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
   .joystick{width:92px;height:92px;bottom:calc(52px + env(safe-area-inset-bottom))}
@@ -185,15 +211,140 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 #followBar.hidden{display:none}
 #followBar button{border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;
   border-radius:999px;padding:4px 9px;cursor:pointer;font:inherit;font-size:12px}
-body.recording-hide #topbar,body.recording-hide #minimap,body.recording-hide #roomPanel,
+body.recording-hide #topbar,body.recording-hide #minimap,body.recording-hide #placeBadge,
+body.recording-hide #placeActions,body.recording-hide #btnSeat,
 body.recording-hide #btnChatFab,body.recording-hide #chatPanel,body.recording-hide .joystick,
 body.recording-hide #nowPlaying,body.recording-hide #toast{display:none !important}
 body.recording-hide #followBar{opacity:.35}
 body.recording-hide #followBar:hover{opacity:1}
+/* ユーザー管理 (スーパーユーザー専用)。スマホでも横に潰れないカード形式 */
+.account-toolbar{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:8px;margin:8px 0}
+.account-toolbar label{display:grid;gap:3px;font-size:12px;font-weight:700;color:var(--muted)}
+.account-toolbar input,.account-toolbar select{padding:9px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;font-weight:400;background:#fff;min-width:0;width:100%}
 .account-list{display:grid;gap:8px;margin-top:10px}
 .account-card{border:1px solid var(--line);border-radius:12px;padding:10px;background:#fff}
 .account-card .btn-row{margin-top:6px}
+.account-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.account-badge{font-size:11px;font-weight:800;border-radius:999px;padding:2px 9px;
+  background:#e8f6f1;color:#17685e}
+.account-badge.status-suspended{background:#fdecec;color:#a33}
+.account-badge.status-released{background:#eceef2;color:#667}
+.account-meta{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px;font-size:13px}
+.account-memo{margin-top:4px;word-break:break-word}
+.account-actions{display:flex;flex-wrap:wrap;gap:6px}
+.account-actions .btn{min-height:40px;padding:8px 14px}
+.account-detail{border:2px solid var(--accent);border-radius:12px;padding:12px;
+  margin-top:12px;background:#fffdf8}
+.account-detail h4{margin:0 0 6px}
+.account-detail h5{margin:12px 0 4px}
+.account-detail p{margin:0}
+.account-reassign{display:flex;gap:8px;flex-wrap:wrap}
+.account-reassign select{flex:1 1 200px;padding:9px;border:1px solid var(--line);
+  border-radius:9px;font:inherit;background:#fff;min-width:0}
+.account-reassign .btn{min-height:42px}
+.audit-entry{border-bottom:1px solid var(--line);padding:7px 2px;font-size:13px}
+@media (max-width:640px){
+  .account-toolbar{grid-template-columns:1fr 1fr}
+  .account-toolbar label:first-child{grid-column:1 / -1}
+  .account-actions .btn{flex:1 1 30%;min-height:44px}
+  .account-reassign .btn{flex:1 1 100%;min-height:46px}
+}
 .credential-box{border:2px solid var(--accent);border-radius:12px;padding:12px;background:#fff8f2;
   font-family:ui-monospace,monospace;word-break:break-all}
 form.edit input[type=password],form.edit textarea{padding:8px;border:1px solid var(--line);
   border-radius:9px;font:inherit;font-weight:400;background:#fff}
+
+/* アプリ内時刻・天候 (小さく、スマホを塞がない) */
+#skyBadge{position:fixed;top:calc(202px + env(safe-area-inset-top));right:14px;z-index:15;
+  padding:3px 9px;border-radius:999px;background:rgba(20,24,44,.55);color:#fff;
+  font-size:11.5px;font-weight:700;letter-spacing:.04em;pointer-events:none;
+  box-shadow:var(--shadow);white-space:nowrap}
+@media (max-width:640px){
+  #skyBadge{top:calc(196px + env(safe-area-inset-top));right:10px;font-size:11px}
+}
+body.recording-hide #skyBadge{display:none !important}
+
+.free-note{margin:0;padding:8px 11px;border-radius:10px;background:#e8f6f1;
+  color:#17685e;font-size:12.5px;font-weight:800}
+.check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:7px}
+form.edit label.check-item{display:flex;align-items:center;gap:7px;padding:8px 10px;
+  border:1px solid var(--line);border-radius:10px;background:#fff;cursor:pointer}
+.furniture-add{min-height:42px}
+.furniture-list{display:grid;gap:6px}
+.furniture-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 9px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.furniture-name{font-weight:800;min-width:76px}
+.furniture-btns{display:flex;gap:5px;flex-wrap:wrap;margin-left:auto}
+.furniture-btn{min-height:40px;min-width:44px;padding:6px 9px}
+form.edit input[type=range]{width:100%;accent-color:var(--accent)}
+form.edit output{font-weight:800;color:var(--accent)}
+
+/* エモーション / 座る */
+#emoteWrap{position:fixed;right:14px;bottom:calc(196px + env(safe-area-inset-bottom));z-index:16;display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+#btnEmoteToggle{width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:rgba(255,248,236,.94);color:var(--ink);display:grid;place-items:center;box-shadow:0 4px 14px rgba(43,36,56,.18);cursor:pointer}
+#emoteBar{display:grid;grid-template-columns:repeat(3,64px);gap:6px;padding:8px;border-radius:16px;background:rgba(255,248,236,.96);border:1px solid var(--line);box-shadow:0 8px 24px rgba(43,36,56,.22)}
+#emoteBar.hidden{display:none}
+.emote-btn{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 2px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font:inherit;font-size:11px;font-weight:700;cursor:pointer;min-height:56px}
+.emote-btn:active{background:#ffe9d2}
+.emote-edit{justify-content:center;color:var(--accent)}
+.emote-move{display:flex;gap:10px;font-size:14px;color:var(--accent)}
+.emote-move i{font-style:normal;padding:2px 6px}
+/* 座る/立つ: 右側エモーションボタンの上の小さな姿アイコン。
+   中央のキャラクター、左右ジョイスティック、左下チャット、左上現在地に被らない */
+#btnSeat{width:44px;height:44px;padding:0;border-radius:50%;border:1px solid var(--line);background:var(--accent);color:#fff;display:grid;place-items:center;box-shadow:0 4px 14px rgba(43,36,56,.22);cursor:pointer}
+#btnSeat svg{display:block}
+#btnSeat:disabled{background:#9aa5b8}
+#btnSeat.hidden{display:none}
+body.recording-hide #emoteWrap{display:none}
+@media (max-width:640px){
+  /* スマホ縦向きは、右下のVercelツールバーと被らないよう左側へ置く。
+     左ジョイスティックの上、左下チャットと左上現在地表示の間。 */
+  #emoteWrap{bottom:calc(184px + env(safe-area-inset-bottom));left:10px;right:auto;align-items:flex-start}
+  #emoteBar{grid-template-columns:repeat(3,52px)}
+}
+/* スマホ横向きは、右端のVercelツールバーを避けて少し左へ寄せる。
+   座る/立つはエモーションの左隣で、ミニマップにも被らない。 */
+@media (max-height:480px) and (orientation:landscape){
+  #emoteWrap{bottom:calc(176px + env(safe-area-inset-bottom));left:auto;right:76px;align-items:flex-end}
+  #emoteBar{grid-template-columns:repeat(6,48px)}
+  #btnSeat{position:fixed;right:140px;bottom:calc(176px + env(safe-area-inset-bottom));z-index:16}
+}
+/* アバター画像ボタン選択 */
+.picker-cat h4{margin:10px 0 6px;font-size:13px}
+.picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:7px}
+.picker-btn{display:flex;flex-direction:column;align-items:center;gap:3px;padding:5px 3px;border:2px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);font:inherit;font-size:11px;font-weight:700;cursor:pointer;min-height:84px}
+.picker-btn img{width:56px;height:62px;object-fit:cover;border-radius:8px;background:linear-gradient(#eaf3f8,#f7ecd4)}
+.picker-btn.selected{border-color:var(--accent);background:#fff1e2;box-shadow:0 0 0 2px rgba(224,120,86,.35)}
+.swatch-row{display:flex;gap:7px;margin-top:7px;flex-wrap:wrap}
+.swatch{width:38px;height:38px;border-radius:50%;border:2px solid var(--line);cursor:pointer}
+.color-field{display:grid;gap:4px;font-size:12.5px;font-weight:700}
+.avatar-preview-wrap{text-align:center;position:sticky;top:0;z-index:2;
+  background:var(--paper);padding-bottom:6px}
+#avatarPreview{cursor:grab}
+#avatarPreview:active{cursor:grabbing}
+.part-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.part-btn{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 4px;
+  border:2px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);
+  font:inherit;cursor:pointer;min-height:104px}
+.part-btn img{width:56px;height:62px;object-fit:cover;border-radius:8px;
+  background:linear-gradient(#eaf3f8,#f7ecd4)}
+.part-btn img.hidden{display:none}
+.part-name{font-size:12px;font-weight:800;color:var(--accent)}
+.part-current{font-size:11px;font-weight:700}
+.part-head{display:flex;align-items:center;gap:10px}
+.part-head h4{margin:6px 0}
+
+
+/* 順次ロード表示: 操作できるようになった後は小さなチップだけ出す */
+#loadChip{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(168px + env(safe-area-inset-bottom));z-index:55;
+  padding:6px 14px;border-radius:999px;background:rgba(20,24,44,.62);color:#fff;
+  font-size:12px;font-weight:700;pointer-events:none;white-space:nowrap;
+  box-shadow:var(--shadow)}
+#loadChip.hidden{display:none}
+body.recording-hide #loadChip{display:none !important}
+/* アバターサンプル: 生成前は名前と色の簡略ボタン */
+.picker-thumb{width:56px;height:62px;border-radius:8px;display:grid;place-items:center;
+  background:linear-gradient(#eaf3f8,#f7ecd4);color:#8a7a5f;font-size:20px;font-weight:800}
+.picker-btn img.hidden{display:none}

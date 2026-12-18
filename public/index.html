@@ -3,21 +3,50 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>展示室 | YuruWorks@Tokyo</title>
+<title>展示室</title>
 <meta name="description" content="歩き回れる3D展示室。1〜5Fは円形ホールと75部屋、6〜10Fはイベントホール。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23e07856'/%3E%3Crect x='24' y='24' width='52' height='52' rx='8' fill='none' stroke='white' stroke-width='8'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css?v=20261217-2106">
+<link rel="stylesheet" href="/style.css?v=20261218-tree1">
 <script type="importmap">
 {"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
 </script>
+<style>
+html,body{margin:0;background:#a8c8e8;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+#bootOverlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
+background:linear-gradient(180deg,#8fb8dd 0%,#c8ddef 45%,#f2e3c8 100%);transition:opacity .45s ease}
+#bootOverlay.done{opacity:0;pointer-events:none}
+.boot-card{width:min(360px,86vw);text-align:center;color:#2b2438;background:rgba(255,250,240,.88);
+border-radius:20px;padding:26px 24px 22px;box-shadow:0 18px 50px rgba(43,36,56,.25)}
+.boot-title{font-size:24px;font-weight:800;letter-spacing:.08em}
+.boot-sub{font-size:12.5px;color:#6a5f7a;margin-top:4px}
+.boot-bar{height:10px;border-radius:999px;background:rgba(43,36,56,.14);overflow:hidden;margin:18px 0 8px}
+#bootBarFill{height:100%;width:4%;border-radius:999px;background:linear-gradient(90deg,#e07856,#e8a13a);
+transition:width .3s ease}
+#bootLabel{font-size:13.5px;font-weight:700;min-height:1.4em}
+#bootPercent{font-size:12px;color:#6a5f7a}
+#bootRetry{margin-top:12px;padding:10px 22px;border:0;border-radius:999px;background:#e07856;color:#fff;
+font:inherit;font-weight:800;cursor:pointer}
+#bootRetry.hidden{display:none}
+</style>
 </head>
 <body>
 <div id="scene" aria-label="3D展示室"></div>
+<div id="bootOverlay" role="status" aria-live="polite">
+  <div class="boot-card">
+    <div class="boot-title">展示室</div>
+    <div class="boot-sub">展示室の街へ入ります</div>
+    <div class="boot-bar"><div id="bootBarFill"></div></div>
+    <div id="bootLabel">街の入口を開いています…</div>
+    <div id="bootPercent">4%</div>
+    <button id="bootRetry" class="hidden" type="button">再読み込み</button>
+  </div>
+</div>
+<div id="loadChip" class="hidden" role="status" aria-live="polite"></div>
 <div id="bubbles"></div>
 
 <header id="topbar">
   <div class="brand"><span class="brand-text">展示室</span></div>
-  <span id="floorBadge" class="badge">1F</span>
+  <span id="floorBadge" class="badge">街</span>
   <div class="spacer"></div>
   <button class="icon-btn" id="btnTown" title="街／展示室ビルを切り替え" aria-label="街と展示室ビルの切り替え"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 21h18"/><path d="M5 21v-8l4-3v11"/><path d="M9 21V8l6-4v17"/><path d="M15 21v-9l4 3v6"/></svg></button>
   <button class="icon-btn" id="btnElevator" title="エレベーター（階移動・部屋ジャンプ）" aria-label="エレベーター"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 20V6"/><path d="m4 10 4-4 4 4"/><path d="M16 4v14"/><path d="m12 14 4 4 4-4"/></svg></button>
@@ -31,6 +60,7 @@
 </header>
 
 <canvas id="minimap" width="132" height="132" title="ミニマップ"></canvas>
+<div id="skyBadge" title="アプリ内時刻（実時間1時間で1日）と天候">--:--</div>
 
 <div id="nowPlaying" class="hidden">
   <button id="npPlay" class="np-btn" title="再生／一時停止"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4.5v15l13-7.5Z" fill="currentColor" stroke="none"/></svg></button>
@@ -38,12 +68,14 @@
   <button id="npJump" class="np-btn np-jump hidden">この家へ</button>
 </div>
 
-<section id="roomPanel" class="panel collapsed">
-  <button id="roomPanelHead" class="panel-head" aria-expanded="false">
-    <span id="roomPanelTitle">セントラルホール</span><span class="chev">▾</span>
-  </button>
-  <div id="roomPanelBody" class="panel-body"></div>
-</section>
+<div id="placeBadge" aria-live="polite">
+  <div id="placeTitle">セントラルホール</div>
+  <div id="placeSub"></div>
+</div>
+<div id="placeActions">
+  <button id="btnPlaceMenu" type="button" title="家一覧・移動・展示などのメニュー">メニュー</button>
+  <button id="btnPlaceSettings" type="button" class="hidden" title="展示・BGM・看板・家具などの設定">設定</button>
+</div>
 
 <button id="btnChatFab" title="近距離チャット（半径8m）" aria-label="チャット"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.3-2.9A8 8 0 1 1 21 12Z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01" stroke-width="3"/></svg><span>チャット</span></button>
 <section id="chatPanel" class="panel hidden">
@@ -76,7 +108,7 @@
   </div>
 </div>
 
-<audio id="bgmAudio" preload="auto"></audio>
-<script type="module" src="/app.js?v=20261217-2106"></script>
+<audio id="bgmAudio" preload="none"></audio>
+<script type="module" src="/boot.js?v=20261218-tree1"></script>
 </body>
 </html>

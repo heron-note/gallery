@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>データ削除について | 展示室</title>
+<style>
+body{font-family:sans-serif;line-height:1.8;max-width:760px;margin:0 auto;padding:24px 18px 60px;color:#26303a;background:#fdfaf3}
+h1{font-size:1.5rem}h2{font-size:1.1rem;margin-top:1.8em}
+a{color:#1d6fb8}input{padding:8px;font-size:1rem}
+button{padding:8px 16px;font-size:1rem}
+</style>
+</head>
+<body>
+<h1>データ削除について</h1>
+<p>Facebookログインのデータ削除要求を受けると、該当アカウントについて
+次を削除・初期化します。</p>
+<ul>
+<li>家を取り上げて空き家に戻し、設定 (展示、BGM、外観、内装、家具、
+看板、階数等) をクリアします</li>
+<li>プロフィール (アバター等)、セッション、MCPトークン、
+Google・Facebook連携、アカウント自体を削除します</li>
+<li>操作記録には、削除が行われた事実だけが残ります
+(表示名等の個人情報は残しません)</li>
+</ul>
+<p>削除要求は、Facebookのアプリ設定から本アプリを削除するか、
+下記の連絡先へご連絡ください。Meta経由の削除要求には
+確認コード付きの状況URLを返します。</p>
+
+<h2>削除状況の確認</h2>
+<p>確認コードを入力してください。</p>
+<p><input id="code" size="32" placeholder="確認コード">
+<button id="check">確認する</button></p>
+<p id="result"></p>
+
+<h2>連絡先</h2>
+<p>お問い合わせは note のプロフィールからお願いします:
+<a href="https://note.com/nifty_sheep7386" rel="noopener">https://note.com/nifty_sheep7386</a></p>
+<p><a href="/">展示室へ戻る</a> ／ <a href="/privacy">プライバシーポリシー</a>
+／ <a href="/terms">利用条件</a></p>
+<script>
+async function check(code) {
+  const el = document.getElementById('result');
+  if (!code) { el.textContent = '確認コードを入力してください。'; return; }
+  try {
+    const res = await fetch('/api/facebook?action=deletion-status&code=' +
+      encodeURIComponent(code));
+    const data = await res.json();
+    el.textContent = data.ok
+      ? '削除は完了しています (コード: ' + data.code + ')'
+      : 'その確認コードは見つかりませんでした。';
+  } catch (e) { el.textContent = '確認できませんでした。'; }
+}
+document.getElementById('check').addEventListener('click', () =>
+  check(document.getElementById('code').value.trim()));
+const q = new URLSearchParams(location.search).get('code');
+if (q) { document.getElementById('code').value = q; check(q); }
+</script>
+</body>
+</html>

@@ -5,7 +5,7 @@
 // - ゲスト / 未連携Google: 編集不可
 // 共有状態全体の上書きは受け付けないため、他人の部屋・全体設定は
 // 構造的に変更できない。編集用共通パスワードは使わない。
-import { getStore, sanitizeDbError, sanitizeSpace, seedState, stripPersonal } from './_store.js';
+import { getStore, sanitizeDbError, sanitizeSpace, seedState, stripHeavyState, stripPersonal } from './_store.js';
 import {
   authFailureReason, followTokenForReplaced, readBody, requireSession, send,
 } from './_auth.js';
@@ -16,14 +16,34 @@ export default async function handler(req, res) {
   try {
     const store = await getStore();
     if (req.method === 'GET') {
+      // view=bootstrap: アップロード素材の本体を外した軽い状態 (初期表示用)
+      // space=room:01 / booth:hall-1: その1件だけ本体込みで返す (必要時)
+      const url = new URL(req.url || '/', 'http://localhost');
+      const view = url.searchParams.get('view') || '';
+      const spaceParam = url.searchParams.get('space') || '';
+      let fullState;
+      let source = 'seed';
+      let database = false;
       if (store.kind === 'none') {
-        send(res, 200, {
-          ok: true, source: 'seed', database: false, state: stripPersonal(seedState()),
-        });
+        fullState = stripPersonal(seedState());
+      } else {
+        const result = await store.getState();
+        fullState = result.state;
+        source = result.source || store.kind;
+        database = true;
+      }
+      if (spaceParam) {
+        const m = spaceParam.match(/^(room|booth):([A-Za-z0-9-]{1,32})$/);
+        const section = m && (m[1] === 'room' ? 'rooms' : 'booths');
+        const space = m && fullState && fullState[section]
+          ? fullState[section][m[2]] : null;
+        if (!space) { send(res, 404, { ok: false, reason: 'not-found' }); return; }
+        send(res, 200, { ok: true, serverNow: Date.now(), source, database,
+          kind: m[1], id: m[2], space });
         return;
       }
-      const result = await store.getState();
-      send(res, 200, { ok: true, ...result });
+      send(res, 200, { ok: true, serverNow: Date.now(), source, database,
+        state: view === 'bootstrap' ? stripHeavyState(fullState) : fullState });
       return;
     }
     if (req.method !== 'PUT') {
@@ -77,13 +97,13 @@ export default async function handler(req, res) {
       }
     }
     const state = await store.putSpace(kind, id, space);
-    send(res, 200, { ok: true, source: store.kind, database: true, state });
+    send(res, 200, { ok: true, serverNow: Date.now(), source: store.kind, database: true, state: stripHeavyState(state) });
   } catch (err) {
     if (req.method === 'GET') {
       console.error('gallery db error:', sanitizeDbError(err));
       send(res, 200, {
-        ok: true, source: 'seed-fallback', database: false,
-        dbError: sanitizeDbError(err), state: stripPersonal(seedState()),
+        ok: true, serverNow: Date.now(), source: 'seed-fallback', database: false,
+        dbError: sanitizeDbError(err), state: stripHeavyState(stripPersonal(seedState())),
       });
       return;
     }

@@ -3,7 +3,9 @@ export default function handler(req, res) {
   const body = {
     googleClientId: process.env.GOOGLE_CLIENT_ID || '',
     appleClientId: process.env.APPLE_CLIENT_ID || '',
-    appleRedirectUri: process.env.APPLE_REDIRECT_URI || ''
+    appleRedirectUri: process.env.APPLE_REDIRECT_URI || '',
+    facebookConfigured: !!(process.env.FACEBOOK_APP_ID &&
+      process.env.FACEBOOK_APP_SECRET)
   };
   if (typeof res.status === 'function') { res.status(200).json(body); return; }
   res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

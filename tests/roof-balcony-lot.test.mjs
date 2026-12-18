@@ -1,0 +1,172 @@
+// 平面型屋根・屋上テラス・バルコニー・敷地拡大の検証。
+// 実アカウント・実DBは使わない (純粋関数 + クライアントコードの静的確認)。
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  sanitizeExterior, sanitizeHouseShape, sanitizeSpace,
+  mergePreservedSpace, BUILDING_PART_IDS,
+} from '../api/_store.js';
+import {
+  buildTownPlots, townBounds, TOWN_DISTRICTS,
+} from '../public/town-layout.js';
+
+// --- 敷地: 住所・並び・対応は不変、余白だけ広がる ---
+const plots = buildTownPlots();
+assert.equal(plots.length, 75);
+assert.equal(plots[0].roomId, '01');
+assert.equal(plots[0].address, '中央通り8番地');
+assert.deepEqual(plots.map((p) => p.num),
+  Array.from({ length: 75 }, (_, i) => i + 1));
+for (const p of plots) {
+  assert.equal(p.lotWidth, 10.2, p.address);
+  assert.equal(p.lotFront, 5.4, p.address); // 前面 z=-4 の前に前庭1.4m
+  assert.ok(p.lotBack >= 4.45, p.address);
+  assert.equal(p.lotDepth, p.lotFront + p.lotBack);
+}
+// 区画前面は歩道の外側ちょうど (道へはみ出さない)
+for (const street of TOWN_DISTRICTS[0].streets) {
+  const row = plots.filter((p) => p.streetId === street.id);
+  for (const p of row) {
+    const dist = Math.abs(p.z - street.z);
+    const verge = dist - p.lotFront -
+      (street.roadWidth / 2 + street.sidewalkWidth);
+    if (street.id === 'chuo') {
+      assert.ok(Math.abs(verge - 8.8) < 1e-9, p.address + ' 公園側の余白');
+    } else {
+      assert.ok(Math.abs(verge) < 1e-9, p.address);
+    }
+  }
+}
+// 背中合わせの区画は境界を分け合う (重ならない)
+const backEdge = (p) => p.z - p.front.z * p.lotBack;
+assert.ok(backEdge(plots.find((p) => p.address === '中央通り1番地')) >
+  backEdge(plots.find((p) => p.address === 'さくら通り2番地')),
+  '中央公園拡張後も背中合わせの敷地が重ならない');
+// 地区を足しても既存の住所・座標・対応は変わらない
+const withDistrict = buildTownPlots([...TOWN_DISTRICTS, {
+  id: 'north', name: '北地区', origin: { x: 0, z: -110 },
+  streets: [{ id: 'kita', name: 'きた通り', z: 0, rowOffset: 10,
+    roadWidth: 6.4, sidewalkWidth: 1.4,
+    lots: [{ side: 'north', x: 0, addressNum: 1, roomId: '76' }] }],
+}]);
+assert.equal(withDistrict.length, 76);
+for (const p of plots) {
+  const q = withDistrict.find((x) => x.roomId === p.roomId);
+  assert.equal(q.address, p.address);
+  assert.equal(q.x, p.x); assert.equal(q.z, p.z);
+  assert.equal(q.buildingId, p.buildingId);
+}
+const bounds = townBounds();
+assert.ok(bounds.minX <= -46 && bounds.maxX >= 46);
+assert.ok(bounds.minZ <= -83 && bounds.maxZ >= 83);
+
+// --- 家の形の最大寸法は新しい敷地に合う ---
+assert.equal(sanitizeHouseShape({ width: 99 }).width, 9);
+assert.equal(sanitizeHouseShape({ depth: 99 }).depth, 8.4);
+assert.ok(9 < 10.2); // 間口最大でも両側に余白
+assert.ok(-4 + 8.4 <= 4.45); // 奥行き最大でも背面境界の内側
+
+// --- 平面型屋根・屋上テラス・バルコニーの保存 ---
+assert.ok(BUILDING_PART_IDS.includes('roofterrace'));
+const ext = sanitizeExterior({
+  preset: 'house', roofStyle: 'flat',
+  options: {
+    balcony: 'glass', balconyPosition: 'side', balconySize: 'wide',
+    balconyPlanter: 'standard', roofTerrace: 'standard',
+  },
+  parts: [
+    { part: 'roof', variant: 'flat', at: [0, 0, 0], scale: [1, 1, 1], ry: 0 },
+    { part: 'roofterrace', variant: 'standard', at: [0, 3.8, 0], scale: [1, 1, 1], ry: 0 },
+    { part: 'balcony', variant: 'glass', at: [4, 4, 0], scale: [1.45, 1, 0.6], ry: 1.57 },
+  ],
+});
+assert.equal(ext.roofStyle, 'flat');
+assert.deepEqual(ext.options, {
+  balcony: 'glass', balconyPosition: 'side', balconySize: 'wide',
+  balconyPlanter: 'standard', roofTerrace: 'standard',
+});
+assert.deepEqual(ext.parts.map((p) => p.part),
+  ['roof', 'roofterrace', 'balcony']);
+
+// 未知ID・範囲外は安全に丸める (空文字 = 未設定として保持)
+const bad = sanitizeExterior({
+  roofStyle: 'dome-2099',
+  options: {
+    balcony: 'diamond', balconyPosition: 'roof', balconySize: 'huge',
+    balconyPlanter: 'yes', roofTerrace: 'pool',
+  },
+});
+assert.equal(bad.roofStyle, 'gable');
+assert.deepEqual(bad.options, {
+  balcony: '', balconyPosition: '', balconySize: '',
+  balconyPlanter: '', roofTerrace: '',
+});
+
+// 旧本番クライアントの保存 (新しい選択肢を知らない) で消えない
+const current = sanitizeSpace({
+  name: '家', occupied: true,
+  exterior: {
+    preset: 'house', roofStyle: 'flat',
+    options: {
+      balcony: 'iron', balconyPosition: 'back', balconySize: 'small',
+      balconyPlanter: 'standard', roofTerrace: 'none',
+    },
+    shape: { width: 9, depth: 8.4 },
+    parts: [{ part: 'roofterrace', variant: 'standard', at: [0, 3.8, 0] }],
+  },
+  building: { floors: 1, upper: {} },
+  exhibits: [{ title: '作品' }],
+});
+const oldSave = sanitizeSpace({
+  name: '家', occupied: true,
+  exterior: { preset: 'house', roofStyle: 'flat' },
+  building: { floors: 1, upper: {} },
+  exhibits: [{ title: '作品' }],
+});
+const merged = mergePreservedSpace(current, oldSave);
+assert.equal(merged.exterior.options.balcony, 'iron');
+assert.equal(merged.exterior.options.balconyPosition, 'back');
+assert.equal(merged.exterior.options.balconySize, 'small');
+assert.equal(merged.exterior.options.roofTerrace, 'none');
+assert.equal(merged.exterior.shape.width, 9);
+assert.equal(merged.exterior.parts[0].part, 'roofterrace');
+assert.equal(merged.exhibits[0].title, '作品');
+
+// 1階建てでも選択は保持される (表示だけ隠し、増築で戻る前提)
+assert.equal(current.building.floors, 1);
+assert.equal(current.exterior.options.balcony, 'iron');
+
+// --- クライアント側の静的確認 ---
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const textures = readFileSync(
+  new URL('../public/surface-textures.js', import.meta.url), 'utf8');
+// 平面型が編集画面で明確に選べる
+assert.ok(app.includes('平面型（陸屋根・屋上テラス可）'));
+assert.ok(app.includes('屋上テラス（平面型屋根のみ）'));
+// バルコニーは2階以上のみ・位置/大きさ/手すり/プランター選択
+assert.ok(app.includes('バルコニー（2階以上の家）'));
+assert.ok(app.includes('ガラスの手すり'));
+assert.ok(app.includes("sel('extBalconyPosition', '付ける位置'"));
+assert.ok(app.includes("sel('extBalconySize', '大きさ'"));
+assert.ok(app.includes('バルコニーは2階以上の家に付けられます'));
+assert.ok(app.includes('floorsNow >= 2'));
+// 1階建てでは表示しないが選択は保持、屋上テラスは平面型のみ
+assert.ok(app.includes("!(floors < 2 && p.part === 'balcony')"));
+assert.ok(app.includes("!(ext.roofStyle !== 'flat' && p.part === 'roofterrace')"));
+// 屋上防水の質感
+assert.ok(textures.includes('rooftop'));
+assert.ok(app.includes("? 'rooftop' : ext.roofMaterial"));
+// 敷地境界・門・当たり判定・ミニマップ
+assert.ok(app.includes('lotHedgeSprays'));
+assert.ok(app.includes('lotHedgeStems'));
+assert.ok(app.includes('insideLot'));
+assert.ok(app.includes('plot.lotWidth / 2'));
+// 家具カタログ (オブジェクト) の編集画面参照が壊れていない
+assert.ok(app.includes('Object.entries(FURNITURE_CATALOG)'));
+assert.ok(!app.includes('FURNITURE_CATALOG.map'));
+assert.ok(!app.includes('FURNITURE_CATALOG\n            .filter'));
+// 全素材無料の表示
+assert.ok(app.includes('素材・部品・家具は選んで使えます'));
+
+console.log('roof/balcony/lot checks ok');
+console.log('ALL OK');
