@@ -17,7 +17,8 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Hiragino Maru Gothic
 .brand{display:flex;align-items:center;gap:6px;font-weight:800;letter-spacing:.08em}
 .badge{font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px;background:var(--accent2);color:#fff;white-space:nowrap}
 .icon-btn{width:36px;height:36px;flex:0 0 auto;display:grid;place-items:center;border:1px solid var(--line);border-radius:11px;background:var(--paper);
-  font-size:17px;line-height:1;cursor:pointer;color:var(--ink)}
+  font-size:17px;line-height:1;cursor:pointer;color:var(--ink);touch-action:manipulation}
+button{touch-action:manipulation}
 .icon-btn svg,.np-btn svg{display:block}
 .icon-btn:hover{background:#fff}
 .icon-btn.active{background:var(--accent);color:#fff;border-color:var(--accent)}
@@ -175,9 +176,14 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   .np-jump{padding:0 8px;font-size:12px}
 }
 /* small screens: portrait phones */
+@media (pointer:coarse) and (min-width:641px){
+  .icon-btn{width:44px;height:44px}
+}
 @media (max-width:640px){
   .brand-text{display:none}
-  #volume{width:52px}
+  .icon-btn{width:40px;height:40px}
+  #topbar{gap:4px;padding:5px}
+  #volume{display:none}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
   #chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
   #toast{top:calc(116px + env(safe-area-inset-top))}

@@ -117,6 +117,19 @@ function setAvatarSettingsFocus(open) {
   assetQueue.setFocus(open
     ? (task) => task.id.startsWith('avatar-thumb:') : null);
 }
+// 原則: ロードのために動かない機能があっては本末転倒。
+// 操作が来たら裏側の読み込みを止め、画面表示と入力を優先する。
+let operationPriorityUntil = 0;
+function noteOperation() {
+  operationPriorityUntil = performance.now() + 350;
+}
+for (const type of ['pointerdown', 'touchstart', 'keydown', 'wheel']) {
+  addEventListener(type, noteOperation, { capture: true, passive: true });
+}
+function modalIsOpen() {
+  const overlay = document.getElementById('modalOverlay');
+  return !!overlay && !overlay.classList.contains('hidden');
+}
 const nextFrame = () => new Promise((resolve) =>
   requestAnimationFrame(() => resolve()));
 setBootProgress(18, '空と街の骨組みを用意しています…');
@@ -6338,9 +6351,9 @@ function omochiBodyGeometry() {
   // 凹みだけで作ると裏面輪郭が谷間を埋めるため、足は別部品として
   // 体の底へ深く重ね、輪郭線まで含めて実際に見える形にする。
   const prof = [
-    [0.001, 0.150], [0.12, 0.145], [0.22, 0.150], [0.32, 0.180],
-    [0.40, 0.250], [0.45, 0.370], [0.465, 0.520], [0.455, 0.680],
-    [0.42, 0.820], [0.35, 0.930], [0.23, 1.000], [0.001, 1.035],
+    [0.001, 0.100], [0.12, 0.095], [0.22, 0.100], [0.32, 0.130],
+    [0.40, 0.200], [0.45, 0.320], [0.465, 0.470], [0.455, 0.630],
+    [0.42, 0.770], [0.35, 0.880], [0.23, 0.950], [0.001, 0.985],
   ];
   const spline = new THREE.SplineCurve(
     prof.map(([x, y]) => new THREE.Vector2(x, y)));
@@ -6354,7 +6367,7 @@ function omochiBodyGeometry() {
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    const k = THREE.MathUtils.clamp((0.34 - y) / 0.22, 0, 1);
+    const k = THREE.MathUtils.clamp((0.29 - y) / 0.22, 0, 1);
     c.copy(white).lerp(shade, k * 0.78);
     colors.set([c.r, c.g, c.b], i * 3);
   }
@@ -6369,6 +6382,35 @@ function omochiFacePart(mesh, side, x, y, bodyRadius) {
   mesh.position.set(side * x, y, z);
   mesh.rotation.y = side * Math.asin(x / bodyRadius);
   return mesh;
+}
+function omochiFootGeometry() {
+  // 足は丸い球ではなく、デザイン画どおり側面がほぼ真っすぐで
+  // 底が丸く平らな短い突起。原点は地面で、上部は体の底へ重なる。
+  const prof = [
+    [0.001, 0.000], [0.050, 0.000], [0.064, 0.006],
+    [0.071, 0.022], [0.072, 0.045], [0.072, 0.105],
+    [0.068, 0.135], [0.052, 0.158], [0.025, 0.170],
+    [0.001, 0.172],
+  ];
+  const geo = new THREE.LatheGeometry(
+    prof.map(([x, y]) => new THREE.Vector2(x, y)), 40);
+  geo.computeVertexNormals();
+  return geo;
+}
+function omochiMouthGeometry() {
+  // 口は平面の弧を体へ押し込むのではなく、体の曲面に沿う小さな
+  // 曲線にする。中心線を表面の少し外へ置き、埋まらず浮かない。
+  const points = [];
+  for (let i = 0; i <= 16; i++) {
+    const t = i / 16 * 2 - 1;
+    const x = t * 0.052;
+    const y = 0.552 + t * t * 0.026;
+    const bodyRadius = 0.464 - Math.abs(t) * 0.002;
+    const z = Math.sqrt(Math.max(0, bodyRadius * bodyRadius - x * x)) + 0.006;
+    points.push(new THREE.Vector3(x, y, z));
+  }
+  return new THREE.TubeGeometry(
+    new THREE.CatmullRomCurve3(points), 32, 0.0105, 10, false);
 }
 function walkerBodyGeometry(kind) {
   if (kind === 'omochi') return omochiBodyGeometry();
@@ -6416,7 +6458,7 @@ function buildWalker(kind, bodyColor) {
   for (const side of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), dark);
     if (kind === 'omochi') {
-      omochiFacePart(eye, side, 0.155, 0.68, 0.455);
+      omochiFacePart(eye, side, 0.155, 0.63, 0.455);
       eye.scale.set(1, 1, 0.38);
     } else {
       eye.position.set(side * 0.155, 0.67, 0.44);
@@ -6429,7 +6471,7 @@ function buildWalker(kind, bodyColor) {
         color: '#f6c9d4', roughness: 1, transparent: true, opacity: 0.92,
       }));
     if (kind === 'omochi') {
-      omochiFacePart(cheek, side, 0.27, 0.575, 0.464);
+      omochiFacePart(cheek, side, 0.27, 0.525, 0.464);
       cheek.scale.set(0.95, 0.55, 0.18);
     } else {
       cheek.position.set(side * 0.30, 0.57, 0.36);
@@ -6444,7 +6486,8 @@ function buildWalker(kind, bodyColor) {
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(
       kind === 'omochi' ? 0.052 : 0.075,
       kind === 'omochi' ? 0.085 : 0.14, 4, 10), armMat);
-    arm.position.set(side * (kind === 'omochi' ? 0.435 : 0.52), 0.45, 0.01);
+    arm.position.set(side * (kind === 'omochi' ? 0.435 : 0.52),
+      kind === 'omochi' ? 0.40 : 0.45, 0.01);
     arm.rotation.z = side * 0.28;
     arm.castShadow = true;
     arm.name = side < 0 ? 'armL' : 'armR';
@@ -6463,31 +6506,38 @@ function buildWalker(kind, bodyColor) {
       })
       : bodyMat;
     const foot = new THREE.Mesh(
-      new THREE.SphereGeometry(kind === 'omochi' ? 0.078 : 0.105, 24, 16),
+      kind === 'omochi'
+        ? omochiFootGeometry()
+        : new THREE.SphereGeometry(0.105, 24, 16),
       footMat);
-    const footY = kind === 'omochi' ? 0.078 : 0.07;
-    foot.position.set(side * (kind === 'omochi' ? 0.205 : 0.235), footY, 0);
-    foot.scale.set(kind === 'omochi' ? 1.08 : 0.72,
-      kind === 'omochi' ? 0.88 : 0.72,
-      kind === 'omochi' ? 1.18 : 0.84);
+    const footY = kind === 'omochi' ? 0 : 0.07;
+    foot.position.set(side * (kind === 'omochi' ? 0.195 : 0.235), footY, 0);
+    foot.scale.set(kind === 'omochi' ? 1 : 0.72,
+      kind === 'omochi' ? 1 : 0.72,
+      kind === 'omochi' ? 1.12 : 0.84);
     foot.castShadow = true;
     foot.name = side < 0 ? 'footL' : 'footR';
     foot.userData.baseY = footY;
     g.add(foot);
     const footOutline = new THREE.Mesh(foot.geometry, outline.material);
     footOutline.position.copy(foot.position);
-    footOutline.scale.set(kind === 'omochi' ? 1.25 : 0.84,
-      kind === 'omochi' ? 1.02 : 0.82,
-      kind === 'omochi' ? 1.37 : 0.96);
+    footOutline.scale.set(kind === 'omochi' ? 1.18 : 0.84,
+      kind === 'omochi' ? 1.04 : 0.82,
+      kind === 'omochi' ? 1.32 : 0.96);
     footOutline.name = foot.name + 'Outline';
     footOutline.userData.baseY = footY;
     g.add(footOutline);
   }
-  // 小さな口 (弧)
-  const mouth = new THREE.Mesh(
-    new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI), dark);
-  mouth.position.set(0, 0.615, kind === 'omochi' ? 0.447 : 0.46);
-  mouth.rotation.z = Math.PI;
+  // 小さな口。おもちさんは体の曲面に沿う曲線で、正面・斜めで見える。
+  const mouth = kind === 'omochi'
+    ? new THREE.Mesh(omochiMouthGeometry(), dark)
+    : new THREE.Mesh(
+      new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI), dark);
+  if (kind !== 'omochi') {
+    mouth.position.set(0, 0.615, 0.46);
+    mouth.rotation.z = Math.PI;
+  }
+  mouth.name = 'mouth';
   g.add(mouth);
   g.userData.walkerKind = kind;
   return g;
@@ -7013,10 +7063,30 @@ const tour = {
   lastPos: new THREE.Vector3(), dwellRemaining: 0,
   prevFirstPerson: false, speedFactor: 0.75,
 };
+function updateCameraView() {
+  const headPos = player.pos.clone().add(new THREE.Vector3(0, 1.55, 0));
+  if (player.firstPerson) {
+    camera.position.copy(headPos);
+    camera.lookAt(headPos.clone().add(new THREE.Vector3(
+      Math.sin(camYaw) * Math.cos(camPitch),
+      -Math.sin(camPitch) + 0.12,
+      Math.cos(camYaw) * Math.cos(camPitch))));
+    player.yaw = camYaw;
+  } else {
+    const back = new THREE.Vector3(
+      Math.sin(camYaw) * Math.cos(camPitch), Math.sin(camPitch),
+      Math.cos(camYaw) * Math.cos(camPitch));
+    camera.position.copy(headPos).addScaledVector(back, -camDist);
+    if (camera.position.y < 0.45) camera.position.y = 0.45;
+    camera.lookAt(headPos.clone().add(new THREE.Vector3(0, 0.15, 0)));
+  }
+}
 function setFirstPerson(on) {
   player.firstPerson = !!on;
   if (player.avatar) player.avatar.visible = !player.firstPerson;
   $('btnCamera').classList.toggle('active', player.firstPerson);
+  // 次の描画フレームや裏側の読み込みを待たず、その場で視点を変える。
+  updateCameraView();
 }
 function tourStep(pos, opts) {
   return Object.assign({
@@ -8214,7 +8284,6 @@ function openAvatarSettings() {
     '<div id="pickerArea"></div>' +
     '<div class="btn-row"><button type="submit" class="btn primary">保存する</button></div>' +
     '</form></div>');
-  startAvatarPreview($('avatarPreview'), cfg);
   const form = $('avatarForm');
   const area = $('pickerArea');
   let pickerGeneration = 0;
@@ -8323,10 +8392,17 @@ function openAvatarSettings() {
       });
     });
   };
-  renderPickers();
-  // サンプル画像も裏側待ちにせず、その場で数枚描いてから残りを進める
-  assetQueue.pump(IS_MOBILE ? 10 : 14, { maxSteps: 6, maxStarts: 3 });
-  renderPreviewNow();
+  // まず設定画面自体を描画させる。プレビュー生成とサンプル画像で
+  // 画面が開く前に止めない。開いた後は裏側を止め、プレビューと
+  // サンプルだけを優先する。
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!avatarSettingsOpen) return;
+    const canvas = $('avatarPreview');
+    if (!canvas || !canvas.isConnected) return;
+    startAvatarPreview(canvas, cfg);
+    renderPickers();
+    renderPreviewNow();
+  }));
   form.addEventListener('input', (e) => {
     if (e.target && e.target.name === 'name') cfg.nameCustom = true;
     const fd = new FormData(form);
@@ -9048,16 +9124,15 @@ function animate() {
   // 絞り、重い生成でフレームを落とさない (遠景の先読みは後回し)。
   const interacting = player.moving || joy.active || viewJoy.active ||
     !!drag || Object.values(keys).some(Boolean);
-  // 移動・操作中は生成単位を1つだけ。止まっているときも新しい素材の
-  // 開始は1フレームに1件までとし、質感生成やGPU転送を固めない。
+  // ロードのために動かない機能があっては本末転倒。移動・視点・
+  // ボタン・メニュー操作中は裏側の読み込みを止め、操作を優先する。
+  // 静止しているときも生成単位と新規開始は1フレームに1つまで。
   if (avatarSettingsOpen) {
-    // 設定画面のサンプルだけを進める (裏側は集中モードで停止中)
-    assetQueue.pump(IS_MOBILE ? 8 : 12, { maxSteps: 4, maxStarts: 2 });
-  } else {
-    assetQueue.pump(interacting
-      ? (IS_MOBILE ? 0.8 : 1.2) : QUALITY.queueBudgetMs,
-      interacting ? { maxSteps: 1, maxStarts: 1 }
-        : { maxSteps: 2, maxStarts: 1 });
+    // 設定画面のサンプルだけを1つずつ進める (裏側は集中モードで停止中)
+    assetQueue.pump(IS_MOBILE ? 5 : 7, { maxSteps: 1, maxStarts: 1 });
+  } else if (!interacting && !modalIsOpen() &&
+      performance.now() >= operationPriorityUntil) {
+    assetQueue.pump(IS_MOBILE ? 1.2 : 2, { maxSteps: 1, maxStarts: 1 });
   }
   // アプリ内時間・空・天候・あかり (自動巡回・追従でも追随する)
   updateSky(dt, clock.elapsedTime);
@@ -9145,19 +9220,7 @@ function animate() {
   }
 
   // カメラ
-  const headPos = player.pos.clone().add(new THREE.Vector3(0, 1.55, 0));
-  if (player.firstPerson) {
-    camera.position.copy(headPos);
-    camera.lookAt(headPos.clone().add(new THREE.Vector3(
-      Math.sin(camYaw) * Math.cos(camPitch), -Math.sin(camPitch) + 0.12, Math.cos(camYaw) * Math.cos(camPitch))));
-    player.yaw = camYaw;
-  } else {
-    const back = new THREE.Vector3(
-      Math.sin(camYaw) * Math.cos(camPitch), Math.sin(camPitch), Math.cos(camYaw) * Math.cos(camPitch));
-    camera.position.copy(headPos).addScaledVector(back, -camDist);
-    if (camera.position.y < 0.45) camera.position.y = 0.45;
-    camera.lookAt(headPos.clone().add(new THREE.Vector3(0, 0.15, 0)));
-  }
+  updateCameraView();
   updateBubbles();
   drawMinimap(performance.now());
   if (!avatarSettingsOpen) renderer.render(scene, camera);
