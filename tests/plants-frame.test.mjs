@@ -26,19 +26,28 @@ test('花は真上を向かず種類ごとに横・斜め下へ傾く', () => {
 
 test('おもちさんは高さと幅がほぼ同じで底から足が見える', () => {
   assert.match(app, /function omochiBodyGeometry\(\)/);
-  assert.match(app, /左右の短い足が底から見える/);
-  assert.match(app, /裏面輪郭が谷間を埋めて足が見えなくなる/);
+  assert.match(app, /左右の短い足が底の輪郭から下へ見える/);
+  assert.match(app, /裏面輪郭が谷間を埋める/);
   assert.match(app, /vertexColors: kind === 'omochi'/);
   assert.match(app, /足は腰の下、前後中心に置く短い突起/);
-  assert.match(app, /side \* \(kind === 'omochi' \? 0\.20 : 0\.235\), footY, 0/);
-  assert.match(app, /function omochiFootGeometry\(\)/);
-  assert.match(app, /底が丸く平らな短い突起/);
+  assert.match(app, /side \* \(kind === 'omochi' \? 0\.205 : 0\.235\), footY, 0/);
+  assert.match(app, /SphereGeometry\(kind === 'omochi' \? 0\.078 : 0\.105/);
   assert.match(app, /color: '#c3d3da'/);
   assert.match(app, /foot\.userData\.baseY = footY/);
 });
 
+test('おもちさんの顔部品は体の表面へ埋めて付ける', () => {
+  assert.match(app, /function omochiFacePart\(mesh, side, x, y, bodyRadius\)/);
+  assert.match(app, /bodyRadius \* bodyRadius - x \* x\)\) - 0\.008/);
+  assert.match(app, /omochiFacePart\(eye, side, 0\.155, 0\.68, 0\.455\)/);
+  assert.match(app, /omochiFacePart\(cheek, side, 0\.27, 0\.575, 0\.464\)/);
+  assert.match(app, /mouth\.position\.set\(0, 0\.615, kind === 'omochi' \? 0\.447/);
+  assert.doesNotMatch(app, /kind === 'omochi' \? 0\.452 : 0\.475/);
+  assert.doesNotMatch(app, /kind === 'omochi' \? 0\.43 : 0\.42/);
+});
+
 test('移動中は順次ロード予算を絞り、フレーム計測を持つ', () => {
-  assert.match(app, /interacting\s*\n?\s*\? \(IS_MOBILE \? 1\.2 : 2\)/);
+  assert.match(app, /interacting\s*\n?\s*\? \(IS_MOBILE \? 0\.8 : 1\.2\)/);
   assert.match(app, /maxSteps: 1, maxStarts: 1/);
   assert.match(app, /frameStats/);
   assert.match(app, /frames: \(\) => frameStats\.summary\(\)/);
@@ -97,4 +106,12 @@ test('共有植物素材は区画を離れて戻っても再生成しない', ()
   assert.match(surfaces, /pair2\.pinned/);
   assert.match(surfaces, /mat\.userData\.pinned/);
   assert.match(app, /geometry\.userData\.shared/);
+});
+
+test('ロード完了と操作可能を合わせ裏側読み込みで止めない', () => {
+  assert.match(app, /キャラと街の最初の画面が出たら、そこでロード完了として操作可能にする/);
+  assert.match(app, /近くの素材が残っていても裏側で順次読み込み、操作を止めない/);
+  assert.doesNotMatch(app, /bootDeadline/);
+  assert.match(app, /player\.moving \|\| joy\.active \|\| viewJoy\.active/);
+  assert.match(app, /!!drag \|\| Object\.values\(keys\)\.some\(Boolean\)/);
 });
