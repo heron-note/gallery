@@ -1,9 +1,9 @@
 // Vercel Function: GET /api/state , PUT /api/state
-// GET は誰でも閲覧可。PUT は部屋/ブース1件分の編集だけを受け付ける。
-// - スーパーユーザー: 全室・全ブース編集可
-// - ID/passアカウント (Google連携後も同じ): 割り当て部屋だけ編集可
+// GET は誰でも閲覧可。PUT は家/屋台1件分の編集だけを受け付ける。
+// - スーパーユーザー: 全ての家・屋台を編集可
+// - ID/passアカウント (Google連携後も同じ): 割り当て家だけ編集可
 // - ゲスト / 未連携Google: 編集不可
-// 共有状態全体の上書きは受け付けないため、他人の部屋・全体設定は
+// 共有状態全体の上書きは受け付けないため、他人の家・全体設定は
 // 構造的に変更できない。編集用共通パスワードは使わない。
 import { getStore, sanitizeDbError, sanitizeSpace, seedState, stripHeavyState, stripPersonal } from './_store.js';
 import {
@@ -17,7 +17,7 @@ export default async function handler(req, res) {
     const store = await getStore();
     if (req.method === 'GET') {
       // view=bootstrap: アップロード素材の本体を外した軽い状態 (初期表示用)
-      // space=room:01 / booth:hall-1: その1件だけ本体込みで返す (必要時)
+      // space=room:01 / stall:hall-1: その1件だけ本体込みで返す (必要時)
       const url = new URL(req.url || '/', 'http://localhost');
       const view = url.searchParams.get('view') || '';
       const spaceParam = url.searchParams.get('space') || '';
@@ -33,7 +33,7 @@ export default async function handler(req, res) {
         database = true;
       }
       if (spaceParam) {
-        const m = spaceParam.match(/^(room|booth):([A-Za-z0-9-]{1,32})$/);
+        const m = spaceParam.match(/^(room|stall|booth):([A-Za-z0-9-]{1,32})$/);
         const section = m && (m[1] === 'room' ? 'rooms' : 'booths');
         const space = m && fullState && fullState[section]
           ? fullState[section][m[2]] : null;
@@ -69,9 +69,9 @@ export default async function handler(req, res) {
     const kind = edit && edit.kind;
     const id = edit && String(edit.id || '');
     const space = sanitizeSpace(edit && edit.space);
-    // 部屋番号は将来の地区追加で75を超えられるよう3桁まで許す
+    // 家番号は将来の地区追加で75を超えられるよう3桁まで許す
     const validId = kind === 'room' ? /^\d{2,3}$/.test(id) && Number(id) >= 1 && Number(id) <= 999
-      : kind === 'booth' ? /^[a-z0-9-]{1,32}$/.test(id) : false;
+      : kind === 'stall' || kind === 'booth' ? /^[a-z0-9-]{1,32}$/.test(id) : false;
     if (!validId || !space) { send(res, 400, { ok: false, reason: 'invalid-edit' }); return; }
 
     const account = session.account;
@@ -82,13 +82,13 @@ export default async function handler(req, res) {
       return;
     }
     if (ownRoom) {
-      // 割り当て部屋は入居中・オーナー表示を固定する (解放は管理画面から)
+      // 割り当て家は入居中・オーナー表示を固定する (解放は管理画面から)
       space.occupied = true;
       space.owner = account.displayName;
       if (!space.name) space.name = account.displayName + 'の部屋';
     }
     if (session.superuser && kind === 'room') {
-      // 割り当て済み部屋を編集画面から空室化しない (解放は管理画面から)
+      // 割り当て済みの家を編集画面から空室化しない (解放は管理画面から)
       const accounts = await store.listAccounts();
       const assigned = accounts.find((a) => a.roomId === id && a.status !== 'released');
       if (assigned) {

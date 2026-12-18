@@ -419,7 +419,7 @@ export function mergePreservedSpace(existing, incoming) {
   }
   return out;
 }
-// 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
+// 家/屋台1件分をサーバー側で検証する。他人の家や全体設定は
 // この形では受け付けないため、差分検証は構造的に行われる。
 export function sanitizeSpace(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;

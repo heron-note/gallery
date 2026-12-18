@@ -53,7 +53,7 @@ function parseInput(body) {
     floor: Math.min(11, Math.max(1, Math.trunc(Number(body.floor)) || 1)), // 11=街
     x: clampNum(x, -160, 160, 0), z: clampNum(z, -160, 160, 0),
     y: clampNum(body.y, 0, 14, 0),
-    // 在室区画: ''=展示室ビル、'town'=街の屋外、'bld-...:階'=建物内
+    // 在室区画: 'town'=街の屋外、'bld-...:階'=家の中
     zone: /^[A-Za-z0-9:_-]{0,64}$/.test(String(body.zone || '')) ? String(body.zone || '') : '',
     yaw: Math.atan2(Math.sin(yaw), Math.cos(yaw)),
     moving: body.moving === true,
