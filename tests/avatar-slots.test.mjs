@@ -69,11 +69,28 @@ assert.match(app, /hairShell\(\);/);
 assert.ok(!app.includes('naturalHeadGeometry'));
 assert.ok(!app.includes('taperedTubeGeo'));
 assert.ok(!app.includes('TORSO_PROFILE'));
-// 座位: 太ももは座面に沿い、膝で曲がり、座位だけすねを伸ばして
-// 靴底を床へ付ける。スカートは大きく傾けず太ももへかぶせる。
-assert.match(app, /const hip = -1\.32, knee = 1\.26;/);
-assert.match(app, /shin\.userData\.mesh\.scale\.y = 1 \+ sitAmt \* 0\.48;/);
-assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.215 - sitAmt \* 0\.205;/);
+// 座位: 椅子座りは太ももが座面に沿い膝で曲がり、すねを伸ばして
+// 靴底を床へ付ける。床座りは足を前に伸ばしておしりが床に付く。
+// スカートは大きく傾けず太ももへかぶせる。
+assert.match(app, /const hip = -1\.32 \* chairAmt \+ -1\.5 \* floorAmt;/);
+assert.match(app, /const knee = 1\.26 \* chairAmt \+ 0\.06 \* floorAmt;/);
+assert.match(app, /bodyY = bodyY \* \(1 - amt\) - floorAmt \* 0\.44;/);
+assert.match(app, /shin\.userData\.mesh\.scale\.y = 1 \+ chairSitAmt \* 0\.48;/);
+assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.215 - chairSitAmt \* 0\.205;/);
+// エモーション: 押した直後にポップアップを閉じ、姿が隠れない。
+assert.match(app, /bar\.classList\.add\('hidden'\);/);
+// ハートは単純な平面形を頭上から10個、ひとつずつ登場させて
+// 上へ上げながら消す。
+assert.match(app, /function updateHearts\(avatar, active, e\)/);
+assert.match(app, /new THREE\.ShapeGeometry\(sh, 12\)/);
+assert.match(app, /for \(let i = 0; i < 10; i\+\+\)/);
+assert.match(app, /m\.userData\.delay = i \* 0\.16;/);
+assert.match(app, /const life = \(e - m\.userData\.delay\) \/ 1\.0;/);
+assert.match(app, /if \(life <= 0 \|\| life >= 1\)/);
+assert.match(app, /2\.02 \+ life \* 0\.95/);
+assert.match(app, /id !== 'heart'/);
+// おじぎは腰支点の上半身を折る。
+assert.match(app, /p\.upper\.rotation\.x/);
 assert.match(app, /p\.skirt\.rotation\.x = -sitAmt \* \(longSkirt \? 0\.22 : 0\.27\);/);
 assert.match(app, /y: 0\.02, ry: bench\.ry \+ Math\.PI,/);
 console.log('avatar-slots tests passed');

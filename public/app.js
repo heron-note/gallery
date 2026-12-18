@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-load1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-load1';
-import { skyStateAt } from './sky-time.js?v=20261218-load1';
+} from './town-layout.js?v=20261218-emote1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-emote1';
+import { skyStateAt } from './sky-time.js?v=20261218-emote1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-load1';
+} from './town-life.js?v=20261218-emote1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-load1';
+} from './avatar-catalog.js?v=20261218-emote1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-load1';
+} from './asset-manifest.js?v=20261218-emote1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-load1';
+const BOOT_VERSION = '20261218-emote1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1951,7 +1951,8 @@ function buildAvatar(cfg) {
   else if (bt === 'shorts') {
     shinL = leg(legL, false); shinR = leg(legR, false);
     const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
-    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
+    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56;
+    shortsMesh.name = 'lowerBody'; g.add(shortsMesh);
   } else if (bt === 'miniSkirt' || bt === 'longSkirt') {
     shinL = leg(legL, false); shinR = leg(legR, false);
     const hgt = bt === 'miniSkirt' ? 0.34 : 0.62;
@@ -1979,12 +1980,12 @@ function buildAvatar(cfg) {
   // 接合面 (半径0.315) から脚の付け根へ向けて細く丸める。
   const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.26, 0.05, 22),
     mat(cfg.bottomColor));
-  waist.position.y = torsoBottom - 0.025;
+  waist.position.y = torsoBottom - 0.025; waist.name = 'lowerBody';
   g.add(waist);
   const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16),
     mat(cfg.bottomColor));
   waistBottom.scale.set(1, 0.22, 1); waistBottom.position.y = torsoBottom - 0.05;
-  g.add(waistBottom);
+  waistBottom.name = 'lowerBody'; g.add(waistBottom);
   // 首と襟: 頭が浮かないよう全スタイルで付ける
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
   neck.position.y = 1.06; g.add(neck);
@@ -2708,7 +2709,18 @@ function buildAvatar(cfg) {
   g.add(head);
   const plate = makeNameplate(cfg);
   if (plate) g.add(plate);
-  g.userData.parts = { legL, legR, shinL, shinR, armL, armR, head, skirt: skirtMesh };
+  // 腰 (y=0.58) を支点に上半身だけ折れるよう、脚・スカート・腰回り・
+  // 名前プレート以外を上半身グループへ移す。見た目の位置は変えない。
+  const upper = new THREE.Group();
+  upper.position.y = 0.58;
+  for (const child of [...g.children]) {
+    if (child === legL || child === legR || child === skirtMesh ||
+        child === plate || child.name === 'lowerBody') continue;
+    child.position.y -= 0.58;
+    upper.add(child);
+  }
+  g.add(upper);
+  g.userData.parts = { legL, legR, shinL, shinR, armL, armR, head, skirt: skirtMesh, upper };
   g.scale.setScalar(clamp(Number(cfg.heightScale) || 1, 0.92, 1.08));
   return g;
 }
@@ -2741,11 +2753,79 @@ function emoteMarkSprite(id) {
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
     map: emoteMarkTextures.get(id), transparent: true, depthWrite: false,
   }));
-  sprite.scale.set(0.95, 0.48, 1);
-  sprite.position.y = 2.32;
+  sprite.scale.set(0.62, 0.31, 1);
+  sprite.position.set(0.66, 2.5, 0);
   return sprite;
 }
-// emote: {id, elapsed} | null。座位は id='sit' (椅子でも床でも同じ姿勢)。
+// ハートは単純な平面形を頭上から、ひとつずつ登場させて上へ
+// 上げながら消す。開始からの経過だけで位置が決まるので、
+// マルチプレイ・追従でも同じ飛び方に見える。
+let heartGeoShared = null;
+function heartModels(avatar) {
+  if (!heartGeoShared) {
+    const sh = new THREE.Shape();
+    sh.moveTo(0, -0.5);
+    sh.bezierCurveTo(-0.55, -0.05, -0.42, 0.45, -0.2, 0.45);
+    sh.bezierCurveTo(-0.07, 0.45, 0, 0.34, 0, 0.24);
+    sh.bezierCurveTo(0, 0.34, 0.07, 0.45, 0.2, 0.45);
+    sh.bezierCurveTo(0.42, 0.45, 0.55, -0.05, 0, -0.5);
+    heartGeoShared = new THREE.ShapeGeometry(sh, 12);
+    heartGeoShared.center();
+    heartGeoShared.userData = { shared: true };
+  }
+  const group = new THREE.Group();
+  const colors = ['#e0527a', '#f27ba0', '#d63d68', '#f5a3bc'];
+  for (let i = 0; i < 10; i++) {
+    const m = new THREE.Mesh(heartGeoShared, new THREE.MeshBasicMaterial({
+      color: colors[i % colors.length], transparent: true, side: THREE.DoubleSide,
+    }));
+    m.userData.seed = i * 0.61803 % 1;
+    m.userData.size = 0.13 + (i % 5) * 0.035;
+    // 一度に全部出さず、0.16秒ずらしてひとつずつ登場させる。
+    m.userData.delay = i * 0.16;
+    m.visible = false;
+    group.add(m);
+  }
+  avatar.add(group);
+  return group;
+}
+function updateHearts(avatar, active, e) {
+  if (!active) {
+    if (avatar.userData.hearts) {
+      avatar.remove(avatar.userData.hearts);
+      avatar.userData.hearts.traverse((o) => { if (o.material) o.material.dispose(); });
+      avatar.userData.hearts = null;
+    }
+    return;
+  }
+  if (!avatar.userData.hearts) avatar.userData.hearts = heartModels(avatar);
+  for (const m of avatar.userData.hearts.children) {
+    const seed = m.userData.seed;
+    // 登場前と消えた後は出さない。各ハートは約1秒かけて
+    // 頭上から上へ上がり、最後に薄くなって消える。
+    const life = (e - m.userData.delay) / 1.0;
+    if (life <= 0 || life >= 1) {
+      m.visible = false;
+      continue;
+    }
+    m.visible = true;
+    const sway = Math.sin(life * 5.2 + seed * 12) * 0.05;
+    m.position.set(
+      (seed - 0.5) * 0.72 + sway,
+      2.02 + life * 0.95,
+      (seed * 7 % 1 - 0.5) * 0.18,
+    );
+    const pop = Math.min(1, life / 0.14);
+    const shrink = 1 - Math.max(0, (life - 0.78) / 0.22) * 0.45;
+    m.scale.setScalar(Math.max(0.001, m.userData.size * pop * shrink));
+    m.rotation.set(0, Math.sin(life * 4.2 + seed * 9) * 0.22,
+      Math.sin(life * 5.0 + seed * 7) * 0.14);
+    m.material.opacity = Math.min(1, life / 0.12) *
+      (1 - Math.max(0, (life - 0.72) / 0.28));
+  }
+}
+// emote: {id, elapsed, seatId} | null。座位は id='sit'。
+// seatId があれば椅子・ベンチ、なければ床座り (足を前へ伸ばす)。
 function animateAvatar(avatar, phase, moving, dt, t, emote) {
   const p = avatar.userData.parts;
   if (!p) return;
@@ -2771,23 +2851,35 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   const sitAmt = (avatar.userData.sitAmt || 0) +
     (sitTarget - (avatar.userData.sitAmt || 0)) * Math.min(1, dt * 7);
   avatar.userData.sitAmt = sitAmt;
+  // 床座り (seatId なし) と椅子座り (seatId あり) を分ける
+  const floorTarget = id === 'sit' && !(emote && emote.seatId) ? 1 : 0;
+  const floorAmt = (avatar.userData.floorSitAmt || 0) +
+    (floorTarget - (avatar.userData.floorSitAmt || 0)) * Math.min(1, dt * 7);
+  avatar.userData.floorSitAmt = floorAmt;
   if (id === 'wave') {
-    armRZ = 0.32 + env * 2.25;
-    foreRX = -0.25 + Math.sin(e * 11) * 0.55 * env;
+    // 速く3往復: 振り上げた腕を左右へ3回往復させる
+    const waveSwing = Math.sin(prog * Math.PI * 2 * 3) * env;
+    armRZ = 0.32 + env * 2.35 + waveSwing * 0.5;
+    armRX = waveSwing * 0.18;
     headZ = 0.1 * env;
   } else if (id === 'bow') {
-    bodyX = env * 0.62; headX = env * 0.25;
-    armLX = armRX = env * 0.25;
+    // 腰から上半身を前に折る (頭だけ下げない・脚はそのまま)
+    bodyX = env * 0.78; headX = env * 0.12;
+    armLX = armRX = env * 0.3;
+    armLZ = -0.32 + env * 0.12; armRZ = 0.32 - env * 0.12;
   } else if (id === 'jump') {
-    bodyY += Math.sin(prog * Math.PI) * 0.42;
-    armLZ = -0.32 - env * 1.9; armRZ = 0.32 + env * 1.9;
-    legLX = legRX = -env * 0.35;
-    shinLX = shinRX = env * 0.7;
+    // 速く、少し高く
+    bodyY += Math.sin(prog * Math.PI) * 0.62;
+    armLZ = -0.32 - env * 2.0; armRZ = 0.32 + env * 2.0;
+    legLX = legRX = -env * 0.4;
+    shinLX = shinRX = env * 0.8;
   } else if (id === 'clap') {
-    armLX = armRX = -1.05 * env;
-    armLZ = -0.32 + env * 0.5; armRZ = 0.32 - env * 0.5;
-    foreLX = foreRX = -0.5 - Math.abs(Math.sin(e * 9)) * 0.45 * env;
-    bodyY += Math.abs(Math.sin(e * 9)) * 0.03 * env;
+    // すばやく5回: 手が合う位置を5回作る
+    const hit = Math.pow(Math.abs(Math.sin(prog * Math.PI * 5)), 0.6) * env;
+    armLX = armRX = -1.15 * env;
+    armLZ = -0.32 + env * (0.18 + hit * 0.42);
+    armRZ = 0.32 - env * (0.18 + hit * 0.42);
+    bodyY += hit * 0.025;
   } else if (id === 'dance') {
     spinY = Math.sin(e * 2.6) * 0.55;
     bodyY += Math.abs(Math.sin(e * 5.2)) * 0.09;
@@ -2798,41 +2890,46 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     legLX = Math.sin(e * 5.2) * 0.4; legRX = -Math.sin(e * 5.2) * 0.4;
     headZ = Math.sin(e * 2.6) * 0.14;
   } else if (id === 'laugh') {
-    bodyX = -0.14 * env + Math.sin(e * 13) * 0.05 * env;
-    headX = -0.3 * env;
-    armLX = armRX = -0.55 * env;
-    foreLX = foreRX = -0.9 * env;
-    bodyY += Math.abs(Math.sin(e * 13)) * 0.025 * env;
+    bodyX = -0.16 * env + Math.sin(e * 14) * 0.06 * env;
+    headX = -0.34 * env + Math.sin(e * 14) * 0.05 * env;
+    armLX = armRX = -0.7 * env;
+    armLZ = -0.32 + env * 0.3; armRZ = 0.32 - env * 0.3;
+    bodyY += Math.abs(Math.sin(e * 14)) * 0.03 * env;
   } else if (id === 'surprise') {
-    bodyY += env * 0.16;
-    armLZ = -0.32 - env * 2.1; armRZ = 0.32 + env * 2.1;
-    headX = -0.22 * env;
-    legLX = legRX = -env * 0.2; shinLX = shinRX = env * 0.4;
+    bodyY += env * 0.22;
+    armLZ = -0.32 - env * 2.2; armRZ = 0.32 + env * 2.2;
+    headX = -0.26 * env;
+    legLX = legRX = -env * 0.25; shinLX = shinRX = env * 0.45;
   } else if (id === 'heart') {
     armLZ = -0.32 - env * 2.45; armRZ = 0.32 + env * 2.45;
     foreLX = foreRX = -0.85 * env;
     headZ = Math.sin(e * 3) * 0.09 * env;
     bodyY += Math.sin(prog * Math.PI) * 0.06;
   } else if (id === 'sleepy') {
-    headX = 0.34 * env + Math.sin(e * 1.7) * 0.08 * env;
-    headZ = 0.16 * env;
-    bodyX = 0.1 * env;
+    // こっくりこっくり頭が落ちる
+    const nod = Math.pow(Math.max(0, Math.sin(e * 2.2)), 1.5);
+    headX = (0.18 + nod * 0.34) * env;
+    headZ = 0.14 * env;
+    bodyX = (0.06 + nod * 0.1) * env;
     armLX = armRX = 0.08 * env;
   }
   if (sitAmt > 0.01) {
-    // 太ももは座面に沿って前へ、膝で曲げてすねはほぼ垂直に下ろす。
-    // まん丸モデルの短い脚のままでは靴が床から浮くため、座位の間だけ
-    // すねを伸ばす。立った姿の脚の長さと造形は変えない。
-    const hip = -1.32, knee = 1.26;
-    legLX = legLX * (1 - sitAmt) + hip * sitAmt;
-    legRX = legRX * (1 - sitAmt) + hip * sitAmt;
-    shinLX = shinLX * (1 - sitAmt) + knee * sitAmt;
-    shinRX = shinRX * (1 - sitAmt) + knee * sitAmt;
-    armLX = armLX * (1 - sitAmt) + (-0.32) * sitAmt;
-    armRX = armRX * (1 - sitAmt) + (-0.32) * sitAmt;
-    foreLX = foreLX * (1 - sitAmt) + (-0.35) * sitAmt;
-    foreRX = foreRX * (1 - sitAmt) + (-0.35) * sitAmt;
-    bodyY *= (1 - sitAmt);
+    // 椅子座り: 太ももは座面に沿って前へ、膝で曲げてすねはほぼ垂直。
+    // 床座り: 足を前に伸ばし、おしりを床へ下げる (bodyY で全体を下げる)。
+    const chairAmt = Math.max(0, sitAmt - floorAmt);
+    const hip = -1.32 * chairAmt + -1.5 * floorAmt;
+    const knee = 1.26 * chairAmt + 0.06 * floorAmt;
+    const amt = Math.max(chairAmt, floorAmt);
+    legLX = legLX * (1 - amt) + hip;
+    legRX = legRX * (1 - amt) + hip;
+    shinLX = shinLX * (1 - amt) + knee;
+    shinRX = shinRX * (1 - amt) + knee;
+    armLX = armLX * (1 - amt) + (-0.32) * amt;
+    armRX = armRX * (1 - amt) + (-0.32) * amt;
+    // 床座りは両手を横の床について支える
+    armLZ = armLZ * (1 - floorAmt) + (-0.55) * floorAmt;
+    armRZ = armRZ * (1 - floorAmt) + 0.55 * floorAmt;
+    bodyY = bodyY * (1 - amt) - floorAmt * 0.44;
   }
   const lerpRot = (obj, axis, target) => {
     obj.rotation[axis] += (target - obj.rotation[axis]) * k;
@@ -2843,16 +2940,18 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   lerpRot(p.armL, 'z', armLZ); lerpRot(p.armR, 'z', armRZ);
   if (p.foreL) { lerpRot(p.foreL, 'x', foreLX); lerpRot(p.foreR, 'x', foreRX); }
   lerpRot(p.head, 'x', headX); lerpRot(p.head, 'z', headZ);
-  avatar.rotation.x += (bodyX - avatar.rotation.x) * Math.min(1, dt * 10);
+  if (p.upper) p.upper.rotation.x += (bodyX - p.upper.rotation.x) * Math.min(1, dt * 10);
+  else avatar.rotation.x += (bodyX - avatar.rotation.x) * Math.min(1, dt * 10);
   if (spinY) avatar.rotation.y += spinY * dt * 2.2;
   avatar.position.y = baseY + bodyY;
   // 座位だけすねを伸ばし、靴底を床へ付ける。膝の位置は動かさず、
   // すねの上端が膝から離れないよう中心も合わせて下げる。
+  const chairSitAmt = Math.max(0, sitAmt - floorAmt);
   for (const shin of [p.shinL, p.shinR]) {
     if (!shin || !shin.userData.mesh || !shin.userData.shoe) continue;
-    shin.userData.mesh.scale.y = 1 + sitAmt * 0.48;
-    shin.userData.mesh.position.y = -0.08 - sitAmt * 0.089;
-    shin.userData.shoe.position.y = -0.215 - sitAmt * 0.205;
+    shin.userData.mesh.scale.y = 1 + chairSitAmt * 0.48;
+    shin.userData.mesh.position.y = -0.08 - chairSitAmt * 0.089;
+    shin.userData.shoe.position.y = -0.215 - chairSitAmt * 0.205;
   }
   // スカート: 円錐を大きく傾けると前が跳ね上がるため、少しだけ前へ倒し、
   // 前後の広がりを抑えて太ももの上にかぶせる。
@@ -2866,7 +2965,7 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
       1 - sitAmt * (longSkirt ? 0.18 : 0.26));
   }
   // 頭上マーク
-  const markId = def && (def.loop || prog < 1) ? id : null;
+  const markId = def && id !== 'heart' && (def.loop || prog < 1) ? id : null;
   if (avatar.userData.markId !== markId) {
     if (avatar.userData.mark) {
       avatar.remove(avatar.userData.mark);
@@ -2880,8 +2979,9 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     }
   }
   if (avatar.userData.mark) {
-    avatar.userData.mark.position.y = 2.46 + Math.sin(t * 3.2) * 0.045;
+    avatar.userData.mark.position.set(0.66, 2.5 + Math.sin(t * 3.2) * 0.04, 0);
   }
+  updateHearts(avatar, id === 'heart' && prog < 1, e);
 }
 
 /* ---------------- フロア構築 ---------------- */
@@ -5597,19 +5697,22 @@ function currentEmoteForAnim() {
     playerEmote.id = null; playerEmote.seatId = null;
     return null;
   }
-  return { id: playerEmote.id, elapsed };
+  return { id: playerEmote.id, elapsed, seatId: playerEmote.seatId };
 }
 function triggerEmote(id) {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   const def = emoteById(id);
   if (!def) return;
+  // ポーズがポップアップに隠れないよう、押した直後に閉じる
+  const bar = document.getElementById('emoteBar');
+  if (bar) bar.classList.add('hidden');
   const now = Date.now();
   if (now - playerEmote.lastAt < 900) return; // 連打防止
   playerEmote.lastAt = now;
   if (id === 'sit') {
     if (playerEmote.id === 'sit') { standUp(); return; }
     playerEmote.id = 'sit'; playerEmote.startedAt = now; playerEmote.seatId = null;
-    player.pos.y -= 0.4; // 床に座る
+    // 床座りはアニメーション側でおしりを床へ下げる (位置は変えない)
     toast('座りました（移動で立ちます）');
   } else {
     if (playerEmote.id === 'sit') standUp(true);
@@ -5626,8 +5729,6 @@ function standUp(keepEmote) {
       player.pos.set(seat.x + Math.sin(seat.ry) * 0.85, seat.floorY || 0,
         seat.z + Math.cos(seat.ry) * 0.85);
     }
-  } else if (playerEmote.id === 'sit') {
-    player.pos.y += 0.4;
   }
   if (!keepEmote) { playerEmote.id = null; playerEmote.seatId = null; }
   updatePlayerHeight();
@@ -8253,7 +8354,7 @@ function updateRemoteUsers(dt, t) {
     u.avatar.position.copy(u.pos);
     u.avatar.rotation.y = u.yaw;
     animateAvatar(u.avatar, u.phase, moving, dt, t,
-      u.emote ? { id: u.emote.id, elapsed: (Date.now() - u.emote.startedAt) / 1000 } : null);
+      u.emote ? { id: u.emote.id, elapsed: (Date.now() - u.emote.startedAt) / 1000, seatId: u.emote.seatId } : null);
   }
 }
 let multiFollowers = 0;

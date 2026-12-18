@@ -72,14 +72,14 @@ export function normalizeAvatarCatalog(raw) {
 // エモーション: duration 秒、loop は持続系 (移動で解除)。
 // mark は頭上表示 (記号+短い文字)。icon はボタン用SVGパス種別。
 export const EMOTES = [
-  { id: 'wave', label: '手を振る', mark: '♪', duration: 2.4 },
-  { id: 'bow', label: 'おじぎ', mark: 'ぺこり', duration: 2.0 },
-  { id: 'jump', label: 'ジャンプ', mark: '↑', duration: 1.2 },
-  { id: 'clap', label: '拍手', mark: 'パチパチ', duration: 2.4 },
+  { id: 'wave', label: '手を振る', mark: '♪', duration: 1.6 },
+  { id: 'bow', label: 'おじぎ', mark: 'ぺこり', duration: 1.8 },
+  { id: 'jump', label: 'ジャンプ', mark: '↑', duration: 0.8 },
+  { id: 'clap', label: '拍手', mark: 'パチパチ', duration: 1.6 },
   { id: 'dance', label: 'ダンス', mark: '♪♪', duration: 4.0 },
   { id: 'laugh', label: '笑う', mark: 'ははは', duration: 2.2 },
   { id: 'surprise', label: '驚く', mark: '！', duration: 1.8 },
-  { id: 'heart', label: 'ハート', mark: '♥', duration: 2.4 },
+  { id: 'heart', label: 'ハート', mark: '♥', duration: 2.6 },
   { id: 'sleepy', label: '眠い', mark: 'Zzz', duration: 3.0 },
   { id: 'sit', label: '座る', mark: '…', duration: 0, loop: true },
 ];
