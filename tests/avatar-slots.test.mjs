@@ -3,7 +3,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
-  AVATAR_CATALOG, normalizeAvatarCatalog, ACCESSORY_SLOT_OF,
+  AVATAR_CATALOG, normalizeAvatarCatalog, ACCESSORY_SLOT_OF, emoteById,
 } from '../public/avatar-catalog.js';
 
 // 併用: 頭・眼鏡・耳・首・持ち物が同時に付く
@@ -93,4 +93,27 @@ assert.match(app, /id !== 'heart'/);
 assert.match(app, /p\.upper\.rotation\.x/);
 assert.match(app, /p\.skirt\.rotation\.x = -sitAmt \* \(longSkirt \? 0\.22 : 0\.27\);/);
 assert.match(app, /y: 0\.02, ry: bench\.ry \+ Math\.PI,/);
+
+// 拍手: 1.0秒で5回、両手が体の前で実際に合う。
+// 肩 x=±0.27、手は肩から0.40先・半径0.075。合う位置の腕z回転0.524で
+// 手の中心は x=±0.07、中心間隔0.14で手の直径0.15とほぼ一致する。
+assert.equal(emoteById('clap').duration, 1.0, '拍手は1秒で5回');
+assert.match(app, /const closeRaw = \(1 - Math\.cos\(prog \* Math\.PI \* 2 \* 5\)\) \/ 2;/);
+assert.match(app, /const armZ = 0\.075 \+ hit \* 0\.449;/);
+assert.match(app, /armDirect = true;/);
+{
+  const handX = (armZ) => 0.27 - 0.40 * Math.sin(armZ);
+  const closedGap = handX(0.075 + 0.449) * 2;
+  const openGap = handX(0.075) * 2;
+  assert.ok(Math.abs(closedGap - 0.14) < 0.01, '合う瞬間の手の間隔 ' + closedGap);
+  assert.ok(closedGap <= 0.15, '手が離れたままにならない');
+  assert.ok(openGap > 0.4, '開いた位置では十分離れる ' + openGap);
+  // 合う瞬間は5回 (prog=0.1,0.3,0.5,0.7,0.9)
+  let hits = 0;
+  for (let i = 1; i < 1000; i++) {
+    const f = (prog) => (1 - Math.cos(prog * Math.PI * 2 * 5)) / 2;
+    if (f(i / 1000) > f((i - 1) / 1000) && f(i / 1000) >= f((i + 1) / 1000)) hits++;
+  }
+  assert.equal(hits, 5, '拍手は5回');
+}
 console.log('avatar-slots tests passed');
