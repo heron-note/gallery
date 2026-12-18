@@ -16,7 +16,8 @@ test('おもちさんの足は前下へ突き出して見える', () => {
 });
 
 test('移動中は順次ロード予算を絞り、フレーム計測を持つ', () => {
-  assert.match(app, /interacting\s*\n?\s*\? \(IS_MOBILE \? 2 : 3\)/);
+  assert.match(app, /interacting\s*\n?\s*\? \(IS_MOBILE \? 1\.2 : 2\)/);
+  assert.match(app, /maxSteps: 1, maxStarts: 1/);
   assert.match(app, /frameStats/);
   assert.match(app, /frames: \(\) => frameStats\.summary\(\)/);
   assert.doesNotMatch(app, /assetQueue\.pump\(IS_MOBILE \? 24 : 36\)/);

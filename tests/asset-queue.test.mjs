@@ -287,4 +287,47 @@ assert.ok(ASSET_MANIFEST.length >= 10);
   assert.match(app, /loadRadius: QUALITY\.detailRadius/);
 }
 
+// 移動中は生成単位と開始を1フレームに1つだけにする
+{
+  let clock = 0;
+  const q = new AssetQueue({ concurrency: 2, budgetMs: 2, now: () => clock });
+  for (let i = 0; i < 4; i++) {
+    q.register({
+      id: 'chunk-' + i, priority: PRIORITY.near + i,
+      load: function* () {
+        for (let j = 0; j < 10; j++) { clock += 8; yield; }
+        return i;
+      },
+    });
+  }
+  const turn = q.pump(2, { maxSteps: 1, maxStarts: 1 });
+  assert.equal(turn.steps, 1);
+  assert.equal(turn.starts, 1);
+  assert.equal(turn.turnMs, 8, '大きな生成単位は1つだけ');
+  assert.equal(q.activeCount, 1);
+  for (let i = 0; i < 100 && q.busy; i++) {
+    q.pump(2, { maxSteps: 1, maxStarts: 1 });
+  }
+  assert.equal(q.busy, false, '全部ロードは途切れず終わる');
+}
+
+// 大量登録でも進捗通知と並べ替えを登録ごとに繰り返さない
+{
+  let progress = 0;
+  const q = new AssetQueue({
+    concurrency: 1, budgetMs: 2, onProgress: () => progress++,
+  });
+  for (let i = 0; i < 5000; i++) {
+    q.register({
+      id: 'bulk-progress-' + i, priority: PRIORITY.background + (i % 30),
+      load: function* () { yield; return i; },
+    });
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(progress <= 2, '進捗通知をまとめる: ' + progress);
+  const turn = q.pump(2, { maxSteps: 1, maxStarts: 1 });
+  assert.equal(turn.steps, 1);
+  assert.ok(q.pendingCount > 4000, '遠い・後回しは待機のまま');
+}
+
 console.log('asset-queue tests passed');

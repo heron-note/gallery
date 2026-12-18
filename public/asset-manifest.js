@@ -15,7 +15,7 @@
 // このモジュールは THREE に依存しない純粋な仕組みで、テストからも読める。
 // 実際の生成関数 (loader) は呼び出し側が登録時に渡す。
 
-export const ASSET_MANIFEST_VERSION = 4;
+export const ASSET_MANIFEST_VERSION = 5;
 
 // 優先順位の帯。数字が小さいほど先に読む。
 export const PRIORITY = {
@@ -227,8 +227,17 @@ export class AssetQueue {
     this.stats = {
       registered: 0, completed: 0, failed: 0, cancelled: 0, timedOut: 0,
       deduped: 0, cacheHits: 0, turns: 0, maxTurnMs: 0,
+      lastTurnMs: 0, maxChunkMs: 0, progressEmits: 0,
     };
     this.currentLabel = '';
+    this.invalidatePendingCache();
+    this._progressQueued = false;
+  }
+  invalidatePendingCache() {
+    this._sortedCache = null;
+    this._eligibleCache = null;
+    this._eligibleIndex = 0;
+    this._deferredCache = null;
   }
   cacheFor(kind) {
     if (!this.caches.has(kind)) {
@@ -275,6 +284,7 @@ export class AssetQueue {
       existing.priority = existing.distance !== undefined
         ? priorityForDistance(existing.basePriority, existing.distance)
         : existing.basePriority;
+      this.invalidatePendingCache();
       return existing.handle;
     }
     const basePriority = entry.priority !== undefined
@@ -312,6 +322,7 @@ export class AssetQueue {
       cancel: () => this.cancel(id),
     };
     this.pending.set(id, task);
+    this.invalidatePendingCache();
     this.stats.registered++;
     this.emitProgress();
     return task.handle;
@@ -320,6 +331,7 @@ export class AssetQueue {
   // 遠くなった未開始タスクは cancelBeyond より遠ければ取り消す。
   reprioritize(distanceOf, { cancelBeyond = Infinity } = {}) {
     let cancelled = 0;
+    this.invalidatePendingCache();
     for (const task of [...this.pending.values()]) {
       const d = distanceOf(task);
       if (!Number.isFinite(d)) continue;
@@ -336,10 +348,27 @@ export class AssetQueue {
       Number.isFinite(task.distance) && task.distance > task.loadRadius;
   }
   eligiblePending() {
-    return this.sortedPending().filter((task) => !this.isDeferred(task));
+    if (!this._eligibleCache) {
+      const sorted = this.sortedPending();
+      this._eligibleCache = sorted.filter((task) => !this.isDeferred(task));
+      this._eligibleIndex = 0;
+      this._deferredCache = sorted.length - this._eligibleCache.length;
+    }
+    return this._eligibleCache.slice(this._eligibleIndex)
+      .filter((task) => this.pending.get(task.id) === task);
+  }
+  nextEligible() {
+    if (!this._eligibleCache) this.eligiblePending();
+    while (this._eligibleIndex < this._eligibleCache.length) {
+      const task = this._eligibleCache[this._eligibleIndex];
+      if (this.pending.get(task.id) === task) return task;
+      this._eligibleIndex++;
+    }
+    return null;
   }
   get deferredCount() {
-    return [...this.pending.values()].filter((task) => this.isDeferred(task)).length;
+    if (this._deferredCache === null) this.eligiblePending();
+    return this._deferredCache;
   }
   cancel(id) {
     const task = this.pending.get(id) || this.active.get(id);
@@ -347,8 +376,10 @@ export class AssetQueue {
     task.cancelled = true;
     task.finished = true;
     if (task.timer) clearTimeout(task.timer);
+    const wasDeferred = this.pending.has(id) && this.isDeferred(task);
     this.pending.delete(id);
     this.active.delete(id);
+    if (wasDeferred && this._deferredCache !== null) this._deferredCache--;
     this.stats.cancelled++;
     if (task.generator && typeof task.generator.return === 'function') {
       try { task.generator.return(); } catch { /* ignore */ }
@@ -369,26 +400,42 @@ export class AssetQueue {
   }
   get pendingCount() { return this.pending.size; }
   get activeCount() { return this.active.size; }
-  get busy() { return this.eligiblePending().length > 0 || this.active.size > 0; }
+  get busy() {
+    return this.active.size > 0 || !!this.nextEligible();
+  }
   sortedPending() {
-    return [...this.pending.values()].sort((a, b) =>
-      (a.priority - b.priority) || (a.seq - b.seq));
+    if (!this._sortedCache) {
+      this._sortedCache = [...this.pending.values()].sort((a, b) =>
+        (a.priority - b.priority) || (a.seq - b.seq));
+    }
+    // 開始・取り消し済みは除く (並べ替えは変更時だけ)
+    return this._sortedCache.filter((task) => this.pending.get(task.id) === task);
   }
   emitProgress() {
-    if (!this.onProgress) return;
-    const next = this.eligiblePending()[0];
-    const active = [...this.active.values()][0];
-    this.currentLabel = (active && active.label) || (next && next.label) || '';
-    try {
-      this.onProgress({
-        pending: this.pending.size,
-        deferred: this.deferredCount,
-        active: this.active.size,
-        completed: this.stats.completed,
-        failed: this.stats.failed,
-        currentLabel: this.currentLabel,
-      });
-    } catch { /* 表示側の失敗で読み込みを止めない */ }
+    if (!this.onProgress || this._progressQueued) return;
+    this._progressQueued = true;
+    const run = () => {
+      this._progressQueued = false;
+      const active = [...this.active.values()][0];
+      const next = active ? null : this.nextEligible();
+      this.currentLabel = (active && active.label) ||
+        (next && next.label) || '';
+      this.stats.progressEmits++;
+      try {
+        this.onProgress({
+          pending: this.pending.size,
+          deferred: this.deferredCount,
+          active: this.active.size,
+          completed: this.stats.completed,
+          failed: this.stats.failed,
+          currentLabel: this.currentLabel,
+        });
+      } catch { /* 表示側の失敗で読み込みを止めない */ }
+    };
+    // 登録が大量に続いても通知は1回にまとめる。登録のたびに
+    // 並べ替えとDOM更新をすると、それ自体がロードの重さになる。
+    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else run();
   }
   finish(task, value, failed, timedOut = false) {
     if (task.finished) return;
@@ -413,50 +460,58 @@ export class AssetQueue {
   }
   // 1ターン分だけ進める。budgetMs を超えたら残りは次のターンへ。
   // 同期タスクとジェネレータはこの中で進み、非同期タスクは開始だけする。
-  pump(budgetMs) {
+  pump(budgetMs, { maxSteps = Infinity, maxStarts = Infinity } = {}) {
     const budget = budgetMs !== undefined ? budgetMs : this.budgetMs;
     const start = this.now();
     this.stats.turns++;
     let progressed = false;
-    // 実行中のジェネレータを先に進める (開始済みを終わらせる)
+    let steps = 0;
+    let starts = 0;
+    // 実行中のジェネレータを先に進める (開始済みを終わらせる)。
+    // 移動中は maxSteps=1 で、大きな生成単位を1フレームに1つだけにする。
     for (const task of [...this.active.values()]) {
-      if (this.now() - start >= budget) break;
+      if (steps >= maxSteps || this.now() - start >= budget) break;
       if (task.generator) {
         progressed = true;
-        this.stepGenerator(task, start + budget);
+        steps += this.stepGenerator(task, start + budget, maxSteps - steps);
       }
     }
-    while (this.active.size < this.concurrency && this.eligiblePending().length > 0) {
+    while (starts < maxStarts && steps < maxSteps &&
+           this.active.size < this.concurrency) {
       if (this.now() - start >= budget && progressed) break;
-      const task = this.eligiblePending()[0];
+      const task = this.nextEligible();
       if (!task) break;
+      this._eligibleIndex++;
       this.pending.delete(task.id);
       this.active.set(task.id, task);
       progressed = true;
-      this.startTask(task, start + budget);
-      // 同期で終わったタスクは active から消えているので次へ進める。
-      // 非同期タスクが残っている場合は同時実行数の上限で止まる。
+      starts++;
+      steps += this.startTask(task, start + budget, maxSteps - steps);
+      // 同期で終わっても、移動中は次の素材を同じフレームで始めない。
       if (this.now() - start >= budget) break;
     }
     const turnMs = this.now() - start;
+    this.stats.lastTurnMs = turnMs;
     if (turnMs > this.stats.maxTurnMs) this.stats.maxTurnMs = turnMs;
-    return { progressed, turnMs, pending: this.pending.size,
+    return { progressed, turnMs, steps, starts, pending: this.pending.size,
              deferred: this.deferredCount, active: this.active.size };
   }
-  startTask(task, deadline) {
+  startTask(task, deadline, maxSteps = Infinity) {
     task.started = true;
     this.emitProgress();
     let result;
+    const loadStart = this.now();
     try {
       result = typeof task.load === 'function' ? task.load(task) : task.load;
     } catch (err) {
       this.finish(task, null, true);
-      return;
+      return 1;
     }
+    const loadMs = this.now() - loadStart;
+    if (loadMs > this.stats.maxChunkMs) this.stats.maxChunkMs = loadMs;
     if (result && typeof result.next === 'function') {
       task.generator = result;
-      this.stepGenerator(task, deadline);
-      return;
+      return this.stepGenerator(task, deadline, maxSteps);
     }
     if (result && typeof result.then === 'function') {
       if (Number.isFinite(task.timeoutMs) && task.timeoutMs > 0) {
@@ -468,22 +523,32 @@ export class AssetQueue {
       result.then(
         (value) => this.finish(task, value, false),
         () => this.finish(task, null, true));
-      return;
+      return 1;
     }
     this.finish(task, result, false);
+    return 1;
   }
-  stepGenerator(task, deadline) {
+  stepGenerator(task, deadline, maxSteps = Infinity) {
+    let steps = 0;
     try {
-      let step = task.generator.next();
-      while (!step.done) {
-        if (task.cancelled) return;
-        if (this.now() >= deadline) return; // 続きは次のターン
-        step = task.generator.next();
+      while (steps < maxSteps) {
+        const chunkStart = this.now();
+        const step = task.generator.next();
+        steps++;
+        const chunkMs = this.now() - chunkStart;
+        if (chunkMs > this.stats.maxChunkMs) {
+          this.stats.maxChunkMs = chunkMs;
+        }
+        if (step.done) {
+          this.finish(task, step.value, false);
+          break;
+        }
+        if (task.cancelled || this.now() >= deadline) break;
       }
-      this.finish(task, step.value, false);
     } catch (err) {
       this.finish(task, null, true);
     }
+    return steps;
   }
   // キャッシュ整理: 種類ごとに上限へ収め、遠いものを捨てる。
   trimCaches(distanceOf, keepWithin) {
