@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-round3';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round3';
-import { skyStateAt } from './sky-time.js?v=20261218-round3';
+} from './town-layout.js?v=20261218-round4';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round4';
+import { skyStateAt } from './sky-time.js?v=20261218-round4';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-round3';
+} from './town-life.js?v=20261218-round4';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-round3';
+} from './avatar-catalog.js?v=20261218-round4';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-round3';
+} from './asset-manifest.js?v=20261218-round4';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-round3';
+const BOOT_VERSION = '20261218-round4';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -2352,6 +2352,14 @@ function buildAvatar(cfg) {
     twin:     { front: 0.125, side: -0.08, back: -0.20 },
     ponytail: { front: 0.125, side: -0.18, back: -0.12 },
     mohawk:   { front: 0.18, side: 0.10, back: -0.08 },
+    // 前髪各種: 横・後ろはボブと同じ長さ。前髪の切り口だけ変える。
+    pattsunStraight: { front: 0.125, side: -0.46, back: -0.64 },
+    pattsunRound:    { front: 0.125, side: -0.46, back: -0.64 },
+    pattsunShort:    { front: 0.25, side: -0.46, back: -0.64 },
+    pattsunDiagonal: { front: 0.20, side: -0.46, back: -0.64 },
+    pattsunSplit:    { front: 0.125, side: -0.46, back: -0.64 },
+    pattsunStraightShort: { front: 0.125, side: -0.02, back: -0.30 },
+    pattsunDiagonalReverse: { front: 0.20, side: -0.46, back: -0.64 },
   }[hs] || { front: 0.125, side: -0.46, back: -0.64 };
   const hairShell = () => {
     const NA = 216, NV = 40, pos = [], idx = [];
@@ -2366,7 +2374,9 @@ function buildAvatar(cfg) {
       // 毛先が頭の範囲内にある髪型 (ショート・ツイン・ポニー等) は、
       // うなじまで下げた後ろ髪が首から浮かないよう頭の楕円に沿わせる。
       // ボブ・ロングは頭より下へ真っすぐ落ちるので、わずかに細くするだけ。
-      if (hs === 'bob' || hs === 'long') return 1 - 0.07 * smooth01(-y / 0.55);
+      if (hs === 'bob' || hs === 'long'
+        || (hs.startsWith('pattsun') && hs !== 'pattsunStraightShort'))
+        return 1 - 0.07 * smooth01(-y / 0.55);
       return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
     };
     for (let i = 0; i <= NA; i++) {
@@ -2381,10 +2391,46 @@ function buildAvatar(cfg) {
       // 前髪のギザギザ: 山の先は横一線(tipY.front)にそろえたまま、
       // 山と山の谷だけを浅く上げる。前に突き出す張り出しは付けない。
       // 横髪へ移る角度では徐々に消し、耳の前・横髪の形は変えない。
-      const bangFade = 1 - smoother01((a - 0.98) / 0.24);
+      const bangFade = hs === 'pattsunShort'
+        ? 1 - smoother01((a - 1.18) / 0.22)
+        : 1 - smoother01((a - 0.98) / 0.24);
       if (bangFade > 0) {
-        const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
-        tip += 0.06 * notch * bangFade;
+        if (hs === 'pattsunStraight' || hs === 'pattsunStraightShort') {
+          // パッツン: 谷を作らず、切り口を横一線にそろえる。
+        } else if (hs === 'pattsunShort') {
+          // 中央短め・左右長め: 中央は短く保ち、左右へ向けて
+          // 切り口をなめらかに下げて横髪へつなぐ。谷間は作らない。
+          const profile = [[0, 0.25], [0.48, 0.25], [0.72, 0.08],
+            [0.92, -0.24], [1.18, -0.46]];
+          let shaped = profile[profile.length - 1][1];
+          for (let k = 1; k < profile.length; k++) {
+            if (a <= profile[k][0]) {
+              const [a0, y0] = profile[k - 1];
+              const [a1, y1] = profile[k];
+              shaped = y0 + (y1 - y0) * smoother01((a - a0) / (a1 - a0));
+              break;
+            }
+          }
+          tip = tip + (shaped - tip) * bangFade;
+        } else if (hs === 'pattsunRound') {
+          // 丸みパッツン: まっすぐをベースに、中央と左右の間へ
+          // 小さな谷間だけを入れる。額が大きく見える谷間にはしない。
+          const valley = Math.exp(-(((a - 0.62) / 0.13) ** 2));
+          tip += 0.045 * valley * bangFade;
+        } else if (hs === 'pattsunDiagonal') {
+          // 短め直線前髪: v3の形どおり、切り口を斜めにする。
+          tip += -0.11 * Math.sin(signed) * bangFade;
+        } else if (hs === 'pattsunDiagonalReverse') {
+          // 短め直線前髪・反対斜め: 斜めの向きを反対にする。
+          tip += 0.11 * Math.sin(signed) * bangFade;
+        } else if (hs === 'pattsunSplit') {
+          // 分け目前髪: 谷を少なめ・深めにして、毛束が分かれて見える。
+          const notch = Math.abs(Math.sin(Math.PI * signed / 0.52));
+          tip += 0.10 * notch * notch * bangFade;
+        } else {
+          const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
+          tip += 0.06 * notch * bangFade;
+        }
       }
       // もみあげ付近の髪は、耳の上1/3くらいをなぞる位置まで
       // 少し下へ延ばす (耳は y=-0.02・半径0.09、上1/3は y≈0.01)。
@@ -2426,10 +2472,10 @@ function buildAvatar(cfg) {
   // もみあげ: ボブ・ショート・ロング・ツインテール・ポニーテールは
   // 耳の前に少しだけあると自然。先の細い毛束を垂らす。多くしない。
   if (hs === 'bob' || hs === 'short' || hs === 'long'
-      || hs === 'twin' || hs === 'ponytail') {
+      || hs === 'twin' || hs === 'ponytail' || hs.startsWith('pattsun')) {
     // 出っ張らせない: 薄い毛束にし、中心は髪シェルの内側・頭の
     // 表面近くに置く。厚みがあると耳の前だけぼこっと膨らんで見える。
-    const len = hs === 'short' ? 0.18 : 0.22;
+    const len = (hs === 'short' || hs === 'pattsunStraightShort') ? 0.18 : 0.22;
     for (const sx of [-1, 1]) {
       const burn = new THREE.Mesh(new THREE.ConeGeometry(0.022, len, 12), hairMat);
       burn.scale.set(0.45, 1, 0.32);

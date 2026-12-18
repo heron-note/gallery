@@ -3,7 +3,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
-  normalizeAvatarCatalog, ACCESSORY_SLOT_OF,
+  AVATAR_CATALOG, normalizeAvatarCatalog, ACCESSORY_SLOT_OF,
 } from '../public/avatar-catalog.js';
 
 // 併用: 頭・眼鏡・耳・首・持ち物が同時に付く
@@ -32,6 +32,23 @@ assert.equal(unknown.headAccessory, 'none');
 assert.equal(unknown.eyewear, 'none');
 assert.equal(unknown.earAccessory, 'none');
 assert.equal(unknown.accessory, 'none');
+
+// 前髪各種が保存・マルチプレイの正規化を通る (既定はボブのまま)。
+// パッツンでない形には、形に合う名前を付ける。
+for (const id of ['pattsunStraight', 'pattsunRound', 'pattsunShort',
+  'pattsunDiagonal', 'pattsunSplit', 'pattsunStraightShort',
+  'pattsunDiagonalReverse']) {
+  assert.equal(normalizeAvatarCatalog({ hairStyle: id }).hairStyle, id, id);
+}
+const hairLabels = Object.fromEntries(AVATAR_CATALOG.hairStyle);
+assert.equal(hairLabels.pattsunStraight, 'パッツン・まっすぐ');
+assert.equal(hairLabels.pattsunRound, 'パッツン・丸み');
+assert.equal(hairLabels.pattsunShort, '中央短め・左右長め');
+assert.equal(hairLabels.pattsunDiagonal, '短め直線前髪');
+assert.equal(hairLabels.pattsunSplit, '分け目前髪');
+assert.equal(hairLabels.pattsunStraightShort, 'パッツン・まっすぐ（短髪）');
+assert.equal(hairLabels.pattsunDiagonalReverse, '短め直線前髪・反対斜め');
+assert.equal(normalizeAvatarCatalog({}).hairStyle, 'bob');
 
 // UI: プレビュー固定と部位ボタン
 const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
