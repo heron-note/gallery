@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-round4';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round4';
-import { skyStateAt } from './sky-time.js?v=20261218-round4';
+} from './town-layout.js?v=20261218-near1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-near1';
+import { skyStateAt } from './sky-time.js?v=20261218-near1';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-round4';
+} from './town-life.js?v=20261218-near1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-round4';
+} from './avatar-catalog.js?v=20261218-near1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-round4';
+} from './asset-manifest.js?v=20261218-near1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-round4';
+const BOOT_VERSION = '20261218-near1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -35,13 +35,15 @@ const QUALITY = IS_MOBILE ? {
   name: 'mobile', pixelRatioCap: 1.5, shadowSize: 640, shadowRange: 30,
   starCount: 520, milkyCount: 560, nebulaCount: 5, cloudCount: 16,
   rainCount: 520, snowCount: 380, nearDetailRadius: 27,
-  interiorRadius: 19, queueBudgetMs: 5, queueConcurrency: 2,
+  interiorRadius: 19, detailRadius: 28, furnitureRadius: 24,
+  signRadius: 32, walkerRadius: 48, queueBudgetMs: 5, queueConcurrency: 2,
   signTextureScale: 0.75,
 } : {
   name: 'pc', pixelRatioCap: 2, shadowSize: 1024, shadowRange: 42,
   starCount: 950, milkyCount: 1100, nebulaCount: 9, cloudCount: 30,
   rainCount: 1100, snowCount: 800, nearDetailRadius: 36,
-  interiorRadius: 26, queueBudgetMs: 8, queueConcurrency: 2,
+  interiorRadius: 26, detailRadius: 36, furnitureRadius: 30,
+  signRadius: 40, walkerRadius: 60, queueBudgetMs: 8, queueConcurrency: 2,
   signTextureScale: 1,
 };
 setSurfaceQuality(IS_MOBILE
@@ -1210,10 +1212,12 @@ let starPoints = null;
 let milkyWayPoints = null;
 const nebulaSprites = [];
 let skyDetailQueued = false;
-function buildSkyDetail() {
+function* buildSkyDetail() {
   if (starPoints) return;
   starPoints = makeStarPoints(QUALITY.starCount, 20261218, false);
+  yield;
   milkyWayPoints = makeStarPoints(QUALITY.milkyCount, 777001, true);
+  yield;
   const rnd = seededRandom(424242);
   const tints = ['rgba(150,110,255,.55)', 'rgba(70,200,210,.5)',
     'rgba(255,140,200,.45)', 'rgba(110,140,255,.5)'];
@@ -1234,7 +1238,9 @@ function buildSkyDetail() {
     skyGroup.add(sprite);
     nebulaSprites.push(sprite);
   }
+  yield;
   buildClouds();
+  yield;
   buildPrecipitation();
 }
 const sunDisc = new THREE.Mesh(new THREE.CircleGeometry(6.5, 32),
@@ -1335,7 +1341,8 @@ function queueSkyDetail(priority) {
     id: 'sky:detail:build', manifestId: 'sky:detail',
     priority: priority !== undefined ? priority : PRIORITY.background,
     label: '星空と雲', cache: false,
-    load: () => { buildSkyDetail(); return true; },
+    onCancel: () => { skyDetailQueued = false; },
+    load: function* () { yield* buildSkyDetail(); return true; },
   });
 }
 // ガス灯・室内あかり用の実ライトは1つだけ (一番近い灯り)
@@ -1754,6 +1761,9 @@ function makeExhibitFrame(ex, w, h, ref) {
     const handle = queueAsset({
       id: 'exhibit-img:' + src.slice(0, 160), manifestId: 'exhibit:image',
       distance: dist,
+      loadRadius: QUALITY.detailRadius + 8,
+      position: ref && Number.isFinite(ref.x) ? { x: ref.x, z: ref.z } : null,
+      timeoutMs: 12000,
       priority: ref && ref.priority !== undefined
         ? ref.priority : PRIORITY.visible,
       label: '展示画像',
@@ -3328,7 +3338,9 @@ function buildGalleryFloor(floor) {
     const dist = placeholder.position.distanceTo(player.pos);
     queueAsset({
       id: 'floor:room:' + num, manifestId: 'town:interior',
-      distance: dist, label: '部屋' + pad2(num), cache: false,
+      distance: dist, loadRadius: QUALITY.detailRadius,
+      position: { x: placeholder.position.x, z: placeholder.position.z },
+      label: '部屋' + pad2(num), cache: false,
       load: () => {
         if (!placeholder.parent) return true;
         const room = buildRoom(num);
@@ -3408,7 +3420,8 @@ function queueFloorBooth(g, def) {
   g.add(placeholder);
   queueAsset({
     id: 'floor:booth:' + def.id, manifestId: 'town:interior',
-    distance: pos.distanceTo(player.pos), label: 'ブース', cache: false,
+    distance: pos.distanceTo(player.pos), loadRadius: QUALITY.detailRadius,
+    position: { x: pos.x, z: pos.z }, label: 'ブース', cache: false,
     load: () => {
       if (!placeholder.parent) return true;
       g.add(buildBooth(def));
@@ -3492,6 +3505,7 @@ let townOrb = null;
 let townInteriorCheckAt = 0;
 let townDoors = []; // {plot, group, leaves:[{pivot,dir}], openness, type}
 let townBenchSeats = []; // 座れるベンチ {x,z,y,ry,id}
+let pendingTownDetails = []; // 近づいたときだけ読む看板・路面・屋台質感
 let vacantSignMat = null;
 
 function townSignTexture(main, sub, bg) {
@@ -4240,7 +4254,9 @@ function queueTownInterior(plot, distance) {
   townInteriorQueued.add(plot.id);
   queueAsset({
     id: 'town:interior:' + plot.id, manifestId: 'town:interior',
-    distance, priority: distance < 10 ? PRIORITY.operation : PRIORITY.near,
+    distance, loadRadius: QUALITY.interiorRadius + 4,
+    position: { x: plot.x, z: plot.z },
+    priority: distance < 10 ? PRIORITY.operation : PRIORITY.near,
     label: plot.address + 'の室内', cache: false,
     load: function* () {
       try {
@@ -4266,6 +4282,32 @@ function queueTownInterior(plot, distance) {
 // 移動に合わせた順次ロードの付け替え。
 // 近くなったセル・室内を優先し、遠くなった未開始は取り消し、
 // 詳細は簡略表示へ戻してキャッシュを空ける。
+function queueNearTownDetails() {
+  for (const item of pendingTownDetails) {
+    if (item.done || item.queued) continue;
+    const near = item.nearCheck ? item.nearCheck(player.pos)
+      : { dist: Math.hypot(player.pos.x - item.x, player.pos.z - item.z),
+          x: item.x, z: item.z };
+    if (near.dist > item.radius) continue;
+    item.queued = true;
+    queueAsset({
+      id: item.id, manifestId: item.manifestId, distance: near.dist,
+      loadRadius: item.radius + 6, position: { x: near.x, z: near.z },
+      priority: item.priority, label: item.label, cache: false,
+      onCancel: () => { item.queued = false; },
+      load: function* () {
+        try {
+          yield* item.load();
+          item.done = true;
+          return true;
+        } finally {
+          item.queued = false;
+        }
+      },
+    });
+  }
+  pendingTownDetails = pendingTownDetails.filter((item) => !item.done);
+}
 function updateTownInteriors(force) {
   if (viewMode !== 'town' || !floorGroup) return;
   const now = performance.now();
@@ -4289,19 +4331,28 @@ function updateTownInteriors(force) {
       return plot ? Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z)
         : Infinity;
     }
+    if (task.position) {
+      return Math.hypot(player.pos.x - task.position.x,
+        player.pos.z - task.position.z);
+    }
     return Infinity;
   });
+  queueNearTownDetails();
   for (const cell of townCells) {
     const dist = townCellDistance(cell, player.pos);
-    if (dist <= 95) {
-      queueTownCell(cell, dist);
-      queueTownFurniture(cell, dist);
-    } else if (dist > 125 && (cell.built || cell.furnitureBuilt)) {
+    if (dist <= QUALITY.detailRadius) queueTownCell(cell, dist);
+    if (dist <= QUALITY.furnitureRadius) queueTownFurniture(cell, dist);
+    if (dist > QUALITY.furnitureRadius + 16 && cell.furnitureBuilt) {
+      evictTownFurniture(cell);
+    }
+    if (dist > QUALITY.detailRadius + 18 && cell.built) {
       evictTownCell(cell);
-    } else if (dist > 110) {
+    } else if (dist > QUALITY.detailRadius + 8) {
       assetQueue.cancel('town:cell:' + cell.key);
-      assetQueue.cancel('town:furniture:' + cell.key);
       cell.queued = false;
+    }
+    if (dist > QUALITY.furnitureRadius + 8) {
+      assetQueue.cancel('town:furniture:' + cell.key);
       cell.furnitureQueued = false;
     }
   }
@@ -4443,7 +4494,9 @@ function queueTownCell(cell, distance) {
   cell.queued = true;
   queueAsset({
     id: 'town:cell:' + cell.key, manifestId: 'town:cell',
-    distance, label: cell.streetName + 'の家', cache: false,
+    distance, loadRadius: QUALITY.detailRadius + 4,
+    position: cell.center, label: cell.streetName + 'の家', cache: false,
+    onCancel: () => { cell.queued = false; },
     load: function* () {
       try { yield* buildTownCell(cell); }
       finally { cell.queued = false; }
@@ -4456,13 +4509,24 @@ function queueTownFurniture(cell, distance) {
   cell.furnitureQueued = true;
   queueAsset({
     id: 'town:furniture:' + cell.key, manifestId: 'town:street-furniture',
-    distance, label: cell.streetName + 'の街灯と木', cache: false,
+    distance, loadRadius: QUALITY.furnitureRadius + 4,
+    position: cell.center, label: cell.streetName + 'の街灯と木', cache: false,
+    onCancel: () => { cell.furnitureQueued = false; },
     load: function* () {
       try { yield* buildTownFurniture(cell); }
       finally { cell.furnitureQueued = false; }
       return true;
     },
   });
+}
+function evictTownFurniture(cell) {
+  if (!cell.furnitureBuilt) return;
+  cell.group.remove(cell.furnitureDetailed);
+  disposeGroup(cell.furnitureDetailed);
+  cell.furnitureDetailed = new THREE.Group();
+  cell.group.add(cell.furnitureDetailed);
+  cell.furnitureBuilt = false;
+  cell.furniturePlaceholder.visible = true;
 }
 function evictTownCell(cell) {
   if (cell.built) {
@@ -4474,15 +4538,8 @@ function evictTownCell(cell) {
     cell.group.add(cell.detailed);
     cell.built = false;
   }
-  if (cell.furnitureBuilt) {
-    cell.group.remove(cell.furnitureDetailed);
-    disposeGroup(cell.furnitureDetailed);
-    cell.furnitureDetailed = new THREE.Group();
-    cell.group.add(cell.furnitureDetailed);
-    cell.furnitureBuilt = false;
-  }
+  evictTownFurniture(cell);
   cell.placeholder.visible = true;
-  cell.furniturePlaceholder.visible = true;
   for (const sign of cell.placeholderSigns) {
     if (!clickables.includes(sign)) clickables.push(sign);
   }
@@ -4495,6 +4552,7 @@ function buildTown(focus) {
   townDistrictGroups = new Map();
   townDoors = [];
   townBenchSeats = [];
+  pendingTownDetails = [];
   const white = sharedMat('#ffffff');
   const districtGroupOf = (districtId) => {
     if (!townDistrictGroups.has(districtId)) {
@@ -4534,18 +4592,18 @@ function buildTown(focus) {
     }
     const board = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 1.9),
       new THREE.MeshBasicMaterial({ color: '#f2f7e8', side: THREE.DoubleSide }));
-    queueAsset({
+    pendingTownDetails.push({
       id: 'town:expansion-sign:' + area.id, manifestId: 'town:sign',
-      distance: Math.hypot(focusPos.x - area.x, focusPos.z - area.z),
-      label: '拡張予定地の看板', cache: false,
-      load: () => {
+      x: area.x, z: area.z, radius: QUALITY.signRadius,
+      label: '拡張予定地の看板',
+      load: function* () {
         if (board.parent) {
           board.material.map = townSignTexture(
             area.name, 'この先に新しい地区ができます', '#f2f7e8');
           board.material.needsUpdate = true;
           lot.material = surfMat('gravel', '#d8e4c4', area.w, area.d);
         }
-        return true;
+        yield;
       },
     });
     board.position.set(area.x, 1.7, area.z + (area.z < 0 ? area.d / 2 - 0.4 : -area.d / 2 + 0.4));
@@ -4674,10 +4732,13 @@ function buildTown(focus) {
     upgradesByStreet.get(key).push(up);
   }
   for (const [streetName, list] of upgradesByStreet) {
-    queueAsset({
+    const street = TOWN_STREETS.find((st) => st.name === streetName);
+    pendingTownDetails.push({
       id: 'town:road:' + streetName, manifestId: 'surface:procedural',
-      distance: list[0].distance || 60, label: streetName + 'の路面',
-      cache: false,
+      x: focusPos.x, z: street ? street.z : focusPos.z,
+      nearCheck: (pos) => ({ dist: Math.abs(pos.z - (street ? street.z : pos.z)),
+        x: pos.x, z: street ? street.z : pos.z }),
+      radius: QUALITY.nearDetailRadius, label: streetName + 'の路面',
       load: function* () {
         for (const up of list) {
           if (up.mesh.parent) {
@@ -4686,23 +4747,35 @@ function buildTown(focus) {
           }
           yield;
         }
-        return true;
       },
     });
   }
 
-  // セル (通りごと) と簡略表示。詳細は近いセルから順次作る。
-  const cellMap = new Map();
+  // セルは通りを3棟ごとに分ける。通り全体を一度に作らず、
+  // 近い区画だけ詳細化し、遠い区画は簡略表示のままにする。
+  const plotsByStreet = new Map();
   for (const plot of TOWN_PLOTS) {
     const key = townCellKeyOf(plot);
-    if (!cellMap.has(key)) {
+    if (!plotsByStreet.has(key)) plotsByStreet.set(key, []);
+    plotsByStreet.get(key).push(plot);
+  }
+  for (const [streetKey, streetPlots] of plotsByStreet) {
+    const sorted = [...streetPlots].sort((a, b) => a.x - b.x || a.z - b.z);
+    for (let start = 0, chunk = 0; start < sorted.length; start += 3, chunk++) {
+      const plots = sorted.slice(start, start + 3);
+      const first = plots[0];
+      const key = streetKey + ':' + chunk;
       const group = new THREE.Group();
-      districtGroupOf(plot.districtId).add(group);
+      districtGroupOf(first.districtId).add(group);
       const cell = {
-        key, districtId: plot.districtId, streetId: plot.streetId,
-        streetName: plot.street, streetZ: plot.streetZ,
-        isCentral: plot.streetZ === 0,
-        plots: [], trees: [], lamps: [], benches: [],
+        key, districtId: first.districtId, streetId: first.streetId,
+        streetName: first.street, streetZ: first.streetZ,
+        isCentral: first.streetZ === 0,
+        center: {
+          x: plots.reduce((sum, plot) => sum + plot.x, 0) / plots.length,
+          z: plots.reduce((sum, plot) => sum + plot.z, 0) / plots.length,
+        },
+        plots, trees: [], lamps: [], benches: [],
         group,
         placeholder: new THREE.Group(),
         detailed: new THREE.Group(),
@@ -4716,11 +4789,9 @@ function buildTown(focus) {
       group.add(cell.detailed);
       group.add(cell.furniturePlaceholder);
       group.add(cell.furnitureDetailed);
-      cellMap.set(key, cell);
       townCells.push(cell);
       townCellByKey.set(key, cell);
     }
-    cellMap.get(key).plots.push(plot);
   }
   // 簡略表示: 色だけの家・屋根・芝生・看板板 (質感生成なし)
   for (const cell of townCells) {
@@ -4780,21 +4851,21 @@ function buildTown(focus) {
     }
   }
   const plan = planStreetFurniture(streetsForPlan, TOWN_PLOTS, TOWN_STALLS, 13);
-  const cellForZ = (z) => {
+  const cellForPoint = (x, z) => {
     let best = townCells[0], bestDist = Infinity;
     for (const cell of townCells) {
-      const d = Math.abs(z - cell.streetZ);
+      const d = Math.hypot(x - cell.center.x, z - cell.center.z);
       if (d < bestDist) { bestDist = d; best = cell; }
     }
     return best;
   };
-  for (const tree of plan.trees) cellForZ(tree.z).trees.push(tree);
+  for (const tree of plan.trees) cellForPoint(tree.x, tree.z).trees.push(tree);
   for (const lamp of plan.lamps) {
-    cellForZ(lamp.z).lamps.push(lamp);
+    cellForPoint(lamp.x, lamp.z).lamps.push(lamp);
     streetLampPositions.push(new THREE.Vector3(lamp.x, 3.32, lamp.z));
   }
   for (const bench of plan.benches) {
-    cellForZ(bench.z).benches.push(bench);
+    cellForPoint(bench.x, bench.z).benches.push(bench);
     const c = Math.cos(bench.ry), sn = Math.sin(bench.ry);
     for (const lx of [-0.48, 0.48]) {
       townBenchSeats.push({
@@ -4834,11 +4905,10 @@ function buildTown(focus) {
     townCellDistance(a, focusPos) - townCellDistance(b, focusPos));
   for (const cell of sortedCells) {
     const dist = townCellDistance(cell, focusPos);
-    if (dist <= 95) {
-      queueTownCell(cell, dist);
-      queueTownFurniture(cell, dist);
-    }
+    if (dist <= QUALITY.detailRadius) queueTownCell(cell, dist);
+    if (dist <= QUALITY.furnitureRadius) queueTownFurniture(cell, dist);
   }
+  queueNearTownDetails();
   return g;
 }
 
@@ -4927,7 +4997,7 @@ function* buildTownCell(cell) {
       if (idx >= 0) {
         const frame = makeExhibitFrame(data.exhibits[idx],
           BUILDING_ANCHORS.windowDisplay.w, BUILDING_ANCHORS.windowDisplay.h,
-          { kind: 'room', id: plot.id, index: idx,
+          { kind: 'room', id: plot.id, index: idx, x: plot.x, z: plot.z,
             distance: Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z) });
         frame.position.copy(plotWorld(plot, BUILDING_ANCHORS.windowDisplay.x,
           BUILDING_ANCHORS.windowDisplay.z, BUILDING_ANCHORS.windowDisplay.y));
@@ -5021,11 +5091,12 @@ function buildTownStallMeshes(g, focusPos) {
     if (data.occupied) {
       // 看板文字と代表展示は近い屋台から順次作る (簡略表示は色だけの板)
       const dist = Math.hypot(focusPos.x - stall.x, focusPos.z - stall.z);
-      queueAsset({
+      pendingTownDetails.push({
         id: 'town:stall:' + stall.id, manifestId: 'town:sign',
-        distance: dist, label: '屋台の看板', cache: false,
-        load: () => {
-          if (!sign.parent) return true;
+        x: stall.x, z: stall.z, radius: QUALITY.signRadius,
+        label: '屋台の看板',
+        load: function* () {
+          if (!sign.parent) return;
           sign.material = new THREE.MeshBasicMaterial({
             map: townSignTexture(data.sign || data.name,
               data.owner ? 'by ' + data.owner : '', '#fff8ec'),
@@ -5034,13 +5105,13 @@ function buildTownStallMeshes(g, focusPos) {
             (ex) => ex.title || ex.imageUrl || ex.dataUrl);
           if (idx >= 0) {
             const frame = makeExhibitFrame(data.exhibits[idx], 1.35, 0.95,
-              { kind: 'booth', id: stall.id, index: idx, distance: dist });
+              { kind: 'booth', id: stall.id, index: idx, x: stall.x, z: stall.z, distance: dist });
             frame.position.set(stall.x + 0.62 * s, 1.25, stall.z + 0.62 * c);
             frame.rotation.y = stall.rotY;
             frame.traverse((o) => { o.userData.townWindow = true; });
             g.add(frame);
           }
-          return true;
+          yield;
         },
       });
     }
@@ -5048,10 +5119,22 @@ function buildTownStallMeshes(g, focusPos) {
   const baseMesh = addInstanced(g, unitBoxGeo(), white, stallBase);
   const canopyMesh = addInstanced(g, unitBoxGeo(), white, stallCanopy);
   const poleMesh = addInstanced(g, unitBoxGeo(), white, stallPole);
-  queueAsset({
+  const nearestStall = [...TOWN_STALLS].sort((a, b) =>
+    Math.hypot(focusPos.x - a.x, focusPos.z - a.z) -
+    Math.hypot(focusPos.x - b.x, focusPos.z - b.z))[0] || { x: 0, z: 0 };
+  pendingTownDetails.push({
     id: 'town:stall-surfaces', manifestId: 'surface:procedural',
-    priority: PRIORITY.background, label: '屋台の質感', cache: false,
-    load: () => {
+    x: nearestStall.x, z: nearestStall.z, radius: QUALITY.signRadius,
+    nearCheck: (pos) => {
+      let best = { dist: Infinity, x: pos.x, z: pos.z };
+      for (const stall of TOWN_STALLS) {
+        const dist = Math.hypot(pos.x - stall.x, pos.z - stall.z);
+        if (dist < best.dist) best = { dist, x: stall.x, z: stall.z };
+      }
+      return best;
+    },
+    priority: PRIORITY.background, label: '屋台の質感',
+    load: function* () {
       if (baseMesh && baseMesh.parent) {
         baseMesh.material = surfaceMaterial(THREE, 'wood', { instanced: true });
       }
@@ -5061,7 +5144,7 @@ function buildTownStallMeshes(g, focusPos) {
       if (poleMesh && poleMesh.parent) {
         poleMesh.material = surfaceMaterial(THREE, 'wood', { instanced: true });
       }
-      return true;
+      yield;
     },
   });
 }
@@ -5724,15 +5807,20 @@ const npcs = NPC_DEFS.map((def, i) => {
     pos: new THREE.Vector3(i === 0 ? 4 : -5, 0, 11),
     target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, lineIndex: 0, bubbleUntil: 0 };
 });
-let npcsQueued = false;
 function queueNpcs() {
-  if (npcsQueued) return;
-  npcsQueued = true;
   npcs.forEach((npc, i) => {
+    if (npc.built || npc.queued) return;
+    const dist = npc.pos.distanceTo(player.pos);
+    if (dist > QUALITY.walkerRadius) return;
+    npc.queued = true;
     queueAsset({
       id: 'avatar:npc:' + i, manifestId: 'avatar:body',
+      distance: dist, loadRadius: QUALITY.walkerRadius + 6,
+      position: { x: npc.pos.x, z: npc.pos.z },
       priority: PRIORITY.visible + i, label: npc.def.name, cache: false,
+      onCancel: () => { npc.queued = false; },
       load: () => {
+        npc.queued = false;
         if (npc.built) return true;
         const built = buildAvatar(
           Object.assign({}, npc.def.cfg, { name: npc.def.name }));
@@ -5756,6 +5844,7 @@ function placeNpcs() {
   });
 }
 function updateNpcs(dt, t) {
+  queueNpcs();
   for (const npc of npcs) {
     let moving = false;
     if (npc.wait > 0) { npc.wait -= dt; }
@@ -5933,15 +6022,20 @@ const walkers = WALKER_DEFS.map((def) => ({
   pos: new THREE.Vector3(0, 0, 0), yaw: 0, bubbleUntil: 0, greetAt: 0,
   bubbleHeight: 1.35,
 }));
-let walkersQueued = false;
 function queueWalkers() {
-  if (walkersQueued) return;
-  walkersQueued = true;
   walkers.forEach((walker, i) => {
+    if (walker.built || walker.queued) return;
+    const dist = walker.pos.distanceTo(player.pos);
+    if (viewMode !== 'town' || dist > QUALITY.walkerRadius) return;
+    walker.queued = true;
     queueAsset({
       id: 'avatar:walker:' + walker.def.id, manifestId: 'avatar:body',
+      distance: dist, loadRadius: QUALITY.walkerRadius + 6,
+      position: { x: walker.pos.x, z: walker.pos.z },
       priority: PRIORITY.visible + 4 + i, label: walker.def.name, cache: false,
+      onCancel: () => { walker.queued = false; },
       load: () => {
+        walker.queued = false;
         if (walker.built) return true;
         walker.avatar = buildWalker(walker.def.kind, walker.def.color);
         walker.built = true;
@@ -5957,7 +6051,7 @@ function updateWalkers(dt, t) {
     const at = walkerPositionAt(walker.def.route, tSec);
     walker.pos.set(at.x, 0, at.z);
     walker.yaw = at.yaw;
-    if (!walker.avatar) continue;
+    if (!walker.avatar) { queueWalkers(); continue; }
     // 遠いキャラは非表示にしてスマホ性能を圧迫しない
     const dist = walker.pos.distanceTo(player.pos);
     const visible = viewMode === 'town' && dist < 70;
@@ -8668,6 +8762,14 @@ function animate() {
   // 絞り、重い生成でフレームを落とさない (遠景の先読みは後回し)。
   const interacting = player.moving || viewJoy.active ||
     Object.values(keys).some(Boolean);
+  if (viewMode === 'building' &&
+      performance.now() - townInteriorCheckAt >= 600) {
+    townInteriorCheckAt = performance.now();
+    assetQueue.reprioritize((task) => task.position
+      ? Math.hypot(player.pos.x - task.position.x,
+          player.pos.z - task.position.z)
+      : Infinity);
+  }
   assetQueue.pump(interacting
     ? (IS_MOBILE ? 2 : 3) : QUALITY.queueBudgetMs);
   // アプリ内時間・空・天候・あかり (自動巡回・追従でも追随する)
@@ -9767,6 +9869,9 @@ window.__galleryPerf = {
       interiors: townInteriors.size,
       cellsBuilt: townCells.filter((c) => c.built).length,
       cellsTotal: townCells.length,
+      housesBuilt: townCells.filter((c) => c.built)
+        .reduce((sum, c) => sum + c.plots.length, 0),
+      pendingTownDetails: pendingTownDetails.length,
       furnitureBuilt: townCells.filter((c) => c.furnitureBuilt).length,
       doors: townDoors.length,
       clickables: clickables.length,
@@ -9825,7 +9930,7 @@ window.__galleryPerf = {
   // 遠い素材・室内の詳細・サンプルは後ろで順次読み込む。
   const bootDeadline = performance.now() + (IS_MOBILE ? 1400 : 900);
   while (performance.now() < bootDeadline && assetQueue.busy) {
-    const next = assetQueue.sortedPending()[0];
+    const next = assetQueue.eligiblePending()[0];
     const activeLabels = [...assetQueue.active.values()]
       .map((t) => t.label).join('・');
     if (next && next.priority > PRIORITY.visible && !activeLabels) break;
@@ -9834,9 +9939,7 @@ window.__galleryPerf = {
     assetQueue.pump(IS_MOBILE ? 8 : 12);
     await nextFrame();
   }
-  queueSkyDetail(PRIORITY.background);
-  queueNpcs();
-  queueWalkers();
+  // 星空・案内役・歩行キャラは、必要になった/近づいたときに読む。
   finishBoot();
   updateBgmForLocation();
   startMulti();

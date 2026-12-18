@@ -15,7 +15,7 @@
 // このモジュールは THREE に依存しない純粋な仕組みで、テストからも読める。
 // 実際の生成関数 (loader) は呼び出し側が登録時に渡す。
 
-export const ASSET_MANIFEST_VERSION = 3;
+export const ASSET_MANIFEST_VERSION = 4;
 
 // 優先順位の帯。数字が小さいほど先に読む。
 export const PRIORITY = {
@@ -61,20 +61,20 @@ export const ASSET_MANIFEST = [
   { id: 'town:core', kind: 'district', version: 1, priority: PRIORITY.bootstrap,
     label: '広場と地面', placeholder: 'color' },
   { id: 'town:cell', kind: 'house', version: 1, priority: PRIORITY.near,
-    label: '近くの家', placeholder: 'simple-house', distance: true },
+    label: '近くの家', placeholder: 'simple-house', distance: true, loadRadius: 44 },
   { id: 'town:street-furniture', kind: 'street', version: 1,
     priority: PRIORITY.near, label: '街灯と木', placeholder: 'simple-tree',
-    distance: true },
+    distance: true, loadRadius: 36 },
   { id: 'town:sign', kind: 'sign', version: 1, priority: PRIORITY.near,
-    label: '看板', placeholder: 'blank-board', distance: true },
+    label: '看板', placeholder: 'blank-board', distance: true, loadRadius: 48 },
   { id: 'town:interior', kind: 'interior', version: 1,
     priority: PRIORITY.operation, label: '室内', placeholder: 'closed-door',
-    distance: true },
+    distance: true, loadRadius: 30 },
   { id: 'surface:procedural', kind: 'surface', version: 2,
     priority: PRIORITY.near, label: '質感', placeholder: 'flat-color' },
   { id: 'exhibit:image', kind: 'exhibit', version: 1,
     priority: PRIORITY.visible, label: '展示画像', placeholder: 'color-panel',
-    distance: true },
+    distance: true, loadRadius: 48 },
   { id: 'bgm:track', kind: 'bgm', version: 1, priority: PRIORITY.background,
     label: 'BGM', placeholder: 'silent' },
   { id: 'avatar:body', kind: 'avatar', version: 1, priority: PRIORITY.near,
@@ -225,7 +225,7 @@ export class AssetQueue {
     this.cacheLimits = cacheLimits || {};
     this.seq = 0;
     this.stats = {
-      registered: 0, completed: 0, failed: 0, cancelled: 0,
+      registered: 0, completed: 0, failed: 0, cancelled: 0, timedOut: 0,
       deduped: 0, cacheHits: 0, turns: 0, maxTurnMs: 0,
     };
     this.currentLabel = '';
@@ -269,6 +269,12 @@ export class AssetQueue {
         existing.priority = Math.min(existing.priority, entry.priority);
       }
       if (entry.distance !== undefined) existing.distance = entry.distance;
+      if (entry.loadRadius !== undefined) existing.loadRadius = entry.loadRadius;
+      if (entry.position !== undefined) existing.position = entry.position;
+      if (entry.timeoutMs !== undefined) existing.timeoutMs = entry.timeoutMs;
+      existing.priority = existing.distance !== undefined
+        ? priorityForDistance(existing.basePriority, existing.distance)
+        : existing.basePriority;
       return existing.handle;
     }
     const basePriority = entry.priority !== undefined
@@ -279,6 +285,10 @@ export class AssetQueue {
         ? priorityForDistance(basePriority, entry.distance) : basePriority,
       basePriority,
       distance: entry.distance,
+      position: entry.position || null,
+      loadRadius: entry.loadRadius !== undefined
+        ? entry.loadRadius : (manifest ? manifest.loadRadius : undefined),
+      timeoutMs: entry.timeoutMs !== undefined ? entry.timeoutMs : 20000,
       label: entry.label || (manifest && manifest.label) || id,
       load: entry.load,
       placeholder: entry.placeholder !== undefined
@@ -290,6 +300,8 @@ export class AssetQueue {
       cancelled: false,
       generator: null,
       started: false,
+      finished: false,
+      timer: null,
       resolve: null,
       handle: null,
     };
@@ -319,10 +331,22 @@ export class AssetQueue {
     }
     return cancelled;
   }
+  isDeferred(task) {
+    return Number.isFinite(task.loadRadius) &&
+      Number.isFinite(task.distance) && task.distance > task.loadRadius;
+  }
+  eligiblePending() {
+    return this.sortedPending().filter((task) => !this.isDeferred(task));
+  }
+  get deferredCount() {
+    return [...this.pending.values()].filter((task) => this.isDeferred(task)).length;
+  }
   cancel(id) {
     const task = this.pending.get(id) || this.active.get(id);
     if (!task || task.cancelled) return false;
     task.cancelled = true;
+    task.finished = true;
+    if (task.timer) clearTimeout(task.timer);
     this.pending.delete(id);
     this.active.delete(id);
     this.stats.cancelled++;
@@ -345,19 +369,20 @@ export class AssetQueue {
   }
   get pendingCount() { return this.pending.size; }
   get activeCount() { return this.active.size; }
-  get busy() { return this.pending.size > 0 || this.active.size > 0; }
+  get busy() { return this.eligiblePending().length > 0 || this.active.size > 0; }
   sortedPending() {
     return [...this.pending.values()].sort((a, b) =>
       (a.priority - b.priority) || (a.seq - b.seq));
   }
   emitProgress() {
     if (!this.onProgress) return;
-    const next = this.sortedPending()[0];
+    const next = this.eligiblePending()[0];
     const active = [...this.active.values()][0];
     this.currentLabel = (active && active.label) || (next && next.label) || '';
     try {
       this.onProgress({
         pending: this.pending.size,
+        deferred: this.deferredCount,
         active: this.active.size,
         completed: this.stats.completed,
         failed: this.stats.failed,
@@ -365,12 +390,16 @@ export class AssetQueue {
       });
     } catch { /* 表示側の失敗で読み込みを止めない */ }
   }
-  finish(task, value, failed) {
+  finish(task, value, failed, timedOut = false) {
+    if (task.finished) return;
+    task.finished = true;
+    if (task.timer) clearTimeout(task.timer);
     this.active.delete(task.id);
     this.pending.delete(task.id);
     if (task.cancelled) return;
     if (failed) {
       this.stats.failed++;
+      if (timedOut) this.stats.timedOut++;
       task.resolve(task.placeholder);
     } else {
       this.stats.completed++;
@@ -397,9 +426,9 @@ export class AssetQueue {
         this.stepGenerator(task, start + budget);
       }
     }
-    while (this.active.size < this.concurrency && this.pending.size > 0) {
+    while (this.active.size < this.concurrency && this.eligiblePending().length > 0) {
       if (this.now() - start >= budget && progressed) break;
-      const task = this.sortedPending()[0];
+      const task = this.eligiblePending()[0];
       if (!task) break;
       this.pending.delete(task.id);
       this.active.set(task.id, task);
@@ -412,7 +441,7 @@ export class AssetQueue {
     const turnMs = this.now() - start;
     if (turnMs > this.stats.maxTurnMs) this.stats.maxTurnMs = turnMs;
     return { progressed, turnMs, pending: this.pending.size,
-             active: this.active.size };
+             deferred: this.deferredCount, active: this.active.size };
   }
   startTask(task, deadline) {
     task.started = true;
@@ -430,6 +459,12 @@ export class AssetQueue {
       return;
     }
     if (result && typeof result.then === 'function') {
+      if (Number.isFinite(task.timeoutMs) && task.timeoutMs > 0) {
+        task.timer = setTimeout(() => {
+          // 応答のない非同期素材で同時実行枠を塞がない。遅れて来た結果は捨てる。
+          this.finish(task, null, true, true);
+        }, task.timeoutMs);
+      }
       result.then(
         (value) => this.finish(task, value, false),
         () => this.finish(task, null, true));
@@ -469,6 +504,7 @@ export class AssetQueue {
     }
     return {
       pending: this.pending.size,
+      deferred: this.deferredCount,
       active: this.active.size,
       currentLabel: this.currentLabel,
       stats: { ...this.stats },

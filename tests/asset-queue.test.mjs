@@ -1,6 +1,7 @@
 // 順次ロード仕組みの検証: 優先順位・予算・取り消し・キャッシュ上限・
 // 版管理・失敗時の代替・大量登録でも初期量が増えないこと。
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   AssetQueue, LruCache, PRIORITY, priorityForDistance,
   initialSelection, ASSET_MANIFEST,
@@ -227,6 +228,63 @@ assert.ok(ASSET_MANIFEST.length >= 10);
   });
   const mergedDeleted = mergePreservedSpace(existing, deleted);
   assert.equal(mergedDeleted.bgm.dataUrl, '', '意図した削除は通る');
+}
+
+
+// 近いものだけ読み込む: 遠いものは開始せず、近づくと再開する
+{
+  const loaded = [];
+  const q = new AssetQueue({ concurrency: 2, budgetMs: 100 });
+  const far = q.register({
+    id: 'far-house', priority: PRIORITY.near, distance: 90, loadRadius: 44,
+    position: { x: 90, z: 0 },
+    load: () => { loaded.push('far'); return 'far'; },
+  });
+  q.register({
+    id: 'near-house', priority: PRIORITY.near, distance: 10, loadRadius: 44,
+    load: () => { loaded.push('near'); return 'near'; },
+  });
+  q.pump(100);
+  assert.deepEqual(loaded, ['near'], '遠い家は近づく前に読まない');
+  assert.equal(q.busy, false, '遠方だけ残っても操作待ちにしない');
+  assert.equal(q.deferredCount, 1);
+  q.reprioritize((task) => task.id === 'far-house' ? 20 : Infinity);
+  assert.equal(q.busy, true, '近づいたら読み込み対象に戻る');
+  q.pump(100);
+  assert.equal(await far.promise, 'far');
+  assert.deepEqual(loaded, ['near', 'far']);
+  assert.equal(q.deferredCount, 0);
+}
+
+// 無応答の非同期素材が同時実行枠を塞がず、後続が進む
+{
+  const q = new AssetQueue({ concurrency: 1, budgetMs: 100 });
+  const stuck = q.register({
+    id: 'stuck', priority: PRIORITY.near, timeoutMs: 5,
+    placeholder: 'color-panel', load: () => new Promise(() => {}),
+  });
+  const next = q.register({
+    id: 'after-stuck', priority: PRIORITY.visible,
+    load: () => 'ok',
+  });
+  q.pump(100);
+  assert.equal(await stuck.promise, 'color-panel');
+  q.pump(100);
+  assert.equal(await next.promise, 'ok');
+  assert.equal(q.stats.timedOut, 1);
+  assert.equal(q.busy, false);
+}
+
+// アプリ側も近いものだけを対象にしている
+{
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.match(app, /detailRadius: 28, furnitureRadius: 24/);
+  assert.match(app, /detailRadius: 36, furnitureRadius: 30/);
+  assert.match(app, /start \+= 3, chunk\+\+/);
+  assert.doesNotMatch(app, /dist <= 95/);
+  assert.doesNotMatch(app, /queueSkyDetail\(PRIORITY\.background\);\s+queueNpcs\(\);\s+queueWalkers\(\);/);
+  assert.match(app, /pendingTownDetails\.push/);
+  assert.match(app, /loadRadius: QUALITY\.detailRadius/);
 }
 
 console.log('asset-queue tests passed');
