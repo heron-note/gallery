@@ -2940,6 +2940,7 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   let headX = 0, headZ = 0, bodyX = 0, bodyY = moving
     ? Math.abs(Math.sin(phase)) * 0.045 : Math.sin(t * 1.8) * 0.012;
   let spinY = 0;
+  let armDirect = false; // 拍手は補間の遅れで手が合わなくなるため直接当てる
   const id = emote && emote.id;
   const e = emote ? Math.max(0, emote.elapsed || 0) : 0;
   const def = id ? emoteById(id) : null;
@@ -2973,12 +2974,21 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     legLX = legRX = -env * 0.4;
     shinLX = shinRX = env * 0.8;
   } else if (id === 'clap') {
-    // すばやく5回: 手が合う位置を5回作る
-    const hit = Math.pow(Math.abs(Math.sin(prog * Math.PI * 5)), 0.6) * env;
-    armLX = armRX = -1.15 * env;
-    armLZ = -0.32 + env * (0.18 + hit * 0.42);
-    armRZ = 0.32 - env * (0.18 + hit * 0.42);
-    bodyY += hit * 0.025;
+    // すばやく5回 (1.0秒)。肩は x=±0.27、手は肩から0.40先で半径0.075。
+    // 両手が体の前で合うには、手の中心が x=±0.07 付近まで寄る必要があり、
+    // そのときの腕の z 回転は asin((0.27-0.07)/0.40)=0.524 rad。
+    // 開いた位置 0.075 rad と合う位置 0.524 rad の間を5往復させる。
+    // 合う瞬間は prog=0.1, 0.3, 0.5, 0.7, 0.9 の5回で、最初と最後は開いている。
+    const ramp = def && def.duration
+      ? clamp(Math.min(e / 0.08, (def.duration - e) / 0.08), 0, 1) : 1;
+    const closeRaw = (1 - Math.cos(prog * Math.PI * 2 * 5)) / 2;
+    const hit = Math.pow(closeRaw, 1.35);
+    const armZ = 0.075 + hit * 0.449;
+    armLX = armRX = (-1.30 - hit * 0.12) * ramp;
+    armLZ = -0.32 + (armZ + 0.32) * ramp;
+    armRZ = 0.32 - (armZ + 0.32) * ramp;
+    bodyY += hit * 0.015 * ramp;
+    armDirect = true;
   } else if (id === 'dance') {
     spinY = Math.sin(e * 2.6) * 0.55;
     bodyY += Math.abs(Math.sin(e * 5.2)) * 0.09;
@@ -3035,8 +3045,13 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   };
   lerpRot(p.legL, 'x', legLX); lerpRot(p.legR, 'x', legRX);
   if (p.shinL) { lerpRot(p.shinL, 'x', shinLX); lerpRot(p.shinR, 'x', shinRX); }
-  lerpRot(p.armL, 'x', armLX); lerpRot(p.armR, 'x', armRX);
-  lerpRot(p.armL, 'z', armLZ); lerpRot(p.armR, 'z', armRZ);
+  if (armDirect) {
+    p.armL.rotation.x = armLX; p.armR.rotation.x = armRX;
+    p.armL.rotation.z = armLZ; p.armR.rotation.z = armRZ;
+  } else {
+    lerpRot(p.armL, 'x', armLX); lerpRot(p.armR, 'x', armRX);
+    lerpRot(p.armL, 'z', armLZ); lerpRot(p.armR, 'z', armRZ);
+  }
   if (p.foreL) { lerpRot(p.foreL, 'x', foreLX); lerpRot(p.foreR, 'x', foreRX); }
   lerpRot(p.head, 'x', headX); lerpRot(p.head, 'z', headZ);
   if (p.upper) p.upper.rotation.x += (bodyX - p.upper.rotation.x) * Math.min(1, dt * 10);
@@ -6423,7 +6438,7 @@ const NPC_DEFS = [
       topStyle: 'hoodie', topColor: '#5a9e7a', bottomType: 'longPants', bottomColor: '#5a4a3a', accessory: 'none' },
     lines: [
       'やあ、案内役のソラだよ。街の仕組みを説明するね。',
-      '家に入るとその家のBGM、広場では入居した家のBGMが順番に流れるよ。音量は上部で調整できる。',
+      '家の中では、その家に設定されている曲が流れるよ。外では鳴らないよ。音量は上部で調整できる。',
       '目のボタンかVキーで一人称と三人称を切り替えられる。ホイールでカメラ距離も変えられるよ。',
       '他の訪問者のアバターも街に表示される。頭上の名前がその人の名前だよ。',
       '右下の顔ボタンでエモーションができるよ。ベンチに近づくと座れるよ。',
@@ -7039,7 +7054,12 @@ function spaceData(kind, id) {
 }
 
 /* ---------------- BGM ----------------
-   部屋/ブース内: そのBGMをループ。ホール: 入居した家・部屋のBGMを順番再生。 */
+   部屋の中だけ、その部屋に設定されている曲をループ再生する。
+   建物の外 (中央公園・通り・屋台周辺・ホール) で入居した家の曲を
+   順番に流す機能は、複数人が使うようになったら開放できるよう
+   コードは残したまま OUTDOOR_BGM_ENABLED=false で隠している。
+   true に戻せば屋外・ホールの順番再生が復活する。 */
+const OUTDOOR_BGM_ENABLED = false;
 // iOS Safari は audio.volume への代入を無視する (読み取り専用扱い) ため、
 // ミュートは audio.muted、音量は Web Audio の GainNode で制御する。
 // GainNode (MediaElementSource) 経由は CORS の無い外部URLだと無音になるので、
@@ -7126,10 +7146,17 @@ function playSrc(src, loop) {
   // BGM本体は初期ロードで読まない。操作できる状態になってから、
   // 現在の1曲だけを順次ロードの後ろで読み込む。
   if (!bootPlayable && !audioUnlocked) {
+    const queuedMode = bgmMode, queuedKey = bgmKey;
     queueAsset({
       id: 'bgm:deferred:' + src.slice(0, 80), manifestId: 'bgm:track',
       priority: PRIORITY.background, label: 'BGM', cache: false,
-      load: () => { if (bgmMode !== 'none') playSrc(src, loop); return true; },
+      // 待っている間に部屋を出たり別の部屋へ移ったら鳴らさない
+      load: () => {
+        if (bgmMode === queuedMode && bgmKey === queuedKey && bgmMode !== 'none') {
+          playSrc(src, loop);
+        }
+        return true;
+      },
     });
     return;
   }
@@ -7159,19 +7186,29 @@ function playHallItem(item) {
   }
   setNowPlayingRefresh();
 }
+function stopBgm() {
+  if (bgmMode !== 'none') {
+    audio.pause(); bgmMode = 'none'; bgmKey = '';
+    npCurrent = { title: '', owner: '', roomId: null };
+    setNowPlayingRefresh();
+  }
+}
 function updateBgmForLocation() {
   const loc = locationInfo;
+  // 曲が鳴るのは部屋の中だけ。屋外・屋台・ブース・ホールでは止める
+  // (屋外順番再生を開放したときだけブースとホールでも鳴る)。
+  const inRoom = loc.kind === 'room';
+  const inBooth = loc.kind === 'booth' && OUTDOOR_BGM_ENABLED;
   const baseData = spaceData(loc.kind, loc.id);
   const data = baseData && loc.kind === 'room' && viewMode === 'town'
     ? floorDataOf(baseData, loc.floor || player.buildingFloor) : baseData;
   const src = data ? (data.bgm.dataUrl || data.bgm.url) : '';
-  if ((loc.kind === 'room' || loc.kind === 'booth') && !src &&
-      data && data.bgm.hasDataUrl) {
+  if ((inRoom || inBooth) && !src && data && data.bgm.hasDataUrl) {
     ensureFullSpace(loc.kind, loc.id, PRIORITY.operation)
       .then(() => updateBgmForLocation());
     return;
   }
-  if ((loc.kind === 'room' || loc.kind === 'booth') && src) {
+  if ((inRoom || inBooth) && src) {
     const key = loc.kind + ':' + loc.id + ':' + (loc.floor || 1) + ':' + src.slice(0, 64);
     if (bgmMode !== 'room' || bgmKey !== key) {
       bgmMode = 'room'; bgmKey = key;
@@ -7182,17 +7219,13 @@ function updateBgmForLocation() {
     }
     return;
   }
-  // BGMの無い部屋の中では止める (入室再生・退室停止の対称性)
-  if (loc.kind === 'room' && !src) {
-    if (bgmMode !== 'none') { audio.pause(); bgmMode = 'none'; bgmKey = ''; npCurrent = { title: '', owner: '', roomId: null }; setNowPlayingRefresh(); }
-    return;
-  }
-  // ホール: 全BGM順番再生
+  // 部屋を出たら止める。BGMの無い部屋の中でも止める。
+  // 屋外順番再生が隠れている間は、中央公園・通り・屋台周辺・
+  // ホールでも鳴らさず、曲名バーも出さない。
+  if (!OUTDOOR_BGM_ENABLED || inRoom) { stopBgm(); return; }
+  // ホール: 全BGM順番再生 (OUTDOOR_BGM_ENABLED を true にしたときだけ)
   buildHallPlaylist();
-  if (hallPlaylist.length === 0) {
-    if (bgmMode !== 'none') { audio.pause(); bgmMode = 'none'; bgmKey = ''; npCurrent = { title: '', owner: '', roomId: null }; setNowPlayingRefresh(); }
-    return;
-  }
+  if (hallPlaylist.length === 0) { stopBgm(); return; }
   if (bgmMode !== 'hall') {
     bgmMode = 'hall'; bgmKey = 'hall';
     hallIndex = hallIndex % hallPlaylist.length;
@@ -7737,7 +7770,7 @@ function fillPlaceMenu(body) {
       body.innerHTML =
         '<p class="muted">中央公園と通りに' + TOWN_PLOTS.length + '棟の家が並んでいます。' +
         '家に入ると展示室になります。南北の端は拡張予定地です。' +
-        '広場では入居した家のBGMが順番に流れます。</p>' +
+        '家の中では、その家に設定されている曲が流れます。</p>' +
         (occupied.length ? '<p>入居中: ' + occupied.map((n) => {
           const pl = TOWN_PLOTS.find((x) => x.num === n);
           return '<button class="btn" data-jump-building="' + n + '">' +
@@ -7748,7 +7781,7 @@ function fillPlaceMenu(body) {
     } else {
       body.innerHTML =
         '<p class="muted">' + (currentFloor <= 5
-          ? '円環回廊の外周に15部屋あります。ドアから入ってください。ホールでは入居した家・部屋のBGMが順番に流れます。'
+          ? '円環回廊の外周に15部屋あります。ドアから入ってください。部屋の中では、その部屋に設定されている曲が流れます。'
           : 'ステージと広場、ブース8基があります。ブースに近づくと展示が見られます。') + '</p>' +
         (occupied.length ? '<p>入居中: ' + occupied.map((n) =>
           '<button class="btn" data-jump-room="' + n + '">' + pad2(n) + ' ' +
@@ -7767,7 +7800,7 @@ function fillPlaceMenu(body) {
       (plot ? '<p class="muted">住所: ' + escapeHtml(plot.address) + '（家' + plot.id + '）</p>' : '') +
       (data.owner ? '<p class="muted">オーナー: ' + escapeHtml(data.owner) + (data.occupied ? '' : ' (空き)') + '</p>'
                   : '<p class="muted">' + (data.occupied ? '' : '空きです。') + '</p>') +
-      (panelData.bgm.title ? '<p>♪ ' + escapeHtml(panelData.bgm.title) + '</p>' : '') +
+      (loc.kind === 'room' && panelData.bgm.title ? '<p>♪ ' + escapeHtml(panelData.bgm.title) + '</p>' : '') +
       (plot && buildingFloors(data) > 1
         ? '<p class="muted">' + buildingFloors(data) + '階建て。階段は家の中の右壁沿いです。</p>' +
           '<div class="btn-row">' +
@@ -7789,7 +7822,8 @@ function fillPlaceMenu(body) {
         ? '<button class="btn primary" id="panelGoBooth">ブースへ行く</button>' : '') +
       (canEditSpace(editKind, loc.id)
         ? '<button class="btn primary" id="panelEdit">' +
-          (editKind === 'room' ? '展示・BGM・看板・外観を編集' : '展示・BGM・看板を編集') + '</button>'
+          (editKind === 'room' ? '展示・BGM・看板・外観を編集'
+            : OUTDOOR_BGM_ENABLED ? '展示・BGM・看板を編集' : '展示・看板を編集') + '</button>'
         : '<span class="muted">' + (authUser && authUser.accountId
             ? (viewMode === 'town'
                 ? '自分の家（家' + escapeHtml(authUser.roomId || '') + '）だけ編集できます'
@@ -7942,7 +7976,7 @@ function openHelp() {
     '<p><b>自動巡回</b>: 再生ボタンで開始。展示のある家を順に眺めます。手動操作で停止します。</p>' +
     '<p><b>街</b>: 中央公園と5つの通りに家が並んでいます。住所は家の看板とメニューに出ます。南北の端は拡張予定地です。</p>' +
     '<p><b>家を持つ</b>: Googleログインすると、地図から空き家を選んで自分の家を持てます (1アカウント1家)。</p>' +
-    '<p><b>BGM</b>: 家に入るとその家のBGM、広場では入居した家のBGMが順番に流れます。音量は上部スライダー。</p>' +
+    '<p><b>BGM</b>: 家の中では、その家に設定されている曲が流れます。外では鳴りません。音量は上部スライダー。</p>' +
     '<p><b>チャット</b>: 左下のチャットボタン。近くにいるユーザーに届きます。案内役は会話ではなく、近づくと使い方を説明します。</p>' +
     '<p><b>増築と家の形</b>: 自分の家は3階建てまで増築でき、間口・奥行き・階の高さ・屋根の形・ポーチ・出窓・バルコニーも変えられます。階段は家の中の右壁沿いで、各階に展示8枠があります。</p>' +
     '<p><b>時間と天候</b>: 実時間1時間でアプリ内1日が進みます。夜はガス灯と窓明かり、星空が見えます。天候も晴れ・曇り・雨・雪・霧と移り変わります。</p>' +
@@ -8013,7 +8047,7 @@ async function openEdit(kind, id, editFloor) {
     '<label style="display:flex;gap:8px;align-items:center;font-weight:700">' +
     '<input type="checkbox" name="occupied"' + (data.occupied ? ' checked' : '') +
     (authUser && authUser.superuser ? '' : ' disabled') + '> 入居中にする' +
-    '<span class="muted">(看板表示・直リンク発行・広場／ホールBGMの対象になります)</span></label>' +
+    '<span class="muted">(看板表示・直リンク発行の対象になります)</span></label>' +
     '<div class="grid2">' +
     '<label>看板テキスト<input type="text" name="sign" value="' +
     escapeHtml(kind === 'room' && data.sign ? houseDisplayName(data.sign, id) : data.sign) +
@@ -8162,12 +8196,15 @@ async function openEdit(kind, id, editFloor) {
         })() +
         '</fieldset>'
       : '') +
-    '<fieldset class="ex"><legend>BGM (入室で再生・退室で停止)</legend>' +
+    // 屋外再生が隠れている間、屋台・ブースの曲設定は出さない
+    // (設定済みの曲は保存時に消さず、開放したときに戻る)。
+    ((isRoom || OUTDOOR_BGM_ENABLED)
+      ? '<fieldset class="ex"><legend>BGM (部屋の中で再生・出たら停止)</legend>' +
     '<label>曲名<input type="text" name="bgmTitle" value="' + escapeHtml(fd.bgm.title) + '"></label>' +
     '<label>BGM URL<input type="url" name="bgmUrl" value="' + escapeHtml(shownUrl(fd.bgm.url)) + '" placeholder="' + urlPlaceholder(fd.bgm.url) + '"></label>' +
     '<label>または音声ファイル (6MBまで)<input type="file" id="bgmFile" accept="audio/*"></label>' +
     (fd.bgm.dataUrl ? '<p class="muted">アップロード済み音声あり <button type="button" class="btn danger" id="bgmClear">削除</button></p>' : '') +
-    '</fieldset>';
+    '</fieldset>' : '');
   fd.exhibits.forEach((ex, i) => {
     html += '<fieldset class="ex"><legend>展示 ' + (i + 1) + ' / 8</legend>' +
       '<label>タイトル<input type="text" name="exTitle' + i + '" value="' + escapeHtml(ex.title) + '"></label>' +
@@ -8304,7 +8341,8 @@ async function openEdit(kind, id, editFloor) {
       if (out) out.textContent = Number(input.value).toFixed(1) + 'm';
     });
   });
-  $('bgmFile').addEventListener('change', async (e) => {
+  const bgmFileEl = $('bgmFile');
+  if (bgmFileEl) bgmFileEl.addEventListener('change', async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try { target.bgm.dataUrl = await readFileAsDataUrl(f, BGM_MAX_BYTES, 'BGM'); toast('BGMを取り込みました。保存で確定します'); }
     catch (err) { toast(err.message); e.target.value = ''; }
@@ -8406,9 +8444,12 @@ async function openEdit(kind, id, editFloor) {
           townPlotById(id)),
       }, Number(id));
     }
-    target.bgm.title = String(formData.get('bgmTitle') || '').trim();
-    target.bgm.url = String(formData.get('bgmUrl') || '').trim() ||
-      (/^\/api\//.test(fd.bgm.url || '') && target.bgm.title ? fd.bgm.url : '');
+    // 曲設定欄が出ていないとき (屋台・ブース) は設定済みの曲を消さない
+    if (formData.get('bgmTitle') !== null) {
+      target.bgm.title = String(formData.get('bgmTitle') || '').trim();
+      target.bgm.url = String(formData.get('bgmUrl') || '').trim() ||
+        (/^\/api\//.test(fd.bgm.url || '') && target.bgm.title ? fd.bgm.url : '');
+    }
     target.exhibits.forEach((ex, i) => {
       ex.title = String(formData.get('exTitle' + i) || '').trim();
       ex.url = String(formData.get('exUrl' + i) || '').trim();
@@ -9158,7 +9199,7 @@ function npcReply(text) {
   if (/部屋|room|へろん|直リンク|リンク/.test(t))
     return '中央通り8番地が「へろんの家」です。家一覧から直接行けます。入居した家の直リンクを開くと、その家の中に直接入ります。';
   if (/bgm|音楽|曲|うきうき|音量|ミュート|止め/.test(t))
-    return '家に入るとその家のBGM、広場では入居した家のBGMが順番に流れます。曲名バーのボタンでその家へ飛べます。音量とミュートは上部で調整できます。';
+    return '家の中では、その家に設定されている曲が流れます。外では鳴りません。音量とミュートは上部で調整できます。';
   if (/展示|作品|額縁|クリック/.test(t))
     return '額縁をクリックすると展示の詳細とリンクが開きます。';
   if (/イベント|ステージ|ブース|階|エレベーター|何階/.test(t))

@@ -60,4 +60,20 @@ assert.ok(html.includes('<title>展示室</title>'));
 assert.ok(html.includes('展示室の街へ入ります'));
 assert.ok(!html.includes('YuruWorks@Tokyo'), 'タイトル・ロード画面に出さない');
 
+
+// BGM: 曲は部屋の中だけ。屋外順番再生は機能を残して隠す。
+assert.ok(app.includes('const OUTDOOR_BGM_ENABLED = false;'),
+  '屋外BGMは無効化して隠す');
+assert.ok(app.includes('function buildHallPlaylist()'),
+  '屋外順番再生の機能自体は残す');
+assert.ok(app.includes("const inRoom = loc.kind === 'room';"),
+  '鳴るのは部屋の中だけ');
+assert.ok(app.includes("const inBooth = loc.kind === 'booth' && OUTDOOR_BGM_ENABLED;"),
+  '屋台・ブース周辺では鳴らさない');
+assert.ok(app.includes('if (!OUTDOOR_BGM_ENABLED || inRoom) { stopBgm(); return; }'),
+  '部屋を出たら止まり、屋外では鳴らない');
+assert.ok(!app.includes('順番に流れ'), '案内文に屋外再生を書かない');
+assert.ok(app.includes("loc.kind === 'room' && panelData.bgm.title"),
+  '曲名表示も部屋の中だけ');
+
 console.log('ui-place-panel tests passed');

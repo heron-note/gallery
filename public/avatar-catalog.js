@@ -75,7 +75,7 @@ export const EMOTES = [
   { id: 'wave', label: '手を振る', mark: '♪', duration: 1.6 },
   { id: 'bow', label: 'おじぎ', mark: 'ぺこり', duration: 1.8 },
   { id: 'jump', label: 'ジャンプ', mark: '↑', duration: 0.8 },
-  { id: 'clap', label: '拍手', mark: 'パチパチ', duration: 1.6 },
+  { id: 'clap', label: '拍手', mark: 'パチパチ', duration: 1.0 },
   { id: 'dance', label: 'ダンス', mark: '♪♪', duration: 4.0 },
   { id: 'laugh', label: '笑う', mark: 'ははは', duration: 2.2 },
   { id: 'surprise', label: '驚く', mark: '！', duration: 1.8 },
