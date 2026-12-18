@@ -61,19 +61,88 @@ assert.ok(html.includes('展示室の街へ入ります'));
 assert.ok(!html.includes('YuruWorks@Tokyo'), 'タイトル・ロード画面に出さない');
 
 
-// BGM: 曲は部屋の中だけ。屋外順番再生は機能を残して隠す。
+// BGM: 曲は家の中だけ。屋外順番再生は機能を残して隠す。
 assert.ok(app.includes('const OUTDOOR_BGM_ENABLED = false;'),
   '屋外BGMは無効化して隠す');
-assert.ok(app.includes('function buildHallPlaylist()'),
+assert.ok(app.includes('function buildOutdoorPlaylist()'),
   '屋外順番再生の機能自体は残す');
 assert.ok(app.includes("const inRoom = loc.kind === 'room';"),
-  '鳴るのは部屋の中だけ');
-assert.ok(app.includes("const inBooth = loc.kind === 'booth' && OUTDOOR_BGM_ENABLED;"),
-  '屋台・ブース周辺では鳴らさない');
+  '鳴るのは家の中だけ');
+assert.ok(app.includes("const inStall = loc.kind === 'stall' && OUTDOOR_BGM_ENABLED;"),
+  '屋台周辺では鳴らさない');
 assert.ok(app.includes('if (!OUTDOOR_BGM_ENABLED || inRoom) { stopBgm(); return; }'),
-  '部屋を出たら止まり、屋外では鳴らない');
+  '家を出たら止まり、屋外では鳴らない');
 assert.ok(!app.includes('順番に流れ'), '案内文に屋外再生を書かない');
 assert.ok(app.includes("loc.kind === 'room' && panelData.bgm.title"),
-  '曲名表示も部屋の中だけ');
+  '曲名表示も家の中だけ');
+
+
+// 展示室ビル自体が無い (街・家・屋台・中央公園だけ)
+assert.ok(!html.includes('btnTown'), '街／ビル切り替えボタンを出さない');
+assert.ok(!html.includes('btnElevator'), 'エレベーターボタンを出さない');
+assert.ok(!app.includes('openElevator'), 'エレベーター画面を開かない');
+assert.ok(!app.includes('展示室ビルへ</button>'), 'ビルへの案内文を出さない');
+assert.ok(!app.includes('展示室ビルに移動'), 'ビルへ移動させない');
+for (const gone of ['viewMode', 'currentFloor', 'buildGalleryFloor',
+    'buildEventFloor', 'showFloor', 'spawnHall', 'teleportToRoom',
+    'teleportToBooth', 'セントラルホール', 'イベントホール']) {
+  assert.ok(!app.includes(gone), gone + ' が残っていない');
+}
+assert.ok(!html.includes('floorBadge'), '階表示を出さない');
+assert.ok(app.includes('const STALL_DEFS = []'), '屋台として定義する');
+assert.ok(app.includes("id: 'hall-'"), '屋台の保存済み展示を壊さないため旧IDを維持する');
+assert.ok(app.includes("teleportToBuilding(num);"),
+  '旧部屋直リンクは街の家として開く');
+
+// 自分の家へはいつでも移動できる
+assert.ok(html.includes('id="btnMyHome"'), '上部に自分の家ボタン');
+assert.ok(html.includes('id="btnMove"'), '上部に移動メニューボタン');
+assert.ok(app.includes('function goMyHome()'));
+assert.ok(app.includes('teleportToBuilding(roomId, true)'),
+  '自分の家の中へ直接移動する');
+assert.ok(app.includes("myHomeButtonHtml('panelMyHome')"),
+  '場所メニューの先頭にも自分の家ボタン');
+assert.ok(app.includes("myHomeButtonHtml('moveMyHome')"),
+  '移動メニューの先頭にも自分の家ボタン');
+assert.ok(app.includes('地図から空き家を選んで家を持つ'),
+  '家が無い人には空き家選択の導線を出す');
+assert.ok(app.includes('ログインして家を持つ'),
+  '未ログインの人にはログインの導線を出す');
+
+// アバター設定: プレビューは固定、項目側だけスクロール
+assert.ok(css.includes('#modalBody:has(>.avatar-layout){overflow:hidden'),
+  'アバター設定ではモーダル全体をスクロールさせない');
+assert.ok(/\.avatar-controls\{overflow-y:auto/.test(css),
+  '項目側だけをスクロールさせる');
+assert.ok(css.includes('.avatar-preview-wrap{position:static'),
+  'プレビューは sticky 任せにせずスクロール領域の外に置く');
+assert.ok(css.includes('grid-template-rows:auto minmax(0,1fr)'),
+  'スマホ縦でもプレビュー行と項目スクロール行を分ける');
+assert.ok(css.includes('@media (max-height:480px) and (orientation:landscape)'),
+  'スマホ横向きのレイアウトもある');
+
+// アバター設定: 裏側を止めてプレビューとサンプルを先に出す
+assert.ok(app.includes('setAvatarSettingsFocus(true)'),
+  '開く前に裏側の読み込みを止める');
+assert.ok(app.includes("task.id.startsWith('avatar-thumb:')"),
+  '集中モードはアバターのサンプルだけを進める');
+assert.ok(app.includes('if (avatarSettingsOpen) setAvatarSettingsFocus(false)'),
+  '閉じたら裏側の読み込みを再開する');
+assert.ok(app.includes('renderPreviewNow(); // 開いた直後にキャラを出す'),
+  'プレビューは次フレーム待ちにせず即描画する');
+assert.ok(app.includes('renderPreviewNow(); // 選んだ髪・服などをすぐ反映する'),
+  '選択変更もプレビューへ即反映する');
+assert.ok(app.includes('priority: PRIORITY.bootstrap, label: \'アバターのサンプル\''),
+  'サンプル画像は最優先で出す');
+assert.ok(app.includes('if (!avatarSettingsOpen) renderer.render(scene, camera)'),
+  '設定中は裏側の描画よりプレビューを優先する');
 
 console.log('ui-place-panel tests passed');
+
+// プレビューのキャラが自動で上へ逃げない
+assert.ok(app.includes('avatar.userData.animBaseY'),
+  '上下動は基準位置へ足し、現在位置へ足し続けない');
+assert.ok(app.includes('preview.avatar.position.set(0, 0, 0);'),
+  'プレビューは毎フレーム原点へ戻す');
+assert.ok(!app.includes('animateAvatar(preview.avatar, t / 130, true'),
+  'プレビューで歩行アニメーションを回さない');

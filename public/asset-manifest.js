@@ -230,6 +230,7 @@ export class AssetQueue {
       lastTurnMs: 0, maxChunkMs: 0, progressEmits: 0,
     };
     this.currentLabel = '';
+    this.focusPredicate = null; // 設定画面表示中は対象以外を進めない
     this.invalidatePendingCache();
     this._progressQueued = false;
   }
@@ -238,6 +239,17 @@ export class AssetQueue {
     this._eligibleCache = null;
     this._eligibleIndex = 0;
     this._deferredCache = null;
+  }
+  // 集中モード: predicate に合う素材だけを進め、それ以外 (街・家など
+  // 裏側の読み込み) は開始も継続もしない。null で通常へ戻る。
+  // 既に始まっている非同期素材は止められないが、新規開始はしない。
+  setFocus(predicate) {
+    this.focusPredicate = typeof predicate === 'function' ? predicate : null;
+    this.invalidatePendingCache();
+    this.emitProgress();
+  }
+  isFocused(task) {
+    return !this.focusPredicate || this.focusPredicate(task);
   }
   cacheFor(kind) {
     if (!this.caches.has(kind)) {
@@ -350,7 +362,8 @@ export class AssetQueue {
   eligiblePending() {
     if (!this._eligibleCache) {
       const sorted = this.sortedPending();
-      this._eligibleCache = sorted.filter((task) => !this.isDeferred(task));
+      this._eligibleCache = sorted.filter((task) =>
+        !this.isDeferred(task) && this.isFocused(task));
       this._eligibleIndex = 0;
       this._deferredCache = sorted.length - this._eligibleCache.length;
     }
@@ -401,7 +414,8 @@ export class AssetQueue {
   get pendingCount() { return this.pending.size; }
   get activeCount() { return this.active.size; }
   get busy() {
-    return this.active.size > 0 || !!this.nextEligible();
+    return [...this.active.values()].some((task) => this.isFocused(task)) ||
+      !!this.nextEligible();
   }
   sortedPending() {
     if (!this._sortedCache) {
@@ -416,7 +430,8 @@ export class AssetQueue {
     this._progressQueued = true;
     const run = () => {
       this._progressQueued = false;
-      const active = [...this.active.values()][0];
+      const active = [...this.active.values()]
+        .find((task) => this.isFocused(task));
       const next = active ? null : this.nextEligible();
       this.currentLabel = (active && active.label) ||
         (next && next.label) || '';
@@ -471,13 +486,16 @@ export class AssetQueue {
     // 移動中は maxSteps=1 で、大きな生成単位を1フレームに1つだけにする。
     for (const task of [...this.active.values()]) {
       if (steps >= maxSteps || this.now() - start >= budget) break;
+      if (!this.isFocused(task)) continue; // 裏側の生成は止めたまま
       if (task.generator) {
         progressed = true;
         steps += this.stepGenerator(task, start + budget, maxSteps - steps);
       }
     }
     while (starts < maxStarts && steps < maxSteps &&
-           this.active.size < this.concurrency) {
+           [...this.active.values()]
+             .filter((task) => this.isFocused(task)).length <
+             this.concurrency) {
       if (this.now() - start >= budget && progressed) break;
       const task = this.nextEligible();
       if (!task) break;

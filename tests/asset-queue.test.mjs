@@ -330,4 +330,28 @@ assert.ok(ASSET_MANIFEST.length >= 10);
   assert.ok(q.pendingCount > 4000, '遠い・後回しは待機のまま');
 }
 
+// 集中モード: アバター設定中は裏側を止め、サンプルだけ進める
+{
+  const loaded = [];
+  const q = new AssetQueue({ concurrency: 1, budgetMs: 100 });
+  q.register({ id: 'town:cell:1', priority: PRIORITY.near,
+    load: function* () { loaded.push('town-1'); yield; loaded.push('town-2'); return 1; } });
+  q.pump(100, { maxSteps: 1, maxStarts: 1 });
+  assert.deepEqual(loaded, ['town-1'], '裏側の生成が始まっている');
+  q.setFocus((task) => task.id.startsWith('avatar-thumb:'));
+  const thumb = q.register({ id: 'avatar-thumb:a', priority: PRIORITY.bootstrap,
+    load: () => { loaded.push('thumb'); return 'img'; } });
+  q.register({ id: 'town:cell:2', priority: PRIORITY.near,
+    load: () => { loaded.push('town-new'); return 2; } });
+  q.pump(100);
+  assert.equal(await thumb.promise, 'img');
+  assert.deepEqual(loaded, ['town-1', 'thumb'],
+    '集中中は裏側を開始も継続もしない');
+  assert.equal(q.busy, false, 'サンプルが済めば待ち表示にしない');
+  q.setFocus(null);
+  q.pump(100);
+  assert.ok(loaded.includes('town-2') && loaded.includes('town-new'),
+    '閉じたら裏側の読み込みが再開する');
+}
+
 console.log('asset-queue tests passed');
