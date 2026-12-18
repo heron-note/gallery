@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-round2';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round2';
-import { skyStateAt } from './sky-time.js?v=20261218-round2';
+} from './town-layout.js?v=20261218-round3';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round3';
+import { skyStateAt } from './sky-time.js?v=20261218-round3';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-round2';
+} from './town-life.js?v=20261218-round3';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-round2';
+} from './avatar-catalog.js?v=20261218-round3';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-round2';
+} from './asset-manifest.js?v=20261218-round3';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-round2';
+const BOOT_VERSION = '20261218-round3';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1915,6 +1915,8 @@ function buildAvatar(cfg) {
     const shoeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoe));
     shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.215, 0.045);
     shin.add(shoeMesh);
+    shin.userData.mesh = shinMesh;
+    shin.userData.shoe = shoeMesh;
     group.add(shin);
     return shin;
   }
@@ -1932,7 +1934,7 @@ function buildAvatar(cfg) {
       new THREE.CylinderGeometry(0.3, bt === 'miniSkirt' ? 0.46 : 0.52, hgt, 20, 1, true),
       mat(cfg.bottomColor, { side: THREE.DoubleSide }));
     skirt.position.y = 0.72 - hgt / 2;
-    skirt.userData.base = { y: skirt.position.y };
+    skirt.userData.base = { y: skirt.position.y, hgt };
     skirtMesh = skirt;
     g.add(skirt);
   }
@@ -2747,9 +2749,10 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     armLX = armRX = 0.08 * env;
   }
   if (sitAmt > 0.01) {
-    // 太ももを前へ斜め下に、すねをほぼ垂直に下ろして足を床へ。
-    // 膝が曲がり、脚が椅子・床にめり込まない角度。
-    const hip = -1.08, knee = 1.02;
+    // 太ももは座面に沿って前へ、膝で曲げてすねはほぼ垂直に下ろす。
+    // まん丸モデルの短い脚のままでは靴が床から浮くため、座位の間だけ
+    // すねを伸ばす。立った姿の脚の長さと造形は変えない。
+    const hip = -1.32, knee = 1.26;
     legLX = legLX * (1 - sitAmt) + hip * sitAmt;
     legRX = legRX * (1 - sitAmt) + hip * sitAmt;
     shinLX = shinLX * (1 - sitAmt) + knee * sitAmt;
@@ -2772,13 +2775,24 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   avatar.rotation.x += (bodyX - avatar.rotation.x) * Math.min(1, dt * 10);
   if (spinY) avatar.rotation.y += spinY * dt * 2.2;
   avatar.position.y = baseY + bodyY;
-  // スカート: 座位では太ももに沿って前へ広がり、浮き・めり込みを避ける
+  // 座位だけすねを伸ばし、靴底を床へ付ける。膝の位置は動かさず、
+  // すねの上端が膝から離れないよう中心も合わせて下げる。
+  for (const shin of [p.shinL, p.shinR]) {
+    if (!shin || !shin.userData.mesh || !shin.userData.shoe) continue;
+    shin.userData.mesh.scale.y = 1 + sitAmt * 0.48;
+    shin.userData.mesh.position.y = -0.08 - sitAmt * 0.089;
+    shin.userData.shoe.position.y = -0.215 - sitAmt * 0.205;
+  }
+  // スカート: 円錐を大きく傾けると前が跳ね上がるため、少しだけ前へ倒し、
+  // 前後の広がりを抑えて太ももの上にかぶせる。
   if (p.skirt && p.skirt.userData.base) {
     const base = p.skirt.userData.base;
-    p.skirt.position.y = base.y - sitAmt * 0.05;
-    p.skirt.position.z = sitAmt * 0.14;
-    p.skirt.rotation.x = -sitAmt * 0.52;
-    p.skirt.scale.set(1 + sitAmt * 0.08, 1, 1 + sitAmt * 0.34);
+    const longSkirt = (base.hgt || 0) > 0.5;
+    p.skirt.position.y = base.y - sitAmt * 0.015;
+    p.skirt.position.z = sitAmt * (longSkirt ? 0.06 : 0.035);
+    p.skirt.rotation.x = -sitAmt * (longSkirt ? 0.22 : 0.27);
+    p.skirt.scale.set(1 + sitAmt * 0.03, 1 - sitAmt * 0.16,
+      1 - sitAmt * (longSkirt ? 0.18 : 0.26));
   }
   // 頭上マーク
   const markId = def && (def.loop || prog < 1) ? id : null;
@@ -4741,7 +4755,7 @@ function buildTown(focus) {
         id: 'bench:' + bench.x.toFixed(1) + ',' + bench.z.toFixed(1) + ':' + lx,
         x: bench.x + lx * c + (-0.02) * sn,
         z: bench.z - lx * sn + (-0.02) * c,
-        y: 0.5, ry: bench.ry + Math.PI,
+        y: 0.02, ry: bench.ry + Math.PI,
       });
     }
   }

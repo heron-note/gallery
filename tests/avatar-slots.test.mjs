@@ -52,4 +52,11 @@ assert.match(app, /hairShell\(\);/);
 assert.ok(!app.includes('naturalHeadGeometry'));
 assert.ok(!app.includes('taperedTubeGeo'));
 assert.ok(!app.includes('TORSO_PROFILE'));
+// 座位: 太ももは座面に沿い、膝で曲がり、座位だけすねを伸ばして
+// 靴底を床へ付ける。スカートは大きく傾けず太ももへかぶせる。
+assert.match(app, /const hip = -1\.32, knee = 1\.26;/);
+assert.match(app, /shin\.userData\.mesh\.scale\.y = 1 \+ sitAmt \* 0\.48;/);
+assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.215 - sitAmt \* 0\.205;/);
+assert.match(app, /p\.skirt\.rotation\.x = -sitAmt \* \(longSkirt \? 0\.22 : 0\.27\);/);
+assert.match(app, /y: 0\.02, ry: bench\.ry \+ Math\.PI,/);
 console.log('avatar-slots tests passed');
