@@ -23,6 +23,8 @@ test('移動中は順次ロード予算を絞り、フレーム計測を持つ',
 });
 
 test('頭は元のまん丸モデルに戻した', () => {
-  assert.match(app, /py = y \* 0\.34/);
-  assert.match(app, /1 - 0\.10 \* jawT/);
+  assert.match(app, /SphereGeometry\(0\.42, 24, 20\)/);
+  assert.match(app, /skull\.scale\.set\(1, 0\.94, 0\.96\)/);
+  assert.match(app, /onFace\(nose, 0, -0\.045, -0\.006\)/);
+  assert.doesNotMatch(app, /naturalHeadGeometry/);
 });

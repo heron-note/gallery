@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-round1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round1';
-import { skyStateAt } from './sky-time.js?v=20261218-round1';
+} from './town-layout.js?v=20261218-round2';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-round2';
+import { skyStateAt } from './sky-time.js?v=20261218-round2';
 import {
   planStreetFurniture, treeVariant, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt,
-} from './town-life.js?v=20261218-round1';
+} from './town-life.js?v=20261218-round2';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-round1';
+} from './avatar-catalog.js?v=20261218-round2';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-round1';
+} from './asset-manifest.js?v=20261218-round2';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +26,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-round1';
+const BOOT_VERSION = '20261218-round2';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1812,8 +1812,8 @@ function makeNameplate(cfg) {
   sp.scale.set(plateH * w / h, plateH, 1);
   // 頭頂 (約1.84) の少し上。耳・王冠があるときはその上に逃がす。
   const acc = cfg.headAccessory || cfg.accessory || 'none';
-  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.38
-    : acc === 'catEars' || acc === 'crown' ? 2.20 : 2.02;
+  sp.position.y = acc === 'bunnyWhite' || acc === 'bunnyPink' ? 2.52
+    : acc === 'catEars' || acc === 'crown' ? 2.34 : 2.16;
   sp.renderOrder = 5;
   return sp;
 }
@@ -1881,260 +1881,97 @@ function fabricMat(color, opts) {
   }
   return fabricMatCache.get(key);
 }
-const hairMatCache = new Map();
-function hairMaterial(color) {
-  if (!hairMatCache.has(color)) {
-    const m = surfaceMaterial(THREE, 'hair', { color, side: THREE.DoubleSide });
-    m.userData.shared = true;
-    hairMatCache.set(color, m);
-  }
-  return hairMatCache.get(color);
-}
-
-/* 自然なベース造形: 球・円柱の組み合わせではなく、プロファイル回転体と
-   先細りチューブ、顔は額・眉・目窩・頬・鼻筋・口元・顎を一続きの
-   曲面へ変形した頭を使う。顎と顎ライン、首へのつながりを持つ。 */
-function latheGeo(profile, seg) {
-  const pts = profile.map((q) => new THREE.Vector2(Math.max(q[0], 0.0001), q[1]));
-  const geo = new THREE.LatheGeometry(pts, seg || 36);
-  geo.computeVertexNormals();
-  return geo;
-}
-function taperedTubeGeo(points, r0, r1) {
-  const curve = new THREE.CatmullRomCurve3(
-    points.map((q) => new THREE.Vector3(q[0], q[1], q[2])));
-  const seg = 18, rad = 14, pos = [], idx = [];
-  for (let i = 0; i <= seg; i++) {
-    const t = i / seg, c = curve.getPoint(t), tan = curve.getTangent(t);
-    const side = new THREE.Vector3(0, 0, 1).cross(tan).normalize();
-    const up = tan.clone().cross(side).normalize();
-    const r = r0 + (r1 - r0) * t;
-    for (let k = 0; k <= rad; k++) {
-      const a = (k / rad) * Math.PI * 2;
-      const off = side.clone().multiplyScalar(Math.cos(a) * r)
-        .add(up.clone().multiplyScalar(Math.sin(a) * r));
-      pos.push(c.x + off.x, c.y + off.y, c.z + off.z);
-    }
-  }
-  for (let i = 0; i < seg; i++) for (let k = 0; k < rad; k++) {
-    const a = i * (rad + 1) + k, b = a + rad + 1;
-    idx.push(a, b, a + 1, b, b + 1, a + 1);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx); geo.computeVertexNormals();
-  return geo;
-}
-const gaussF = (x, s) => Math.exp(-(x * x) / (s * s));
-const smoothF = (a, b, x) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-let headGeoCache = null;
-function naturalHeadGeometry() {
-  if (headGeoCache) return headGeoCache;
-  const geo = new THREE.SphereGeometry(1, 72, 56);
-  const pos = geo.getAttribute('position');
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const front = smoothF(-0.1, 0.55, z);
-    let px = x * 0.34, py = y * 0.34, pz = z * 0.335;
-    // 頬から顎先へ細くなる顎ライン (耳の下から顎へ)
-    const jawT = smoothF(-0.30, -1, y);
-    px *= 1 - 0.10 * jawT * jawT;
-    px *= 1 + 0.02 * gaussF(y + 0.18, 0.28) * Math.abs(x);
-    pz -= 0.05 * smoothF(0.25, 1, y) * front;              // 額の傾き
-    pz += 0.014 * gaussF(y - 0.30, 0.13) * gaussF(x, 0.62) * front; // 眉
-    pz -= 0.016 * (gaussF(x - 0.38, 0.30) + gaussF(x + 0.38, 0.30))
-      * gaussF(y - 0.10, 0.20) * front;                    // 目のくぼみ
-    pz += 0.012 * (gaussF(x - 0.58, 0.34) + gaussF(x + 0.58, 0.34))
-      * gaussF(y + 0.22, 0.30) * front;                    // 頬
-    pz += 0.03 * gaussF(x, 0.115) * gaussF(y + 0.16, 0.34) * front; // 鼻筋
-    pz += 0.025 * gaussF(x, 0.17) * gaussF(y + 0.42, 0.13) * front;  // 鼻先
-    pz += 0.016 * gaussF(x, 0.30) * gaussF(y + 0.62, 0.16) * front;  // 口元
-    pz += 0.02 * gaussF(x, 0.30) * gaussF(y + 0.88, 0.20) * front;   // 顎
-    if (y < 0) py *= 0.96;                                 // 口から顎先
-    py += 0.015 * jawT;
-    pos.setXYZ(i, px, py, pz);
-  }
-  geo.computeVertexNormals();
-  headGeoCache = geo;
-  return geo;
-}
-// 顔表面の近似。目・口・眼鏡を浮かせず、めり込ませない。
-function faceSurfaceZ(x, y) {
-  const nx = x / 0.34, ny = y < 0 ? y / (0.34 * 0.96) : y / 0.34;
-  let z = 0.335 * Math.sqrt(Math.max(0.02, 1 - nx * nx - ny * ny));
-  if (y > -0.15) z += 0.05 * gaussF(x, 0.05) * gaussF(y + 0.07, 0.15);
-  return z;
-}
-// 胴プロファイル (腰のくびれ・胸・肩の傾斜)。衣服の前面計算と共有。
-const TORSO_PROFILE = [[0.20, 0.52], [0.255, 0.58], [0.235, 0.66],
-  [0.205, 0.74], [0.215, 0.84], [0.24, 0.94], [0.235, 1.00], [0.17, 1.07]];
-function torsoRadiusAt(y) {
-  const pts = TORSO_PROFILE;
-  if (y <= pts[0][1]) return pts[0][0];
-  for (let i = 1; i < pts.length; i++) {
-    if (y <= pts[i][1]) {
-      const a = pts[i - 1], b = pts[i];
-      return a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]));
-    }
-  }
-  return pts[pts.length - 1][0];
-}
-function torsoFrontZ(x, y, lift) {
-  const r = torsoRadiusAt(y), rx = r * 1.12, rz = r * 0.8;
-  return rz * Math.sqrt(Math.max(0.02, 1 - (x / rx) ** 2)) + (lift || 0.012);
-}
 function buildAvatar(cfg) {
   cfg = Object.assign({}, cfg, normalizeAvatarCatalog(cfg));
-  const bodyScale = cfg.bodyType === 'slim' ? 0.88 : cfg.bodyType === 'soft' ? 1.13 : 1;
+  // 人物モデルは悪化前のまん丸モデルへ戻す。新しい衣装IDは
+  // 元モデルの近い形へ寄せ、比率・髪・顔・体は旧形を維持する。
+  cfg.hairStyle = { bun: 'bob', sidetail: 'ponytail' }[cfg.hairStyle] || cfg.hairStyle;
+  cfg.topStyle = { gown: 'dress', cardigan: 'hoodie', denim: 'hoodie',
+    sweater: 'hoodie', blouse: 'tshirt', overalls: 'tshirt' }[cfg.topStyle] || cfg.topStyle;
+  cfg.bottomType = { widePants: 'longPants', leggings: 'longPants',
+    pleatedSkirt: 'miniSkirt' }[cfg.bottomType] || cfg.bottomType;
+  cfg.accessory = ['bunnyWhite', 'bunnyPink', 'catEars', 'crown'].includes(cfg.headAccessory)
+    ? cfg.headAccessory : 'none';
   const g = new THREE.Group();
   const skin = cfg.skin || '#ffe0bd';
   const hair = cfg.hairColor || '#6b4226';
   const female = cfg.gender === 'female';
 
-  // 脚・下半身: 膝関節 (shin グループ) で曲げられる形。
-  // 立位の見た目は従来どおり、座位では太ももを前へ、すねを下へ曲げる。
+  // 脚・下半身
   const legL = new THREE.Group(), legR = new THREE.Group();
-  legL.position.set(-0.13, 0.58, 0); legR.position.set(0.13, 0.58, 0);
-  const shoeColor = cfg.shoeColor || '#5a4a6a';
-  const bt = cfg.bottomType || 'longPants';
-  const dressLike = cfg.topStyle === 'dress' || cfg.topStyle === 'gown';
+  legL.position.set(-0.13, 0.52, 0); legR.position.set(0.13, 0.52, 0);
+  const shoe = cfg.shoeColor || '#5a4a6a';
   let skirtMesh = null;
-  function makeShoe(shin) {
-    const type = cfg.shoeType || 'sneaker';
-    const add = (mesh, x, y, z) => { mesh.position.set(x, y, z); shin.add(mesh); return mesh; };
-    if (type === 'boots') {
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.3, 14), mat(shoeColor));
-      add(shaft, 0, -0.1, 0);
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat(shoeColor));
-      foot.scale.set(0.1, 0.06, 0.16); add(foot, 0, -0.24, 0.05);
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.045, 0.34), mat('#3a3230'));
-      add(sole, 0, -0.275, 0.05);
-    } else if (type === 'heels') {
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat(shoeColor));
-      foot.scale.set(0.085, 0.05, 0.15); foot.rotation.x = 0.35; add(foot, 0, -0.215, 0.055);
-      const heel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.03, 0.13, 8), mat(shoeColor));
-      add(heel, 0, -0.24, -0.055);
-      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.016, 8, 16), mat(shoeColor));
-      strap.rotation.x = Math.PI / 2 - 0.3; add(strap, 0, -0.16, 0.01);
-    } else if (type === 'sandals') {
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.035, 0.32), mat(shoeColor));
-      add(sole, 0, -0.272, 0.05);
-      for (const zz of [-0.02, 0.1]) {
-        const strap = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.018, 8, 16, Math.PI), mat(shoeColor));
-        strap.rotation.z = 0; strap.rotation.y = Math.PI / 2;
-        add(strap, 0, -0.25, zz);
-      }
-    } else if (type === 'loafers') {
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat(shoeColor));
-      foot.scale.set(0.095, 0.058, 0.155); add(foot, 0, -0.238, 0.05);
-      const band = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.035, 0.06),
-        mat('#' + new THREE.Color(shoeColor).multiplyScalar(0.75).getHexString()));
-      add(band, 0, -0.2, 0.06);
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.04, 0.33), mat('#4a3a30'));
-      add(sole, 0, -0.275, 0.05);
-    } else { // sneaker
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoeColor));
-      foot.scale.set(0.098, 0.062, 0.16); add(foot, 0, -0.235, 0.05);
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.35), mat('#f4f1e6'));
-      add(sole, 0, -0.272, 0.05);
-      const toe = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat('#ffffff'));
-      toe.scale.set(0.09, 0.045, 0.07); add(toe, 0, -0.245, 0.17);
-      for (let i = 0; i < 3; i++) {
-        const lace = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.016, 0.03), mat('#ffffff'));
-        lace.rotation.x = -0.4; add(lace, 0, -0.185 - i * 0.012, 0.045 + i * 0.045);
-      }
-    }
-  }
-  function leg(group, covered, coverColor, wide) {
-    // 太ももから膝へ細る一続きのチューブ。膝で曲げられる。
-    const thigh = new THREE.Mesh(taperedTubeGeo(
-      [[0, 0.04, 0], [0, -0.12, 0.005], [0, -0.28, 0.01]],
-      wide ? 0.125 : covered ? 0.105 : 0.092, wide ? 0.09 : 0.068),
+  function leg(group, covered, coverColor) {
+    const radius = covered ? 0.095 : 0.082;
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, 0.18, 8, 16),
       mat(covered ? coverColor : skin));
-    group.add(thigh);
+    thigh.position.y = -0.16; thigh.scale.z = 1.08; group.add(thigh);
     const shin = new THREE.Group();
-    shin.position.y = -0.28;
-    const shinMesh = new THREE.Mesh(taperedTubeGeo(
-      [[0, 0.02, 0.01], [0, -0.12, 0.005], [0, -0.25, 0]],
-      wide ? 0.085 : covered ? 0.068 : 0.06, 0.042),
+    shin.position.y = -0.26;
+    const shinMesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, 0.18, 8, 16),
       mat(covered ? coverColor : skin));
-    shin.add(shinMesh);
-    makeShoe(shin);
+    shinMesh.position.y = -0.08; shinMesh.scale.z = 1.08; shin.add(shinMesh);
+    const shoeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoe));
+    shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.215, 0.045);
+    shin.add(shoeMesh);
     group.add(shin);
     return shin;
   }
-  const pantsLike = ['longPants', 'widePants', 'leggings'].includes(bt) && !dressLike;
-  const shinL = leg(legL, pantsLike, cfg.bottomColor, bt === 'widePants' && !dressLike);
-  const shinR = leg(legR, pantsLike, cfg.bottomColor, bt === 'widePants' && !dressLike);
-  if (!dressLike && bt === 'shorts') {
+  const bt = cfg.bottomType || 'longPants';
+  let shinL, shinR;
+  if (bt === 'longPants') { shinL = leg(legL, true, cfg.bottomColor); shinR = leg(legR, true, cfg.bottomColor); }
+  else if (bt === 'shorts') {
+    shinL = leg(legL, false); shinR = leg(legR, false);
     const shortsMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 16), mat(cfg.bottomColor));
-    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.60; g.add(shortsMesh);
-  } else if (!dressLike && ['miniSkirt', 'longSkirt', 'pleatedSkirt'].includes(bt)) {
-    const hgt = bt === 'longSkirt' ? 0.62 : bt === 'pleatedSkirt' ? 0.4 : 0.34;
-    const hemR = bt === 'miniSkirt' ? 0.46 : bt === 'pleatedSkirt' ? 0.5 : 0.52;
-    const geo = new THREE.CylinderGeometry(0.3, hemR, hgt, 40, 3, true);
-    if (bt === 'pleatedSkirt') {
-      const pa = geo.getAttribute('position');
-      for (let i = 0; i < pa.count; i++) {
-        const x = pa.getX(i), z = pa.getZ(i);
-        const a = Math.atan2(z, x);
-        const f = 1 + Math.sin(a * 14) * 0.045 * (0.5 - pa.getY(i) / hgt);
-        pa.setX(i, x * f); pa.setZ(i, z * f);
-      }
-      geo.computeVertexNormals();
-    }
-    skirtMesh = new THREE.Mesh(geo, fabricMat(cfg.bottomColor, { side: THREE.DoubleSide }));
-    skirtMesh.position.y = 0.74 - hgt / 2;
-    skirtMesh.userData.base = { y: skirtMesh.position.y, hgt };
-    g.add(skirtMesh);
+    shortsMesh.scale.set(0.29, 0.19, 0.24); shortsMesh.position.y = 0.56; g.add(shortsMesh);
+  } else if (bt === 'miniSkirt' || bt === 'longSkirt') {
+    shinL = leg(legL, false); shinR = leg(legR, false);
+    const hgt = bt === 'miniSkirt' ? 0.34 : 0.62;
+    const skirt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.3, bt === 'miniSkirt' ? 0.46 : 0.52, hgt, 20, 1, true),
+      mat(cfg.bottomColor, { side: THREE.DoubleSide }));
+    skirt.position.y = 0.72 - hgt / 2;
+    skirt.userData.base = { y: skirt.position.y };
+    skirtMesh = skirt;
+    g.add(skirt);
   }
   g.add(legL, legR);
 
   // 上半身: 肩のライン (y=1.02) から腰 (y=0.58) まで。胴を腰より下へ伸ばすと腰が上半身の色になる
-  const torsoBottom = dressLike ? 0.44 : cfg.topStyle === 'kimono' ? 0.50 : 0.58;
-  if (dressLike) {
-    const hgt = cfg.topStyle === 'gown' ? 0.52 : 0.34;
-    skirtMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.3, cfg.topStyle === 'gown' ? 0.56 : 0.48, hgt, 28, 3, true),
-      fabricMat(cfg.topColor, { side: THREE.DoubleSide }));
-    skirtMesh.position.y = 0.68 - hgt / 2;
-    skirtMesh.userData.base = { y: skirtMesh.position.y, hgt };
-    g.add(skirtMesh);
-    const sash = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.03, 10, 24),
-      mat(cfg.bottomColor));
-    sash.rotation.x = Math.PI / 2; sash.position.y = 0.68; g.add(sash);
-  }
-  // 胴: 腰のくびれ・胸・肩の傾斜を持つプロファイル回転体 (楕円断面)
-  const torsoProfile = [[0.001, torsoBottom - 0.03],
-    ...TORSO_PROFILE.filter((q) => q[1] > torsoBottom),
-    [0.085, 1.11], [0.001, 1.12]];
-  const torso = new THREE.Mesh(latheGeo(torsoProfile, 40), fabricMat(cfg.topColor));
-  torso.scale.set(1.12 * bodyScale, 1, 0.8 * bodyScale);
+  const torsoBottom = cfg.topStyle === 'dress' ? 0.44 : cfg.topStyle === 'kimono' ? 0.50 : 0.58;
+  const torsoH = 1.02 - torsoBottom;
+  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.315, torsoH, 22), mat(cfg.topColor));
+  torso.position.y = torsoBottom + torsoH / 2;
   g.add(torso);
-  // 腰まわり: 脚の付け根へ丸く細くなる。ズボン時は下衣の色。
-  if (!dressLike) {
-    const hips = new THREE.Mesh(latheGeo(
-      [[0.001, 0.46], [0.19, 0.48], [0.26, 0.55], [0.255, 0.62], [0.001, 0.64]], 36),
-      fabricMat(cfg.bottomColor));
-    hips.scale.set(1.1 * bodyScale, 1, 0.82 * bodyScale);
-    g.add(hips);
-  }
-  // 首: 顎の下から肩へ太くなり、頭と胴をつなぐ (丸顔を首に埋めない)
-  const neck = new THREE.Mesh(latheGeo(
-    [[0.001, 1.00], [0.09, 1.01], [0.072, 1.10], [0.066, 1.18], [0.001, 1.19]], 24),
-    mat(skin));
-  g.add(neck);
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.032, 10, 22),
-    mat(cfg.topColor));
-  collar.rotation.x = Math.PI / 2; collar.position.y = 1.045; g.add(collar);
+  // 腰: ブロックを変えるだけなので、上半身との接合面は胴の下端と
+  // 同じサイズ (半径0.315の円) にする。はみ出させも、引っ込ませもしない。
+  // ズボンのときは腰もズボンの色 (下半身の色) になる。
+  // 腰は脚の付け根が自然につく程度の大きさにする。
+  // 上下に大きいと脚をまるっと覆い、小さすぎると脚が離れて見える。
+  // 接合面 (半径0.315) から脚の付け根へ向けて細く丸める。
+  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.26, 0.05, 22),
+    mat(cfg.bottomColor));
+  waist.position.y = torsoBottom - 0.025;
+  g.add(waist);
+  const waistBottom = new THREE.Mesh(new THREE.SphereGeometry(0.26, 22, 16),
+    mat(cfg.bottomColor));
+  waistBottom.scale.set(1, 0.22, 1); waistBottom.position.y = torsoBottom - 0.05;
+  g.add(waistBottom);
+  // 首と襟: 頭が浮かないよう全スタイルで付ける
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.26, 16), mat(skin));
+  neck.position.y = 1.06; g.add(neck);
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 10, 22), mat(cfg.topColor));
+  collar.rotation.x = Math.PI / 2; collar.position.y = 1.00; g.add(collar);
+  // 肩のラインは胴の上端になじませる。大きな球を載せると付け根がぼこっと膨らみ体格が良く見える
+  const shoulders = new THREE.Mesh(new THREE.SphereGeometry(1, 22, 16), mat(cfg.topColor));
+  shoulders.scale.set(0.275, 0.115, 0.235); shoulders.position.y = 0.97; g.add(shoulders);
   if (cfg.topStyle === 'hoodie') {
     // カンガルーポケット: 四角い箱を貼らず、胴の円筒プロファイルに
     // 沿う一続きの面で作る。下は裾近くで縫い付け、上へ向けて
     // 少し膨らみ、両脇は斜めの差し込み口になる台形。
-    const pocketProfileR = (y) => torsoRadiusAt(y) * 1.05;
+    const pocketProfileR = (y) => 0.315
+      - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
     const pocketPoint = (u, v) => {
       // u: -1..1 (左右), v: 0..1 (下..上)
       const y = 0.60 + v * 0.19;
@@ -2145,7 +1982,7 @@ function buildAvatar(cfg) {
       const lift = (0.010 + 0.038 * Math.sin(Math.min(1, v * 1.15) * Math.PI * 0.62))
         * (1 - 0.55 * edge);
       const r = pocketProfileR(y) + lift;
-      return new THREE.Vector3(Math.sin(th) * r * 1.12, y, Math.cos(th) * r * 0.8);
+      return new THREE.Vector3(Math.sin(th) * r, y, Math.cos(th) * r);
     };
     const pocketShade = new THREE.Color(cfg.topColor).multiplyScalar(0.86);
     {
@@ -2171,9 +2008,9 @@ function buildAvatar(cfg) {
         const u = -1 + (i / NU) * 2;
         const top = pocketPoint(u, 1);
         const th = u * 0.50;
-        const rIn = pocketProfileR(0.755) + 0.01;
+        const rIn = pocketProfileR(0.755) + 0.012;
         lipPos.push(top.x, top.y, top.z,
-          Math.sin(th) * rIn * 1.12, 0.755, Math.cos(th) * rIn * 0.8);
+          Math.sin(th) * rIn, 0.755, Math.cos(th) * rIn);
       }
       for (let i = 0; i < NU; i++) {
         const p = i * 2;
@@ -2220,7 +2057,8 @@ function buildAvatar(cfg) {
     g.add(hoodPouch);
   }
   if (['suit', 'leather', 'kimono'].includes(cfg.topStyle)) {
-    const frontZ = torsoFrontZ;
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
+    const frontZ = (x, y, lift) => Math.sqrt(Math.max(0.001, profileR(y) ** 2 - x * x)) + (lift || 0.012);
     const shade = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
     // 前身頃の曲面に沿う帯 (襟・ラペル・打ち合わせ)。板を貼らない。
     const frontRibbon = (pts, width, color, lift) => {
@@ -2296,101 +2134,14 @@ function buildAvatar(cfg) {
       frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.075, '#ffffff', 0.012);
       frontRibbon([[0.10, 1.03], [0.03, 0.94], [-0.08, 0.84], [-0.19, 0.74]], 0.085, shade(0.82), 0.018);
       frontRibbon([[-0.10, 1.03], [-0.02, 0.93], [0.10, 0.82], [0.20, 0.72]], 0.045, shade(0.9), 0.022);
-      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.242, 0.252, 0.13, 22, 1, true),
+      const obi = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.33, 0.17, 22, 1, true),
         mat(cfg.bottomColor, { side: THREE.DoubleSide }));
-      obi.scale.set(1.12, 1, 0.82);
-      obi.position.y = 0.64; g.add(obi);
-      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.252, 0.012, 8, 28),
+      obi.position.y = 0.63; g.add(obi);
+      const obijime = new THREE.Mesh(new THREE.TorusGeometry(0.325, 0.014, 8, 28),
         mat('#c94f6d'));
-      obijime.rotation.x = Math.PI / 2; obijime.scale.set(1.12, 0.82, 1); obijime.position.y = 0.65; g.add(obijime);
-      const otaiko = box(0.22, 0.18, 0.06, cfg.bottomColor, 0, 0.68, -0.24);
+      obijime.rotation.x = Math.PI / 2; obijime.position.y = 0.65; g.add(obijime);
+      const otaiko = box(0.24, 0.2, 0.07, cfg.bottomColor, 0, 0.68, -0.32);
       g.add(otaiko);
-    }
-  }
-  if (['cardigan', 'denim', 'sweater', 'blouse', 'overalls'].includes(cfg.topStyle)) {
-    const frontZ2 = torsoFrontZ;
-    const shade2 = (f) => '#' + new THREE.Color(cfg.topColor).multiplyScalar(f).getHexString();
-    const ribbon2 = (pts, width, color, lift) => {
-      const pos = [], idx = [];
-      pts.forEach(([x, y], i) => {
-        const [px, py] = pts[Math.max(0, i - 1)];
-        const [nx, ny] = pts[Math.min(pts.length - 1, i + 1)];
-        let dx = nx - px, dy = ny - py;
-        const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-        for (const sgn of [-1, 1]) {
-          const ex = x - dy * width / 2 * sgn, ey = y + dx * width / 2 * sgn;
-          pos.push(ex, ey, frontZ2(ex, ey, lift));
-        }
-      });
-      for (let i = 0; i < pts.length - 1; i++) {
-        const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-      geo.setIndex(idx); geo.computeVertexNormals();
-      g.add(new THREE.Mesh(geo, mat(color, { side: THREE.DoubleSide })));
-    };
-    if (cfg.topStyle === 'cardigan') {
-      // 前開き: 中のシャツが見え、両前身頃とボタン
-      ribbon2([[0, 1.02], [0, 0.82], [0, 0.60]], 0.17, '#ffffff', 0.008);
-      for (const sx of [-1, 1]) {
-        ribbon2([[sx * 0.07, 1.03], [sx * 0.13, 0.84], [sx * 0.12, 0.60]], 0.13, shade2(0.88), 0.016);
-      }
-      for (const y of [0.92, 0.8, 0.68]) {
-        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 8), mat('#f4ead8'));
-        btn.scale.z = 0.5; btn.position.set(0.1, y, frontZ2(0.1, y, 0.02)); g.add(btn);
-      }
-    } else if (cfg.topStyle === 'denim') {
-      for (const sx of [-1, 1]) {
-        ribbon2([[sx * 0.04, 1.03], [sx * 0.16, 0.95], [sx * 0.1, 0.86]], 0.09, shade2(0.8), 0.016);
-        const pocket = box(0.13, 0.12, 0.02, shade2(0.86), sx * 0.17, 0.78, frontZ2(sx * 0.17, 0.78, 0.012));
-        g.add(pocket);
-        ribbon2([[sx * 0.17, 0.86], [sx * 0.17, 0.62]], 0.018, '#e8c98a', 0.02);
-      }
-      ribbon2([[0, 1.0], [0, 0.62]], 0.03, shade2(0.72), 0.018);
-      for (const y of [0.94, 0.84, 0.74, 0.64]) {
-        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 8), mat('#c8ccd4', { metalness: 0.5 }));
-        btn.scale.z = 0.5; btn.position.set(0, y, frontZ2(0, y, 0.02)); g.add(btn);
-      }
-    } else if (cfg.topStyle === 'sweater') {
-      const turtle = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.16, 18, 1, true),
-        mat(shade2(0.9), { side: THREE.DoubleSide }));
-      turtle.position.y = 1.06; g.add(turtle);
-      const hem = new THREE.Mesh(new THREE.CylinderGeometry(0.325, 0.335, 0.11, 22, 1, true),
-        mat(shade2(0.88), { side: THREE.DoubleSide }));
-      hem.position.y = 0.62; g.add(hem);
-      for (let i = 0; i < 3; i++) {
-        const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.285 - i * 0.012, 0.016, 8, 24),
-          mat(i % 2 ? '#ffffff' : shade2(0.7)));
-        stripe.rotation.x = Math.PI / 2;
-        stripe.position.y = 0.86 - i * 0.055;
-        stripe.scale.set(1, 1, 1);
-        g.add(stripe);
-      }
-    } else if (cfg.topStyle === 'blouse') {
-      const frill = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.055, 10, 24),
-        mat('#ffffff'));
-      frill.rotation.x = Math.PI / 2 - 0.25; frill.position.set(0, 1.02, 0.05);
-      frill.scale.set(1, 0.82, 1); g.add(frill);
-      for (const sx of [-1, 1]) {
-        const bow = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), mat(cfg.bottomColor));
-        bow.scale.set(0.085, 0.05, 0.035);
-        bow.position.set(sx * 0.075, 0.96, frontZ2(sx * 0.075, 0.96, 0.03));
-        bow.rotation.z = sx * 0.35; g.add(bow);
-      }
-      ribbon2([[0, 0.9], [0, 0.62]], 0.035, '#ffffff', 0.014);
-    } else if (cfg.topStyle === 'overalls') {
-      // 胸当てと肩紐は下衣の色
-      ribbon2([[0, 0.94], [0, 0.66]], 0.34, cfg.bottomColor, 0.014);
-      for (const sx of [-1, 1]) {
-        ribbon2([[sx * 0.13, 1.04], [sx * 0.14, 0.92]], 0.07, cfg.bottomColor, 0.016);
-        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 8), mat('#c9a24d', { metalness: 0.55 }));
-        btn.scale.z = 0.5; btn.position.set(sx * 0.14, 0.92, frontZ2(sx * 0.14, 0.92, 0.026)); g.add(btn);
-      }
-      const pocket = box(0.16, 0.13, 0.02,
-        '#' + new THREE.Color(cfg.bottomColor).multiplyScalar(0.86).getHexString(),
-        0, 0.78, frontZ2(0, 0.78, 0.022));
-      g.add(pocket);
     }
   }
   if (cfg.topStyle === 'sailor') {
@@ -2399,7 +2150,7 @@ function buildAvatar(cfg) {
     // 半径は胴のプロファイルに少しだけ足した値にする。
     const smooth01s = (x) => { x = Math.min(1, Math.max(0, x));
       return x * x * x * (x * (x * 6 - 15) + 10); };
-    const profileR = (y) => torsoRadiusAt(y);
+    const profileR = (y) => 0.315 - Math.max(0, Math.min(0.44, y - 0.58)) * (0.08 / 0.44);
     // 角度 a (0=正面, π=後ろ) に対する高さ。点の間はなめらかにつなぐ。
     const byAngle = (pts, a) => {
       for (let i = 1; i < pts.length; i++) {
@@ -2423,7 +2174,7 @@ function buildAvatar(cfg) {
         for (let j = 0; j <= NV; j++) {
           const y = y0 + (y1 - y0) * (j / NV);
           const r = profileR(y) + lift;
-          pos.push(Math.sin(th) * r * 1.12, y, Math.cos(th) * r * 0.8);
+          pos.push(Math.sin(th) * r, y, Math.cos(th) * r * 0.92);
         }
       }
       for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
@@ -2450,140 +2201,137 @@ function buildAvatar(cfg) {
       tail.rotation.z = sx * 0.18; g.add(tail);
     }
   }
-  // 腕: 肩から肘・手首へ細る一続きのチューブ。肘で曲げられる。
+  // 腕
   const armL = new THREE.Group(), armR = new THREE.Group();
-  let foreLRef = null, foreRRef = null;
-  armL.position.set(-0.25, 1.02, 0); armR.position.set(0.25, 1.02, 0);
-  armL.rotation.z = -0.16; armR.rotation.z = 0.16;
+  armL.position.set(-0.27, 0.99, 0); armR.position.set(0.27, 0.99, 0);
+  // 手の標準位置は少し外側に広げる。まっすぐ下ろすとスカートの中に入る。
+  armL.rotation.z = -0.32; armR.rotation.z = 0.32;
   for (const arm of [armL, armR]) {
-    const sx = arm === armL ? -1 : 1;
-    const shortSleeve = ['tshirt', 'blouse'].includes(cfg.topStyle);
-    const upper = new THREE.Mesh(taperedTubeGeo(
-      [[-sx * 0.06, 0.03, 0], [sx * 0.02, -0.12, 0.01], [sx * 0.05, -0.26, 0.02]],
-      0.082, 0.056), mat(cfg.topColor));
-    arm.add(upper);
-    if (cfg.topStyle === 'kimono') {
-      const sleeve = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.075, 0.115, 0.34, 16, 1, true),
+    // 肩の球は小さく潰して胴へ半分埋める。付け根の段差なく、膨らみも出さない
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 14), mat(cfg.topColor));
+    shoulder.scale.set(1, 0.92, 0.95);
+    shoulder.position.y = -0.03; arm.add(shoulder);
+    if (cfg.topStyle === 'tshirt') {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.09, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.10; arm.add(sleeve);
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.18, 8, 14), mat(skin));
+      forearm.position.y = -0.28; arm.add(forearm);
+    } else if (cfg.topStyle === 'kimono') {
+      // 着物の袖: 袖口が広く垂れる形
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.17, 0.42, 16, 1, true),
         mat(cfg.topColor, { side: THREE.DoubleSide }));
-      sleeve.position.set(sx * 0.03, -0.20, 0.01); arm.add(sleeve);
-    } else if (cfg.topStyle === 'blouse') {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12),
-        mat(cfg.topColor));
-      puff.position.set(sx * 0.01, -0.07, 0.01); puff.scale.set(1, 0.9, 1);
-      arm.add(puff);
+      sleeve.position.y = -0.24; arm.add(sleeve);
+      const sleeveInner = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.2, 8, 12), mat(skin));
+      sleeveInner.position.y = -0.3; arm.add(sleeveInner);
+    } else {
+      const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.24, 8, 16), mat(cfg.topColor));
+      sleeve.position.y = -0.17; arm.add(sleeve);
+      if (cfg.topStyle === 'suit') { // 白シャツのカフス
+        const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.05, 14), mat('#ffffff'));
+        cuff.position.y = -0.345; arm.add(cuff);
+      } else if (cfg.topStyle === 'leather') { // 袖口バンド
+        const band = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.045, 14),
+          mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
+        band.position.y = -0.34; arm.add(band);
+      }
     }
-    const fore = new THREE.Group();
-    fore.position.set(sx * 0.05, -0.26, 0.02);
-    const foreMesh = new THREE.Mesh(taperedTubeGeo(
-      [[0, 0.02, 0], [sx * 0.01, -0.10, 0.01], [sx * 0.015, -0.20, 0.02]],
-      0.052, 0.04), mat(shortSleeve ? skin : cfg.topColor));
-    fore.add(foreMesh);
-    if (cfg.topStyle === 'suit' || cfg.topStyle === 'leather') {
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.05, 14),
-        mat(cfg.topStyle === 'suit' ? '#ffffff'
-          : '#' + new THREE.Color(cfg.topColor).multiplyScalar(0.72).getHexString()));
-      cuff.position.set(sx * 0.014, -0.185, 0.018); fore.add(cuff);
-    }
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat(skin));
-    hand.scale.set(0.048, 0.072, 0.052);
-    hand.position.set(sx * 0.017, -0.265, 0.025); fore.add(hand);
-    const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), mat(skin));
-    thumb.position.set(-sx * 0.018, -0.245, 0.055); fore.add(thumb);
-    arm.add(fore);
-    if (arm === armL) foreLRef = fore; else foreRRef = fore;
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), mat(skin));
+    hand.position.y = -0.40; arm.add(hand);
   }
   g.add(armL, armR);
 
-  // 頭: 額・眉・目窩・頬・鼻筋・口元・顎が一続きの曲面。
-  // 顎先は首の前に出て、顎ラインから首へつながる。
+  // 頭
   const head = new THREE.Group();
   head.position.y = 1.42;
-  const skull = new THREE.Mesh(naturalHeadGeometry(), mat(skin));
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.42, 24, 20), mat(skin));
+  skull.scale.set(1, 0.94, 0.96);
   head.add(skull);
+  // 耳
   for (const sx of [-1, 1]) {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), mat(skin));
-    ear.scale.set(0.032, 0.062, 0.048);
-    ear.position.set(sx * 0.31, -0.02, -0.01); head.add(ear);
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), mat(skin));
+    ear.position.set(sx * 0.42, -0.02, 0.02); head.add(ear);
   }
-  const surfaceZ = faceSurfaceZ;
+  // 顔: 性別で部品を変える。部品は頭の楕円表面に半分埋め込む (浮かせない)
+  const headR = { x: 0.42, y: 0.42 * 0.94, z: 0.42 * 0.96 };
+  const surfaceZ = (x, y) => headR.z * Math.sqrt(Math.max(0.05,
+    1 - (x / headR.x) ** 2 - (y / headR.y) ** 2));
   const onFace = (obj, x, y, lift) => {
-    obj.position.set(x, y, surfaceZ(x, y) + (lift || 0));
-    obj.rotation.y = x * 1.1;
+    const z = surfaceZ(x, y);
+    obj.position.set(x, y, z + (lift || 0));
+    // 部品は真正面ではなく、顔の楕円面の法線に合わせて斜めに傾ける。
+    // 真正面のままだと頬のような平面部品の一部が顔に刺さる。
+    const normal = new THREE.Vector3(x / (headR.x ** 2), y / (headR.y ** 2),
+      z / (headR.z ** 2)).normalize();
+    obj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
     head.add(obj);
     return obj;
   };
   const face = facePatternOf(cfg);
   for (const sx of [-1, 1]) {
-    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.95, 14, 12),
-      mat('#ffffff', { roughness: 0.3 }));
-    eyeWhite.scale.set(1, face.tall, 0.32);
-    onFace(eyeWhite, sx * face.eyeX * 0.88, 0.045 + face.eyeY, -0.010);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.70, 14, 12),
-      mat(cfg.eyeColor || face.eyeColor, { roughness: 0.22 }));
-    eye.scale.set(1, face.tall, 0.38);
-    onFace(eye, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.004);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(face.eye * 0.30, 10, 10),
-      mat('#1a1420', { roughness: 0.2 }));
-    pupil.scale.set(1, face.tall, 0.4);
-    onFace(pupil, sx * face.eyeX * 0.88, 0.045 + face.eyeY, 0.016);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(face.eye, 12, 12),
+      mat(cfg.eyeColor || face.eyeColor, { roughness: 0.35 }));
+    eye.scale.set(1, face.tall, 0.35);
+    onFace(eye, sx * face.eyeX, face.eyeY, -0.008);
     if (face.tilt) eye.rotateZ(sx * face.tilt);
     const hl = new THREE.Mesh(new THREE.SphereGeometry(face.sparkle ? 0.02 : 0.015, 8, 8),
       new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-    onFace(hl, sx * face.eyeX * 0.88 + 0.015, 0.08 + face.eyeY, 0.014);
+    onFace(hl, sx * face.eyeX + 0.018, face.eyeY + 0.035, 0.012);
     if (face.sparkle) {
       const hl2 = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8),
         new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      onFace(hl2, sx * face.eyeX * 0.88 - 0.017, 0.015 + face.eyeY, 0.014);
+      onFace(hl2, sx * face.eyeX - 0.02, face.eyeY - 0.03, 0.012);
     }
     if (female && face.lash) { // まつ毛
       const lash = box(face.lash, 0.022, 0.015, '#2b2438', 0, 0, 0);
-      onFace(lash, sx * face.eyeX * 0.88, 0.045 + face.eyeY + face.eye * face.tall + 0.018, 0.0);
+      onFace(lash, sx * face.eyeX, face.eyeY + face.eye * face.tall + 0.02, -0.002);
       lash.rotateZ(sx * face.lashAngle);
     }
     if (face.brow) { // 眉 (男性は全パターン、女性はパターンにより)
-      const brow = box(face.brow * 0.85, (face.browThick || 0.028) * 0.72, 0.015, hair, 0, 0, 0);
-      onFace(brow, sx * face.eyeX * 0.88, 0.045 + (face.browY || 0.14), 0.002);
+      const brow = box(face.brow, face.browThick || 0.028, 0.015, hair, 0, 0, 0);
+      onFace(brow, sx * face.eyeX, face.browY || 0.14, -0.002);
       brow.rotateZ(sx * (face.browAngle || 0));
     }
     if (face.cheek) { // ほっぺ
-      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek * 0.8, 14),
-        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.45 }));
-      onFace(cheek, sx * 0.20, -0.10, 0.004);
+      const cheek = new THREE.Mesh(new THREE.CircleGeometry(face.cheek, 14),
+        new THREE.MeshBasicMaterial({ color: face.cheekColor || '#f7a8b8', transparent: true, opacity: 0.75 }));
+      onFace(cheek, sx * 0.25, -0.12, 0.01);
     }
   }
   // 口: パターンで形を変える
-  const mouthZ = surfaceZ(0, -0.205) + 0.006;
+  const mouthZ = surfaceZ(0, -0.13) - 0.004;
   if (face.mouth === 'open' || face.mouth === 'grin') {
     const mouth = new THREE.Mesh(new THREE.CircleGeometry(face.mouthSize, 16),
       new THREE.MeshBasicMaterial({ color: '#8a3a4a' }));
     mouth.scale.set(1, face.mouth === 'grin' ? 0.75 : 1.15, 1);
-    mouth.position.set(0, -0.21, mouthZ + 0.004);
+    mouth.position.set(0, -0.14, mouthZ + 0.006);
     head.add(mouth);
   } else if (face.mouth === 'flat') {
-    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.21, mouthZ + 0.002);
+    const mouth = box(face.mouthSize * 1.7, 0.016, 0.012, '#b05a6a', 0, -0.14, mouthZ + 0.004);
     head.add(mouth);
   } else if (face.mouth === 'cat') {
     for (const sx of [-1, 1]) {
       const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize * 0.62, 0.011, 8, 12, Math.PI),
         mat('#b05a6a'));
-      mouth.position.set(sx * face.mouthSize * 0.62, -0.195, mouthZ);
+      mouth.position.set(sx * face.mouthSize * 0.62, -0.125, mouthZ);
       mouth.rotation.z = Math.PI;
       head.add(mouth);
     }
   } else { // smile / small
     const mouth = new THREE.Mesh(new THREE.TorusGeometry(face.mouthSize, 0.013, 8, 14, Math.PI),
       mat('#b05a6a'));
-    mouth.position.set(0, -0.20, mouthZ);
+    mouth.position.set(0, -0.13, mouthZ);
     mouth.rotation.z = Math.PI;
     head.add(mouth);
   }
-  // 鼻は頭の曲面自体に鼻筋から鼻先まで作ってある (貼らない)。
+  // 鼻: 表面に埋めた小さな丸み
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(face.nose, 10, 8), mat(skin));
+  nose.scale.set(1, 0.85, 0.6);
+  onFace(nose, 0, -0.045, -0.006);
 
   // 髪型: 漫画・アニメの髪型サンプルの形を、一続きの面で作る。
   // 前髪の毛先から横髪・後ろ髪の毛先まで、角度ごとに毛先の高さが
   // なめらかに変わる一枚のシェル。部品を後頭部へくっつけない。
-  const hairMat = hairMaterial(hair);
+  const hairMat = mat(hair, { roughness: 0.75, side: THREE.DoubleSide });
   const hs = cfg.hairStyle || 'bob';
   const smooth01 = (x) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
   // 両端で傾きが0になる滑らかなつなぎ (前髪→横髪の2段・ガタガタ防止)
@@ -2594,64 +2342,78 @@ function buildAvatar(cfg) {
   // 毛先の山(ギザギザ)は残すが、山の先は横一線にそろえ、谷だけ浅く上げる。
   // 後ろ髪は頭の下半分が肌のまま見えないよう、うなじ付近まで下げる。
   // 髪型ごとの長さの違い (結んでいる髪型は短め、ボブ・ロングは長め) は保つ。
-  // 毛先の高さ (頭中心基準)。前髪は横一線、横は耳・顎ラインに沿い、
-  // 後ろはうなじから下へ。生え際は額の傾きに合わせる。
   const tipY = {
-    short:    { front: 0.22, side: 0.03, back: -0.21 },
-    bob:      { front: 0.20, side: -0.35, back: -0.50 },
-    long:     { front: 0.20, side: -0.74, back: -0.94 },
-    twin:     { front: 0.20, side: -0.02, back: -0.13 },
-    ponytail: { front: 0.20, side: -0.11, back: -0.06 },
-    mohawk:   { front: 0.20, side: 0.13, back: -0.02 },
-    bun:      { front: 0.20, side: -0.04, back: -0.16 },
-    sidetail: { front: 0.20, side: -0.04, back: -0.16 },
-  }[hs] || { front: 0.20, side: -0.35, back: -0.50 };
+    short:    { front: 0.15, side: -0.02, back: -0.30 },
+    bob:      { front: 0.125, side: -0.46, back: -0.64 },
+    long:     { front: 0.125, side: -0.92, back: -1.16 },
+    // 結んでいる髪型は後ろ髪を短くし、頭の形が出るようにする
+    twin:     { front: 0.125, side: -0.08, back: -0.20 },
+    ponytail: { front: 0.125, side: -0.18, back: -0.12 },
+    mohawk:   { front: 0.18, side: 0.10, back: -0.08 },
+  }[hs] || { front: 0.125, side: -0.46, back: -0.64 };
   const hairShell = () => {
-    const NA = 180, NV = 36, pos = [], idx = [];
-    // 頭の変形曲面に沿う半径。顎の細りにも沿い、ボブ・ロングの
-    // 後ろ髪は頭より下で真っすぐ落ちる。
-    const radiusAt = (y) => {
-      const ny = y / 0.34;
-      let r = 0.355 * Math.sqrt(Math.max(0.001, 1 - ny * ny));
-      r *= 1 - 0.10 * Math.pow(smoothF(-0.12, -0.42, y), 2);
-      if ((hs === 'bob' || hs === 'long') && y < -0.30) {
-        r = Math.max(r, 0.30 - 0.05 * smoothF(-0.30, -0.95, y));
-      }
-      return r + 0.014 + 0.02 * smoothF(-0.1, 0.35, y);
+    const NA = 216, NV = 40, pos = [], idx = [];
+    // 髪の上部は頭と同じ楕円を少しだけ大きくした形にする。
+    // 頭 (半径 0.42 / 0.395 / 0.403) に対して各方向 +0.035 程度。
+    // 途中で半径を膨らませると、円にならず変に出っ張って見える。
+    const hairR = { x: 0.455, y: 0.43, z: 0.44 };
+    // 高さ y での水平方向の倍率。上部は楕円そのもの、
+    // 頭より下では毛先へ向けてわずかに細く落ちる。
+    const scaleAtY = (y) => {
+      if (y >= 0) return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
+      // 毛先が頭の範囲内にある髪型 (ショート・ツイン・ポニー等) は、
+      // うなじまで下げた後ろ髪が首から浮かないよう頭の楕円に沿わせる。
+      // ボブ・ロングは頭より下へ真っすぐ落ちるので、わずかに細くするだけ。
+      if (hs === 'bob' || hs === 'long') return 1 - 0.07 * smooth01(-y / 0.55);
+      return Math.sqrt(Math.max(0, 1 - (y / hairR.y) ** 2));
     };
     for (let i = 0; i <= NA; i++) {
-      const th = (i / NA) * Math.PI * 2;
+      const th = (i / NA) * Math.PI * 2; // 0=正面(+z), π=後ろ
       const signed = Math.atan2(Math.sin(th), Math.cos(th));
       const a = Math.abs(signed);
-      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.08) / 0.6);
-      tip += (tipY.back - tipY.side) * smoother01((a - 1.8) / 0.9);
-      const bangFade = 1 - smoother01((a - 0.92) / 0.22);
+      // 前髪の横一線から横髪へは、耳の後ろへ回り込む角度までかけて
+      // なめらかにつなぐ。急に落とすと2段でガタガタして見える。
+      // 耳の前では毛先を下げすぎず、耳が髪の前に出る形を保つ。
+      let tip = tipY.front + (tipY.side - tipY.front) * smoother01((a - 1.12) / 0.62);
+      tip += (tipY.back - tipY.side) * smoother01((a - 1.85) / 0.9);
+      // 前髪のギザギザ: 山の先は横一線(tipY.front)にそろえたまま、
+      // 山と山の谷だけを浅く上げる。前に突き出す張り出しは付けない。
+      // 横髪へ移る角度では徐々に消し、耳の前・横髪の形は変えない。
+      const bangFade = 1 - smoother01((a - 0.98) / 0.24);
       if (bangFade > 0) {
-        tip += 0.028 * Math.abs(Math.sin(Math.PI * signed / 0.34)) * bangFade;
+        const notch = Math.abs(Math.sin(Math.PI * signed / 0.36));
+        tip += 0.06 * notch * bangFade;
       }
-      // もみあげ付近は耳の上をなぞる高さまで
-      if (hs !== 'mohawk' && tip > 0.0) {
-        const w = smoother01((a - 1.14) / 0.2) * (1 - smoother01((a - 1.52) / 0.24));
-        tip -= tip * w;
+      // もみあげ付近の髪は、耳の上1/3くらいをなぞる位置まで
+      // 少し下へ延ばす (耳は y=-0.02・半径0.09、上1/3は y≈0.01)。
+      // 既にそれより下まで落ちている髪型 (ボブ・ロングの横髪) は変えない。
+      if (hs !== 'mohawk' && tip > 0.01) {
+        const burnWindow = smoother01((a - 1.14) / 0.20)
+          * (1 - smoother01((a - 1.52) / 0.24));
+        tip -= (tip - 0.01) * burnWindow;
       }
       if (a >= 1.68) {
-        tip -= 0.025 * (0.5 + 0.5 * Math.cos(th * 9)) * smooth01((a - 1.68) / 0.3);
+        // 横〜後ろの毛先には緩い波を付ける。
+        const lock = 0.5 + 0.5 * Math.cos(th * 9);
+        tip -= 0.03 * lock * smooth01((a - 1.68) / 0.3);
       }
-      const topY = 0.36;
+      const topY = hairR.y;
       for (let j = 0; j <= NV; j++) {
         const v = j / NV;
         const y = topY + (tip - topY) * v;
-        const groove = 1 - 0.014 * (0.5 + 0.5 * Math.cos(th * 12))
-          * smooth01((0.1 - y) / 0.3);
-        let r = radiusAt(y) * groove;
-        if (y > 0.332) r = Math.min(r, 0.10 * (0.36 - y) / 0.028 + 0.014);
-        pos.push(Math.sin(th) * r, y,
-          Math.cos(th) * r * 0.97 - 0.008 - 0.04 * smoothF(0.1, 0.45, y));
+        // 縦の毛束の溝は浅くする。深いと変に盛り上がって見える。
+        const groove = 1 - 0.015 * (0.5 + 0.5 * Math.cos(th * 12))
+          * smooth01((0.12 - y) / 0.3);
+        const r = scaleAtY(y) * groove;
+        // 前髪も含め、上部は頭の表面に沿わせて前に突き出させない。
+        pos.push(Math.sin(th) * hairR.x * r,
+          y,
+          Math.cos(th) * hairR.z * r - 0.01);
       }
     }
     for (let i = 0; i < NA; i++) for (let j = 0; j < NV; j++) {
-      const a2 = i * (NV + 1) + j, b2 = a2 + NV + 1;
-      idx.push(a2, b2, a2 + 1, b2, b2 + 1, a2 + 1);
+      const p = i * (NV + 1) + j, q = p + NV + 1;
+      idx.push(p, q, p + 1, q, q + 1, p + 1);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -2676,7 +2438,7 @@ function buildAvatar(cfg) {
       // 耳の上端 (y=0.07) のすぐ下で、もみあげ付近の髪の毛先
       // (y≈0.01) より上まで髪本体へ重なるため、髪から伸びて見える。
       // 前後は耳の前面 (z=0.11) に接する z=0.115 に置く。
-      burn.position.set(sx * 0.29, 0.03 - len / 2, 0.10);
+      burn.position.set(sx * 0.41, 0.06 - len / 2, 0.115);
       head.add(burn);
     }
   }
@@ -2710,208 +2472,174 @@ function buildAvatar(cfg) {
     geo.setIndex(idx); geo.computeVertexNormals();
     head.add(new THREE.Mesh(geo, hairMat));
   };
-  if (hs === 'bun') {
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), hairMat);
-    bun.position.set(0, 0.48, -0.13); bun.scale.set(1, 0.88, 1); head.add(bun);
-    const tie = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.035, 10, 20), mat('#e07856'));
-    tie.position.set(0, 0.39, -0.15); tie.rotation.x = 0.7; head.add(tie);
-  } else if (hs === 'sidetail') {
-    hairTail([[0.31, 0.24, -0.04], [0.48, 0.12, -0.02], [0.52, -0.3, 0.02],
-      [0.47, -0.72, 0.04], [0.42, -0.98, 0.05]], 0.15, 0.42);
-    const tie = new THREE.Mesh(new THREE.SphereGeometry(0.08, 14, 12), mat('#4a9eb8'));
-    tie.scale.set(1, 0.82, 1); tie.position.set(0.37, 0.22, -0.03); head.add(tie);
-  } else if (hs === 'twin') {
+  if (hs === 'twin') {
     for (const sx of [-1, 1]) {
       // 結び目は頭の横上。そこから外へ膨らんで、頬の横を通って落ちる。
-      hairTail([[sx * 0.30, 0.30, -0.03], [sx * 0.47, 0.22, -0.04],
-        [sx * 0.53, -0.08, -0.02], [sx * 0.51, -0.48, 0.0],
-        [sx * 0.46, -0.86, 0.02], [sx * 0.43, -1.08, 0.03]], 0.16, 0.42);
+      hairTail([[sx * 0.36, 0.30, -0.03], [sx * 0.55, 0.22, -0.04],
+        [sx * 0.62, -0.08, -0.02], [sx * 0.60, -0.48, 0.0],
+        [sx * 0.54, -0.86, 0.02], [sx * 0.50, -1.08, 0.03]], 0.17, 0.42);
       const tie = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), mat('#e07856'));
-      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.36, 0.27, -0.03); head.add(tie);
+      tie.scale.set(1, 0.82, 1); tie.position.set(sx * 0.43, 0.27, -0.03); head.add(tie);
     }
   } else if (hs === 'ponytail') {
     // 結び目で細く絞り、そこから下で膨らんで垂れる。後頭部から太く生やさない。
-    hairTail([[0, 0.40, -0.26], [0, 0.38, -0.42], [0, 0.28, -0.52],
-      [0, 0.02, -0.57], [0, -0.38, -0.53], [0, -0.72, -0.46], [0, -0.94, -0.41]], 0.17, 0.34);
+    hairTail([[0, 0.42, -0.30], [0, 0.40, -0.47], [0, 0.30, -0.58],
+      [0, 0.02, -0.64], [0, -0.38, -0.60], [0, -0.72, -0.52], [0, -0.94, -0.46]], 0.185, 0.34);
     const tie = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.038, 10, 20), mat('#4a7a9e'));
-    tie.position.set(0, 0.38, -0.42); tie.rotation.x = 0.45; head.add(tie);
+    tie.position.set(0, 0.40, -0.47); tie.rotation.x = 0.45; head.add(tie);
   } else if (hs === 'mohawk') {
     for (let i = 0; i < 5; i++) {
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.34, 12), hairMat);
-      spike.position.set(0, 0.50, -0.25 + i * 0.13); spike.rotation.x = -0.25 + i * 0.1;
+      spike.position.set(0, 0.54, -0.28 + i * 0.15); spike.rotation.x = -0.25 + i * 0.1;
       head.add(spike);
     }
   }
-  // 装備は部位ごとに独立 (頭・眼鏡・耳・首・持ち物を併用できる)。
-  // 位置は新しい頭・耳・首に合わせ、浮かせない。
-  const acc = cfg.headAccessory || 'none';
-  const accEye = cfg.eyewear || 'none';
-  const accEar = cfg.earAccessory || 'none';
-  const accNeck = cfg.neckAccessory || 'none';
-  const accCarry = cfg.carryAccessory || 'none';
+  // 頭アクセサリ: 髪の上部 (楕円 0.455/0.43/0.44) に沿わせ、浮かせない。
+  const acc = cfg.accessory || 'none';
   if (acc === 'bunnyWhite' || acc === 'bunnyPink') {
     const c = acc === 'bunnyWhite' ? '#ffffff' : '#f7a8c4';
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.026, 8, 24, Math.PI), mat(c));
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.03, 8, 24, Math.PI), mat(c));
     band.position.y = 0.02; band.scale.set(1.08, 1.02, 1); head.add(band);
     for (const sx of [-1, 1]) {
-      const earG = new THREE.Group(); earG.position.set(sx * 0.17, 0.34, 0); earG.rotation.z = sx * -0.14;
+      const earG = new THREE.Group(); earG.position.set(sx * 0.2, 0.36, 0); earG.rotation.z = sx * -0.14;
       const outer = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.34, 6, 12), mat(c));
       outer.position.y = 0.26; outer.scale.z = 0.45; earG.add(outer);
       const inner = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.24, 6, 10), mat('#f7c8d8'));
       inner.position.set(0, 0.26, 0.035); inner.scale.z = 0.4; earG.add(inner);
       head.add(earG);
     }
-  }
-  if (acc === 'catEars') {
+  } else if (acc === 'catEars') {
     for (const sx of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.28, 4), mat(hair));
-      ear.scale.z = 0.55;
-      ear.position.set(sx * 0.21, 0.46, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.3, 4), mat(hair));
+      ear.position.set(sx * 0.27, 0.43, 0); ear.rotation.y = Math.PI / 4; ear.rotation.z = sx * -0.15;
       head.add(ear);
       const inner = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 4), mat('#f7c8d8'));
-      inner.position.set(sx * 0.21, 0.44, 0.045); inner.scale.z = 0.5; inner.rotation.y = Math.PI / 4; head.add(inner);
+      inner.position.set(sx * 0.27, 0.41, 0.07); inner.rotation.y = Math.PI / 4; head.add(inner);
     }
-  }
-  if (acc === 'crown') {
+  } else if (acc === 'crown') {
     const crownMat = mat('#f2c94c', { metalness: 0.65, roughness: 0.3 });
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.23, 0.15, 18, 1, true),
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.16, 18, 1, true),
       new THREE.MeshStandardMaterial({ color: '#f2c94c', metalness: 0.65, roughness: 0.3, side: THREE.DoubleSide }));
-    band.position.y = 0.38; band.rotation.z = 0.1; head.add(band);
+    band.position.y = 0.40; band.rotation.z = 0.1; head.add(band);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const spike = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 6), crownMat);
-      spike.position.set(Math.sin(a) * 0.21, 0.50, Math.cos(a) * 0.21); head.add(spike);
+      spike.position.set(Math.sin(a) * 0.26, 0.53, Math.cos(a) * 0.26); head.add(spike);
     }
     const gem = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 8), mat('#c94f6d', { roughness: 0.2 }));
-    gem.position.set(0.025, 0.38, 0.23); head.add(gem);
+    gem.position.set(0.03, 0.40, 0.28); head.add(gem);
   }
-  if (acc === 'cap') {
-    const capMat = mat(cfg.topColor);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.365, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), capMat);
-    dome.scale.set(1, 0.82, 0.98); dome.position.y = 0.1; head.add(dome);
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.035, 20, 1, false, -0.9, 1.8),
-      mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.82).getHexString()));
-    brim.position.set(0, 0.15, 0.27); brim.rotation.x = 0.12; brim.scale.set(1, 1, 1.25); head.add(brim);
-    const button = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), capMat);
-    button.position.y = 0.42; head.add(button);
+
+  // 独立装備は元のまん丸モデルの表面位置へ合わせる。
+  const accHead = cfg.headAccessory || 'none';
+  if (accHead === 'cap' || accHead === 'strawHat' || accHead === 'knitHat') {
+    const hatColor = accHead === 'strawHat' ? '#e8d29a' : cfg.topColor;
+    if (accHead === 'strawHat') {
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.70, 0.04, 28), mat(hatColor));
+      brim.position.y = 0.24; brim.rotation.z = 0.04; head.add(brim);
+    }
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.455, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.55), mat(hatColor));
+    dome.scale.set(1, 0.86, 0.97); dome.position.y = 0.13; head.add(dome);
+    if (accHead === 'cap') {
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.47, 0.04, 20, 1, false, -0.9, 1.8), mat(hatColor));
+      brim.position.set(0, 0.19, 0.34); brim.rotation.x = 0.10; brim.scale.z = 1.2; head.add(brim);
+    }
+    if (accHead === 'knitHat') {
+      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.455, 0.465, 0.15, 24, 1, true),
+        mat(hatColor, { side: THREE.DoubleSide }));
+      band.position.y = 0.17; band.scale.z = 0.96; head.add(band);
+      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.12, 14, 12), mat('#ffffff'));
+      pom.position.y = 0.55; head.add(pom);
+    }
   }
-  if (acc === 'strawHat') {
-    const straw = mat('#e8d29a');
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.58, 0.035, 28), straw);
-    brim.position.y = 0.2; brim.rotation.z = 0.05; head.add(brim);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.355, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.55), straw);
-    dome.scale.set(1, 0.8, 0.98); dome.position.y = 0.18; head.add(dome);
-    const ribbonBand = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.365, 0.09, 24, 1, true),
-      mat(cfg.bottomColor, { side: THREE.DoubleSide }));
-    ribbonBand.position.y = 0.24; head.add(ribbonBand);
-  }
-  if (acc === 'knitHat') {
-    const knit = mat(cfg.topColor);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.375, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), knit);
-    dome.scale.set(1, 0.9, 0.98); dome.position.y = 0.08; head.add(dome);
-    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.365, 0.375, 0.14, 24, 1, true),
-      mat('#' + new THREE.Color(cfg.topColor).multiplyScalar(0.82).getHexString(),
-        { side: THREE.DoubleSide }));
-    band.position.y = 0.14; band.scale.z = 0.96; head.add(band);
-    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 12), mat('#ffffff'));
-    pom.position.y = 0.46; head.add(pom);
-  }
-  if (acc === 'ribbon') {
+  if (accHead === 'ribbon') {
     for (const sx of [-1, 1]) {
       const loop = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), mat('#c94f6d'));
-      loop.scale.set(0.17, 0.1, 0.05);
-      loop.position.set(sx * 0.15, 0.42, 0.15);
+      loop.scale.set(0.19, 0.11, 0.055);
+      loop.position.set(sx * 0.17, 0.48, 0.18);
       loop.rotation.z = sx * 0.4; loop.rotation.y = sx * -0.3; head.add(loop);
-      const tail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.2, 0.025), mat('#c94f6d'));
-      tail.position.set(sx * 0.09, 0.27, 0.20); tail.rotation.z = sx * 0.25; head.add(tail);
     }
-    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.065, 12, 10), mat('#a83a58'));
-    knot.position.set(0, 0.42, 0.19); head.add(knot);
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 10), mat('#a83a58'));
+    knot.position.set(0, 0.48, 0.22); head.add(knot);
   }
-  if (acc === 'flower') {
-    const center = new THREE.Vector3(0.28, 0.28, 0.21);
+  if (accHead === 'flower') {
+    const center = new THREE.Vector3(0.34, 0.32, 0.27);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const petal = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mat('#f7a8c4'));
-      petal.scale.set(0.075, 0.05, 0.03);
-      petal.position.set(center.x + Math.cos(a) * 0.085, center.y + Math.sin(a) * 0.085, center.z);
+      petal.scale.set(0.085, 0.055, 0.035);
+      petal.position.set(center.x + Math.cos(a) * 0.095, center.y + Math.sin(a) * 0.095, center.z);
       petal.rotation.z = a; head.add(petal);
     }
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10), mat('#ffd166'));
-    core.position.copy(center).z += 0.03; head.add(core);
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), mat('#ffd166'));
+    core.position.copy(center); core.position.z += 0.035; head.add(core);
   }
-  if (accEye === 'glasses' || accEye === 'sunglasses') {
-    const frameColor = accEye === 'glasses' ? '#3a3a44' : '#22222a';
+  if (accHead === 'headphones') {
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.445, 0.035, 10, 28, Math.PI), mat('#3a3a44'));
+    band.position.y = 0.04; head.add(band);
     for (const sx of [-1, 1]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.013, 8, 24), mat(frameColor));
-      ring.position.set(sx * face.eyeX * 0.88, 0.055 + face.eyeY, surfaceZ(sx * face.eyeX * 0.88, 0.045 + face.eyeY) + 0.045);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.10, 18), mat(cfg.topColor));
+      cup.rotation.z = Math.PI / 2;
+      cup.position.set(sx * 0.435, -0.02, 0.01); head.add(cup);
+    }
+  }
+  if (cfg.eyewear === 'glasses' || cfg.eyewear === 'sunglasses') {
+    const frameColor = cfg.eyewear === 'glasses' ? '#3a3a44' : '#22222a';
+    for (const sx of [-1, 1]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.015, 8, 24), mat(frameColor));
+      ring.position.set(sx * face.eyeX, face.eyeY + 0.01, surfaceZ(sx * face.eyeX, face.eyeY) + 0.025);
       head.add(ring);
-      if (accEye === 'sunglasses') {
-        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.08, 24),
+      if (cfg.eyewear === 'sunglasses') {
+        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.098, 24),
           new THREE.MeshStandardMaterial({ color: '#2a3444', roughness: 0.15, transparent: true, opacity: 0.82 }));
-        lens.position.copy(ring.position); lens.position.z -= 0.005; head.add(lens);
+        lens.position.copy(ring.position); lens.position.z -= 0.006; head.add(lens);
       }
-      const temple = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.42, 6), mat(frameColor));
+      const temple = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.46, 6), mat(frameColor));
       temple.rotation.x = Math.PI / 2;
-      temple.position.set(sx * 0.225, 0.095 + face.eyeY, 0.13);
+      temple.position.set(sx * 0.27, face.eyeY + 0.055, 0.16);
       head.add(temple);
     }
-    const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.12, 6), mat(frameColor));
+    const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.13, 6), mat(frameColor));
     bridge.rotation.z = Math.PI / 2;
-    bridge.position.set(0, 0.095 + face.eyeY, surfaceZ(0, 0.09) + 0.04);
+    bridge.position.set(0, face.eyeY + 0.045, surfaceZ(0, face.eyeY + 0.04) + 0.02);
     head.add(bridge);
   }
-  if (accEar === 'earrings') {
+  if (cfg.earAccessory === 'earrings') {
     for (const sx of [-1, 1]) {
-      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 10),
+      const drop = new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 10),
         mat('#c9a24d', { metalness: 0.65, roughness: 0.3 }));
       drop.scale.set(0.8, 1.35, 0.8);
-      drop.position.set(sx * 0.32, -0.13, -0.01); head.add(drop);
-      const stud = new THREE.Mesh(new THREE.SphereGeometry(0.025, 10, 8), mat('#f7a8c4'));
-      stud.position.set(sx * 0.32, -0.075, -0.01); head.add(stud);
+      drop.position.set(sx * 0.44, -0.16, 0.02); head.add(drop);
     }
   }
-  if (accNeck === 'necklace') {
-    const chain = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.013, 8, 28),
+  if (cfg.neckAccessory === 'necklace') {
+    const chain = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.014, 8, 28),
       mat('#c9a24d', { metalness: 0.65, roughness: 0.3 }));
     chain.rotation.x = Math.PI / 2 - 0.42;
-    chain.position.set(0, -0.30, 0.08); head.add(chain);
-    const pendant = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), mat('#c94f6d', { roughness: 0.25 }));
+    chain.position.set(0, -0.38, 0.10); head.add(chain);
+    const pendant = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), mat('#c94f6d', { roughness: 0.25 }));
     pendant.scale.set(0.85, 1.15, 0.55);
-    pendant.position.set(0, -0.43, 0.24); head.add(pendant);
+    pendant.position.set(0, -0.52, 0.29); head.add(pendant);
   }
-  if (accCarry === 'bag') {
+  if (cfg.carryAccessory === 'bag') {
     const strapCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.24, 1.0, 0.12), new THREE.Vector3(-0.05, 0.82, 0.3),
-      new THREE.Vector3(0.18, 0.66, 0.28), new THREE.Vector3(0.34, 0.6, 0.1)]);
+      new THREE.Vector3(-0.24, 1.0, 0.12), new THREE.Vector3(-0.05, 0.82, 0.32),
+      new THREE.Vector3(0.18, 0.66, 0.30), new THREE.Vector3(0.34, 0.60, 0.10)]);
     g.add(new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 20, 0.025, 8), mat('#8a6544')));
-    const bagBody = box(0.34, 0.3, 0.14, cfg.bottomColor, 0.4, 0.46, 0.08);
+    const bagBody = box(0.34, 0.30, 0.14, cfg.bottomColor, 0.40, 0.46, 0.08);
     bagBody.rotation.z = -0.08; g.add(bagBody);
     const flap = box(0.35, 0.13, 0.15,
-      '#' + new THREE.Color(cfg.bottomColor).multiplyScalar(0.82).getHexString(), 0.4, 0.58, 0.08);
+      '#' + new THREE.Color(cfg.bottomColor).multiplyScalar(0.82).getHexString(), 0.40, 0.58, 0.08);
     flap.rotation.z = -0.08; g.add(flap);
-    const clasp = box(0.07, 0.05, 0.03, '#c9a24d', 0.4, 0.52, 0.17);
-    g.add(clasp);
-  }
-  if (acc === 'headphones') {
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.032, 10, 28, Math.PI), mat('#3a3a44'));
-    band.position.y = 0.04; band.scale.set(1, 1.02, 1); head.add(band);
-    for (const sx of [-1, 1]) {
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.09, 18), mat(cfg.topColor));
-      cup.rotation.z = Math.PI / 2;
-      cup.position.set(sx * 0.345, -0.02, -0.01); head.add(cup);
-      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.1, 18), mat('#2a2a33'));
-      pad.rotation.z = Math.PI / 2;
-      pad.position.set(sx * 0.335, -0.02, -0.01); head.add(pad);
-    }
   }
   g.add(head);
   const plate = makeNameplate(cfg);
   if (plate) g.add(plate);
-  g.userData.parts = { legL, legR, shinL, shinR, armL, armR, foreL: foreLRef, foreR: foreRRef, head, skirt: skirtMesh };
+  g.userData.parts = { legL, legR, shinL, shinR, armL, armR, head, skirt: skirtMesh };
   g.scale.setScalar(clamp(Number(cfg.heightScale) || 1, 0.92, 1.08));
   return g;
 }
+
 const emoteMarkTextures = new Map();
 function emoteMarkSprite(id) {
   const def = emoteById(id);
@@ -3067,7 +2795,7 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     }
   }
   if (avatar.userData.mark) {
-    avatar.userData.mark.position.y = 2.32 + Math.sin(t * 3.2) * 0.045;
+    avatar.userData.mark.position.y = 2.46 + Math.sin(t * 3.2) * 0.045;
   }
 }
 

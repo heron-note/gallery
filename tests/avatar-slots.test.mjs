@@ -1,5 +1,5 @@
 // 部位別装備の併用・旧accessory移行・未知ID、プレビュー固定、
-// 自然な頭造形 (顎・鼻筋) の確認。
+// 元のまん丸モデル (丸い頭・小さな鼻・単純な髪) の確認。
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import {
@@ -44,12 +44,12 @@ for (const slot of ['headAccessory', 'eyewear', 'earAccessory',
   'neckAccessory', 'carryAccessory']) {
   assert.ok(app.includes("'" + slot + "'"), slot + ' in picker');
 }
-// 頭造形: 顎ライン・鼻筋・首へのつながりがコードにある
-assert.match(app, /naturalHeadGeometry/);
-assert.match(app, /顎ライン/);
-assert.match(app, /鼻筋/);
-assert.match(app, /taperedTubeGeo/);
-assert.match(app, /TORSO_PROFILE/);
-// 旧の球頭・円柱胴に戻っていない
-assert.ok(!app.includes('SphereGeometry(0.42, 24, 20)'));
+// 通常表示は悪化前のまん丸モデル: 丸い頭、顔中心の小さな鼻、
+// 前髪から横・後ろへ一続きの単純な髪。悪化後の自然造形層は残さない。
+assert.match(app, /SphereGeometry\(0\.42, 24, 20\)/);
+assert.match(app, /onFace\(nose, 0, -0\.045, -0\.006\)/);
+assert.match(app, /hairShell\(\);/);
+assert.ok(!app.includes('naturalHeadGeometry'));
+assert.ok(!app.includes('taperedTubeGeo'));
+assert.ok(!app.includes('TORSO_PROFILE'));
 console.log('avatar-slots tests passed');
