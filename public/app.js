@@ -6333,40 +6333,44 @@ function updateNpcs(dt, t) {
    位置はサーバー時刻から決まる決定論的な巡回で、全員の画面で同じ場所。
    DBには書き込まない。生成は初期表示の後に順次ロードへ積む。 */
 function omochiBodyGeometry() {
-  // デザイン画どおり高さと幅がほぼ同じ丸い体にし、底の左右だけを
-  // 同じ表面のまま下へ膨らませて足にする。体を持ち上げて下に
-  // 別部品の球を置く形にはせず、輪郭が足まで一続きにつながる。
+  // デザイン画どおり高さと幅がほぼ同じ丸い体。底は足の付け根より
+  // 少し上まで持ち上げ、左右の短い足が底から見えるようにする。
+  // 一体形状の凹みだけでは裏面輪郭が谷間を埋めて足が見えなくなるため、
+  // 足は体の底へ深く重ねた短い突起として輪郭まで出す。
   const prof = [
-    [0.001, 0.12], [0.10, 0.115], [0.20, 0.112], [0.30, 0.125],
-    [0.38, 0.17], [0.435, 0.27], [0.46, 0.42], [0.455, 0.58],
+    [0.001, 0.115], [0.10, 0.11], [0.20, 0.105], [0.30, 0.125],
+    [0.38, 0.18], [0.435, 0.28], [0.46, 0.42], [0.455, 0.58],
     [0.42, 0.75], [0.35, 0.88], [0.23, 0.97], [0.001, 1.01],
   ];
   const spline = new THREE.SplineCurve(
     prof.map(([x, y]) => new THREE.Vector2(x, y)));
   const geo = new THREE.LatheGeometry(spline.getPoints(64), 72);
-  const pos0 = geo.attributes.position;
-  for (let i = 0; i < pos0.count; i++) {
-    const x = pos0.getX(i), y = pos0.getY(i), z = pos0.getZ(i);
-    const d = Math.hypot((Math.abs(x) - 0.22) / 0.14, z / 0.22);
-    const lobe = THREE.MathUtils.smoothstep(1 - d, 0, 0.65);
-    const bottom = THREE.MathUtils.clamp((0.30 - y) / 0.18, 0, 1);
-    pos0.setY(i, y - 0.105 * lobe * bottom * bottom);
-  }
   geo.computeVertexNormals();
-  // 下部と足だけ青灰色へ寄せる。別メッシュを重ねない。
+  // 下部だけ青灰色へ寄せる。
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   const white = new THREE.Color('#ffffff');
-  const shade = new THREE.Color('#b9c9cf');
+  const shade = new THREE.Color('#aebfca');
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    const k = THREE.MathUtils.clamp((0.24 - y) / 0.20, 0, 1);
-    c.copy(white).lerp(shade, k * 0.72);
+    const k = THREE.MathUtils.clamp((0.27 - y) / 0.20, 0, 1);
+    c.copy(white).lerp(shade, k * 0.82);
     colors.set([c.r, c.g, c.b], i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geo;
+}
+function omochiFootGeometry() {
+  // 球ではなく、側面がほぼ真っすぐで底が丸く平らな短い突起。
+  // 上部は体の底へ入り、見える部分だけがデザイン画の足になる。
+  const prof = [
+    [0.001, 0.0], [0.045, 0.004], [0.066, 0.025], [0.073, 0.06],
+    [0.072, 0.10], [0.062, 0.14], [0.04, 0.17], [0.001, 0.18],
+  ];
+  const spline = new THREE.SplineCurve(
+    prof.map(([x, y]) => new THREE.Vector2(x, y)));
+  return new THREE.LatheGeometry(spline.getPoints(28), 36);
 }
 function walkerBodyGeometry(kind) {
   if (kind === 'omochi') return omochiBodyGeometry();
@@ -6445,21 +6449,33 @@ function buildWalker(kind, bodyColor) {
     armOutline.scale.setScalar(1.18);
     armOutline.name = arm.name + 'Outline';
     g.add(armOutline);
-    // おもちさんの足は一体形状の輪郭に含まれているため、別部品は置かない。
-    if (kind === 'marshmallow') {
-      const foot = new THREE.Mesh(new THREE.SphereGeometry(0.105, 16, 12),
-        bodyMat);
-      foot.position.set(side * 0.235, 0.07, 0);
-      foot.scale.set(0.72, 0.72, 0.84);
-      foot.castShadow = true;
-      foot.name = side < 0 ? 'footL' : 'footR';
-      g.add(foot);
-      const footOutline = new THREE.Mesh(foot.geometry, outline.material);
-      footOutline.position.copy(foot.position);
-      footOutline.scale.set(0.84, 0.82, 0.96);
-      footOutline.name = foot.name + 'Outline';
-      g.add(footOutline);
-    }
+    // 足は腰の下、前後中心に置く短い突起。上部を体の底へ深く重ね、
+    // 下部だけが輪郭と青灰色の陰影で見える。前に突き出さない。
+    const footMat = kind === 'omochi'
+      ? new THREE.MeshStandardMaterial({
+        color: '#c3d3da', roughness: 0.9, metalness: 0,
+      })
+      : bodyMat;
+    const foot = new THREE.Mesh(kind === 'omochi'
+      ? omochiFootGeometry()
+      : new THREE.SphereGeometry(0.105, 20, 14), footMat);
+    const footY = kind === 'omochi' ? 0.0 : 0.07;
+    foot.position.set(side * (kind === 'omochi' ? 0.20 : 0.235), footY, 0);
+    foot.scale.set(kind === 'omochi' ? 1 : 0.72,
+      kind === 'omochi' ? 1 : 0.72,
+      kind === 'omochi' ? 1.12 : 0.84);
+    foot.castShadow = true;
+    foot.name = side < 0 ? 'footL' : 'footR';
+    foot.userData.baseY = footY;
+    g.add(foot);
+    const footOutline = new THREE.Mesh(foot.geometry, outline.material);
+    footOutline.position.copy(foot.position);
+    footOutline.scale.set(kind === 'omochi' ? 1.16 : 0.84,
+      kind === 'omochi' ? 1.04 : 0.82,
+      kind === 'omochi' ? 1.26 : 0.96);
+    footOutline.name = foot.name + 'Outline';
+    footOutline.userData.baseY = footY;
+    g.add(footOutline);
   }
   // 小さな口 (弧)
   const mouth = new THREE.Mesh(
@@ -6546,7 +6562,7 @@ function updateWalkers(dt, t) {
       if (foot) {
         foot.position.z = at.moving
           ? Math.sin(at.phase) * 0.012 * sign : 0;
-        foot.position.y = 0.07 +
+        foot.position.y = (foot.userData.baseY ?? 0.07) +
           (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.012 : 0);
       }
     }

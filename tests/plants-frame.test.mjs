@@ -24,14 +24,17 @@ test('花は真上を向かず種類ごとに横・斜め下へ傾く', () => {
   assert.match(app, /stemTipOut/);
 });
 
-test('おもちさんは高さと幅がほぼ同じで足まで一体形状', () => {
+test('おもちさんは高さと幅がほぼ同じで底から足が見える', () => {
   assert.match(app, /function omochiBodyGeometry\(\)/);
-  assert.match(app, /底の左右だけを/);
-  assert.match(app, /同じ表面のまま下へ膨らませて足にする/);
-  assert.match(app, /Math\.abs\(x\) - 0\.22/);
+  assert.match(app, /左右の短い足が底から見える/);
+  assert.match(app, /裏面輪郭が谷間を埋めて足が見えなくなる/);
   assert.match(app, /vertexColors: kind === 'omochi'/);
-  assert.match(app, /おもちさんの足は一体形状の輪郭に含まれているため、別部品は置かない/);
-  assert.doesNotMatch(app, /const footMat = kind === 'omochi'/);
+  assert.match(app, /足は腰の下、前後中心に置く短い突起/);
+  assert.match(app, /side \* \(kind === 'omochi' \? 0\.20 : 0\.235\), footY, 0/);
+  assert.match(app, /function omochiFootGeometry\(\)/);
+  assert.match(app, /底が丸く平らな短い突起/);
+  assert.match(app, /color: '#c3d3da'/);
+  assert.match(app, /foot\.userData\.baseY = footY/);
 });
 
 test('移動中は順次ロード予算を絞り、フレーム計測を持つ', () => {
