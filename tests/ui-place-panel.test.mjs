@@ -136,6 +136,14 @@ assert.ok(app.includes('priority: PRIORITY.bootstrap, label: \'アバターの�
   'サンプル画像は最優先で出す');
 assert.ok(app.includes('if (!avatarSettingsOpen) renderer.render(scene, camera)'),
   '設定中は裏側の描画よりプレビューを優先する');
+assert.ok(app.includes('まず設定画面自体を描画させる'),
+  'キャラメイク画面はプレビュー生成で開く前に止めない');
+assert.ok(!app.includes('assetQueue.pump(IS_MOBILE ? 10 : 14'),
+  '開くときにサンプル画像をまとめて同期生成しない');
+assert.ok(app.includes('次の描画フレームや裏側の読み込みを待たず、その場で視点を変える'),
+  '一人称切り替えは押したらすぐ効く');
+assert.ok(css.includes('button{touch-action:manipulation}'),
+  'スマホ・タブレットでボタン操作を遅らせない');
 
 console.log('ui-place-panel tests passed');
 
