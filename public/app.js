@@ -7499,12 +7499,23 @@ $('btnPlaceSettings').addEventListener('click', () => {
 });
 
 /* ---------------- モーダル基盤 ---------------- */
+// 取得待ちの画面が、閉じられた後や別の画面に移った後に勝手に
+// 出てこないよう、表示のたびに世代を進める。先に読み込み中の
+// 画面を出し、取得後に差し替える入口は、差し替え前に世代が
+// 同じで画面が開いたままか確かめる。
+let modalGeneration = 0;
 function openModal(title, html) {
+  modalGeneration += 1;
   $('modalTitle').textContent = title;
   $('modalBody').innerHTML = html;
   $('modalOverlay').classList.remove('hidden');
+  return modalGeneration;
+}
+function modalStillCurrent(generation) {
+  return generation === modalGeneration && modalIsOpen();
 }
 function closeModal() {
+  modalGeneration += 1;
   placeMenuOpen = false;
   if (avatarSettingsOpen) setAvatarSettingsFocus(false);
   $('modalOverlay').classList.add('hidden');
@@ -7619,20 +7630,53 @@ function readFileAsDataUrl(file, maxBytes, label) {
 }
 
 async function openEdit(kind, id, editFloor) {
-  // 編集前にアップロード素材の本体を取得する (本体なしで保存して消さない)
-  if (canEditSpace(kind, id)) {
-    await ensureFullSpace(kind, id, PRIORITY.operation);
-  }
-  const data = spaceData(kind, id);
-  if (!data) return;
   const floor = kind === 'room'
     ? clamp(Math.trunc(editFloor) || 1, 1, MAX_BUILDING_FLOORS) : 1;
-  const fd = kind === 'room' ? floorDataOf(data, floor) : data;
   if (!canEditSpace(kind, id)) {
     toast(kind === 'room' ? 'この家を編集する権限がありません' : 'この屋台を編集する権限がありません');
     if (!authUser) openLogin();
     return;
   }
+  const editTitle = (kind === 'room'
+    ? '家' + id + (floor > 1 ? ' ' + floor + 'F' : '') : '屋台') + ' の編集';
+  // 押したらまず画面を出す。取得が終わるまで無反応にしない。
+  // 読み込み中は保存できる欄自体を出さないので、本体なしのまま
+  // 保存して素材を消すこともない。
+  placeMenuOpen = false;
+  const generation = openModal(editTitle,
+    '<p class="muted">展示や曲の内容を読み込んでいます…</p>');
+  // 編集前にアップロード素材の本体を取得する (本体なしで保存して消さない)
+  const spaceKey = kind + ':' + id;
+  const heavyBefore = spaceHasHeavyClient(spaceData(kind, id));
+  const loadedBefore = fullSpaceLoaded.has(spaceKey);
+  try {
+    await ensureFullSpace(kind, id, PRIORITY.operation);
+  } catch (e) { /* 下の取得可否の判定で失敗として出す */ }
+  // 読み込み中に閉じられた・別の画面へ移った場合は、後から
+  // 編集画面を勝手に出さない。
+  if (!modalStillCurrent(generation)) return;
+  if (!canEditSpace(kind, id)) {
+    closeModal();
+    toast(kind === 'room' ? 'この家を編集する権限がありません' : 'この屋台を編集する権限がありません');
+    if (!authUser) openLogin();
+    return;
+  }
+  const data = spaceData(kind, id);
+  // 本体が要るのに取得できていない場合は、保存欄を出さずに
+  // 失敗を伝える (本体なしで保存して素材を消さない)。
+  // 取得済みの家は保存後の再表示でも本体を取り直さないため、
+  // その場合は従来どおり編集欄を出す。
+  if (!data || (heavyBefore && !loadedBefore &&
+      !fullSpaceLoaded.has(spaceKey))) {
+    openModal(editTitle,
+      '<p>内容を読み込めませんでした。通信の状態を確かめて、' +
+      'もう一度開いてください。</p>' +
+      '<div class="btn-row"><button class="btn primary" ' +
+      'id="editLoadClose">閉じる</button></div>');
+    $('editLoadClose').addEventListener('click', closeModal);
+    return;
+  }
+  const fd = kind === 'room' ? floorDataOf(data, floor) : data;
   // アップロード結果を保持する作業コピー
   const draft = JSON.parse(JSON.stringify(data));
   draft.building = normalizeBuilding(draft.building);
@@ -7831,8 +7875,7 @@ async function openEdit(kind, id, editFloor) {
   html += '<div class="btn-row"><button type="submit" class="btn primary">保存する</button>' +
     (isRoom && data.occupied ? '<button type="button" class="btn" id="editCopyLink">家直リンクをコピー</button>' : '') +
     '</div></form>';
-  openModal((isRoom ? '家' + id + (floor > 1 ? ' ' + floor + 'F' : '') : '屋台') +
-    ' の編集', html);
+  openModal(editTitle, html);
 
   const form = $('editForm');
   // バルコニーは2階以上、屋上テラスは平面型屋根のときだけ選べる。
@@ -9852,6 +9895,7 @@ async function loadAuditLog(page) {
 
 /* ---- ログイン画面 ---- */
 async function openLogin() {
+  placeMenuOpen = false;
   if (followMode.active) {
     openModal('追従中',
       '<p>別の端末でログインしたため、この端末は追従・録画モードです。</p>' +
@@ -9985,9 +10029,10 @@ async function openLogin() {
     });
     return;
   }
-  let cfg = {};
-  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
-  openModal('ログイン',
+  // 押したらまず画面を出す。ほかのログイン方法の有無を確かめる
+  // 取得が終わるまで、画面自体を待たせない。ID・パスワード欄は
+  // 先に出し、取得後は下の欄だけを差し替える (入力中でも消えない)。
+  const generation = openModal('ログイン',
     '<p class="muted">ログインしなくても展示室は閲覧できます。' +
     'Googleログインすると地図から空き家を選んで持てます。</p>' +
     '<h3>ID・パスワードでログイン</h3>' +
@@ -9995,17 +10040,10 @@ async function openLogin() {
     '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
     '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
-    (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
-      '<p class="muted">Googleログインするとアカウントが作られ、空き家を選んで持てます。' +
-      'メールアドレスは保存も表示もされません。</p>' : '') +
+    '<div id="loginOtherMethods">' +
+    '<p class="muted">ほかのログイン方法を読み込んでいます…</p></div>' +
     '<p class="muted"><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
-    '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>' +
-    (cfg.facebookConfigured
-      ? '<h3>Facebookでログイン</h3><div class="btn-row">' +
-        '<button class="btn" id="facebookBtn">Facebookでログイン</button></div>' +
-        '<p class="muted">Facebookログインでも空き家を選んで持てます。' +
-        'メールアドレスや実名は取得も保存もされません。</p>' : '') +
-    (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : ''));
+    '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>');
   $('passwordLoginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -10016,6 +10054,22 @@ async function openLogin() {
       if (!state.avatar.nameCustom && !(authUser && authUser.needsHouse)) openNamePrompt();
     }
   });
+  let cfg = {};
+  try { cfg = await (await fetch('/api/config')).json(); } catch (e) { cfg = {}; }
+  // 読み込み中に閉じられた・別の画面へ移った場合は触らない。
+  if (!modalStillCurrent(generation)) return;
+  const other = $('loginOtherMethods');
+  if (!other) return;
+  other.innerHTML =
+    (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
+      '<p class="muted">Googleログインするとアカウントが作られ、空き家を選んで持てます。' +
+      'メールアドレスは保存も表示もされません。</p>' : '') +
+    (cfg.facebookConfigured
+      ? '<h3>Facebookでログイン</h3><div class="btn-row">' +
+        '<button class="btn" id="facebookBtn">Facebookでログイン</button></div>' +
+        '<p class="muted">Facebookログインでも空き家を選んで持てます。' +
+        'メールアドレスや実名は取得も保存もされません。</p>' : '') +
+    (cfg.appleClientId ? '<div class="btn-row"><button class="btn" id="appleBtn">Appleでログイン</button></div>' : '');
   if (cfg.googleClientId) {
     renderGoogleButton($('googleBtn'), async (resp) => {
       if (await completeLogin('Google', resp.credential)) {
@@ -10039,12 +10093,33 @@ async function openLogin() {
 /* ---- 地図から空き家を選ぶ (Googleログイン後) ---- */
 async function openHouseMap() {
   if (!authUser || !authUser.sessionToken) { openLogin(); return; }
-  const { data } = await authApi('/api/profile', { action: 'house-map' });
-  if (!data.ok) { toast('空き家情報を取得できませんでした'); return; }
-  if (data.myRoomId) {
+  // 押したらまず画面を出す。取得が終わるまで無反応にしない。
+  placeMenuOpen = false;
+  const generation = openModal('地図から空き家を選ぶ',
+    '<p class="muted">空き家の情報を読み込んでいます…</p>');
+  let data = { ok: false };
+  try {
+    data = (await authApi('/api/profile', { action: 'house-map' })).data;
+  } catch (e) { data = { ok: false }; }
+  if (data.ok && data.myRoomId) {
     setAuthUser(Object.assign({}, authUser,
       { roomId: data.myRoomId, needsHouse: false }));
+    // 読み込み中に閉じられていたら、画面もお知らせも後から出さない。
+    if (!modalStillCurrent(generation)) return;
+    closeModal();
     toast('あなたの家は家' + data.myRoomId + 'です');
+    return;
+  }
+  // 読み込み中に閉じられた・別の画面へ移った場合は、後から
+  // 地図を勝手に出さない。
+  if (!modalStillCurrent(generation)) return;
+  if (!data.ok) {
+    openModal('地図から空き家を選ぶ',
+      '<p>空き家情報を取得できませんでした。通信の状態を確かめて、' +
+      'もう一度開いてください。</p>' +
+      '<div class="btn-row"><button class="btn primary" ' +
+      'id="houseMapClose">閉じる</button></div>');
+    $('houseMapClose').addEventListener('click', closeModal);
     return;
   }
   if (!data.vacantCount) {
