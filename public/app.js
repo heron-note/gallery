@@ -66,7 +66,7 @@ function finishBoot() {
   const overlay = document.getElementById('bootOverlay');
   if (overlay) {
     overlay.classList.add('done');
-    setTimeout(() => overlay.remove(), 600);
+    setTimeout(() => overlay.remove(), 180);
   }
   updateLoadChip();
 }
@@ -6333,14 +6333,14 @@ function updateNpcs(dt, t) {
    位置はサーバー時刻から決まる決定論的な巡回で、全員の画面で同じ場所。
    DBには書き込まない。生成は初期表示の後に順次ロードへ積む。 */
 function omochiBodyGeometry() {
-  // デザイン画どおり高さと幅がほぼ同じ丸い体。底は足の付け根より
-  // 少し上まで持ち上げ、左右の短い足が底から見えるようにする。
-  // 一体形状の凹みだけでは裏面輪郭が谷間を埋めて足が見えなくなるため、
-  // 足は体の底へ深く重ねた短い突起として輪郭まで出す。
+  // デザイン画どおり、高さと幅がほぼ同じ丸い体。体の底は足の付け根で
+  // 終わり、左右の短い足が底の輪郭から下へ見える。足を一体形状の
+  // 凹みだけで作ると裏面輪郭が谷間を埋めるため、足は別部品として
+  // 体の底へ深く重ね、輪郭線まで含めて実際に見える形にする。
   const prof = [
-    [0.001, 0.115], [0.10, 0.11], [0.20, 0.105], [0.30, 0.125],
-    [0.38, 0.18], [0.435, 0.28], [0.46, 0.42], [0.455, 0.58],
-    [0.42, 0.75], [0.35, 0.88], [0.23, 0.97], [0.001, 1.01],
+    [0.001, 0.150], [0.12, 0.145], [0.22, 0.150], [0.32, 0.180],
+    [0.40, 0.250], [0.45, 0.370], [0.465, 0.520], [0.455, 0.680],
+    [0.42, 0.820], [0.35, 0.930], [0.23, 1.000], [0.001, 1.035],
   ];
   const spline = new THREE.SplineCurve(
     prof.map(([x, y]) => new THREE.Vector2(x, y)));
@@ -6354,23 +6354,21 @@ function omochiBodyGeometry() {
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const y = pos.getY(i);
-    const k = THREE.MathUtils.clamp((0.27 - y) / 0.20, 0, 1);
-    c.copy(white).lerp(shade, k * 0.82);
+    const k = THREE.MathUtils.clamp((0.34 - y) / 0.22, 0, 1);
+    c.copy(white).lerp(shade, k * 0.78);
     colors.set([c.r, c.g, c.b], i * 3);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   return geo;
 }
-function omochiFootGeometry() {
-  // 球ではなく、側面がほぼ真っすぐで底が丸く平らな短い突起。
-  // 上部は体の底へ入り、見える部分だけがデザイン画の足になる。
-  const prof = [
-    [0.001, 0.0], [0.045, 0.004], [0.066, 0.025], [0.073, 0.06],
-    [0.072, 0.10], [0.062, 0.14], [0.04, 0.17], [0.001, 0.18],
-  ];
-  const spline = new THREE.SplineCurve(
-    prof.map(([x, y]) => new THREE.Vector2(x, y)));
-  return new THREE.LatheGeometry(spline.getPoints(28), 36);
+function omochiFacePart(mesh, side, x, y, bodyRadius) {
+  // 目とほっぺは、体の表面の内側へ少し埋めて付ける。中心を表面より
+  // 外へ置くと斜め・横から宙に浮いて見えるため、表面上の位置から
+  // 法線方向へ寄せ、部品の向きも体の曲面へ合わせる。
+  const z = Math.sqrt(Math.max(0, bodyRadius * bodyRadius - x * x)) - 0.008;
+  mesh.position.set(side * x, y, z);
+  mesh.rotation.y = side * Math.asin(x / bodyRadius);
+  return mesh;
 }
 function walkerBodyGeometry(kind) {
   if (kind === 'omochi') return omochiBodyGeometry();
@@ -6397,8 +6395,8 @@ function buildWalker(kind, bodyColor) {
   const outline = new THREE.Mesh(bodyGeo, new THREE.MeshBasicMaterial({
     color: '#303030', side: THREE.BackSide,
   }));
-  outline.scale.set(1.045, 1.03, 1.045);
-  outline.position.y = -0.008;
+  outline.scale.set(1.035, 1.025, 1.035);
+  outline.position.y = -0.006;
   g.add(outline);
   // おもちさんの下部の青灰色は一体形状の頂点色で出す。
   // マシュマロだけ底の陰を薄く重ねる。
@@ -6414,32 +6412,40 @@ function buildWalker(kind, bodyColor) {
     g.add(shade);
   }
   const dark = new THREE.MeshStandardMaterial({ color: '#303030', roughness: 0.6 });
-  // 点目
+  // 点目。おもちさんは体の表面へ埋めて付け、浮かせない。
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), dark);
-    eye.position.set(side * 0.155, 0.67,
-      kind === 'omochi' ? 0.452 : 0.475);
-    eye.scale.z = 0.55;
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), dark);
+    if (kind === 'omochi') {
+      omochiFacePart(eye, side, 0.155, 0.68, 0.455);
+      eye.scale.set(1, 1, 0.38);
+    } else {
+      eye.position.set(side * 0.155, 0.67, 0.44);
+      eye.scale.z = 0.55;
+    }
     g.add(eye);
-    // ピンクほっぺ
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10),
+    // ピンクほっぺ。表面へ沿わせ、横から離れて見えないようにする。
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 10),
       new THREE.MeshStandardMaterial({
-        color: '#f6c9d4', roughness: 1, transparent: true, opacity: 0.9,
+        color: '#f6c9d4', roughness: 1, transparent: true, opacity: 0.92,
       }));
-    cheek.position.set(side * (kind === 'omochi' ? 0.265 : 0.30), 0.57,
-      kind === 'omochi' ? 0.43 : 0.42);
-    cheek.scale.set(0.9, 0.55, kind === 'omochi' ? 0.16 : 0.28);
-    cheek.rotation.y = side * 0.5;
+    if (kind === 'omochi') {
+      omochiFacePart(cheek, side, 0.27, 0.575, 0.464);
+      cheek.scale.set(0.95, 0.55, 0.18);
+    } else {
+      cheek.position.set(side * 0.30, 0.57, 0.36);
+      cheek.scale.set(0.9, 0.55, 0.28);
+      cheek.rotation.y = side * 0.65;
+    }
     g.add(cheek);
     // 両脇の小さな手
     const armMat = new THREE.MeshStandardMaterial({
       color: bodyColor, roughness: 0.85, metalness: 0,
     });
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(
-      kind === 'omochi' ? 0.055 : 0.075,
-      kind === 'omochi' ? 0.09 : 0.14, 4, 10), armMat);
-    arm.position.set(side * (kind === 'omochi' ? 0.445 : 0.52), 0.45, 0.02);
-    arm.rotation.z = side * 0.36;
+      kind === 'omochi' ? 0.052 : 0.075,
+      kind === 'omochi' ? 0.085 : 0.14, 4, 10), armMat);
+    arm.position.set(side * (kind === 'omochi' ? 0.435 : 0.52), 0.45, 0.01);
+    arm.rotation.z = side * 0.28;
     arm.castShadow = true;
     arm.name = side < 0 ? 'armL' : 'armR';
     g.add(arm);
@@ -6450,29 +6456,29 @@ function buildWalker(kind, bodyColor) {
     armOutline.name = arm.name + 'Outline';
     g.add(armOutline);
     // 足は腰の下、前後中心に置く短い突起。上部を体の底へ深く重ね、
-    // 下部だけが輪郭と青灰色の陰影で見える。前に突き出さない。
+    // 下部と輪郭が地面の上へ実際に見える。前に突き出さない。
     const footMat = kind === 'omochi'
       ? new THREE.MeshStandardMaterial({
         color: '#c3d3da', roughness: 0.9, metalness: 0,
       })
       : bodyMat;
-    const foot = new THREE.Mesh(kind === 'omochi'
-      ? omochiFootGeometry()
-      : new THREE.SphereGeometry(0.105, 20, 14), footMat);
-    const footY = kind === 'omochi' ? 0.0 : 0.07;
-    foot.position.set(side * (kind === 'omochi' ? 0.20 : 0.235), footY, 0);
-    foot.scale.set(kind === 'omochi' ? 1 : 0.72,
-      kind === 'omochi' ? 1 : 0.72,
-      kind === 'omochi' ? 1.12 : 0.84);
+    const foot = new THREE.Mesh(
+      new THREE.SphereGeometry(kind === 'omochi' ? 0.078 : 0.105, 24, 16),
+      footMat);
+    const footY = kind === 'omochi' ? 0.078 : 0.07;
+    foot.position.set(side * (kind === 'omochi' ? 0.205 : 0.235), footY, 0);
+    foot.scale.set(kind === 'omochi' ? 1.08 : 0.72,
+      kind === 'omochi' ? 0.88 : 0.72,
+      kind === 'omochi' ? 1.18 : 0.84);
     foot.castShadow = true;
     foot.name = side < 0 ? 'footL' : 'footR';
     foot.userData.baseY = footY;
     g.add(foot);
     const footOutline = new THREE.Mesh(foot.geometry, outline.material);
     footOutline.position.copy(foot.position);
-    footOutline.scale.set(kind === 'omochi' ? 1.16 : 0.84,
-      kind === 'omochi' ? 1.04 : 0.82,
-      kind === 'omochi' ? 1.26 : 0.96);
+    footOutline.scale.set(kind === 'omochi' ? 1.25 : 0.84,
+      kind === 'omochi' ? 1.02 : 0.82,
+      kind === 'omochi' ? 1.37 : 0.96);
     footOutline.name = foot.name + 'Outline';
     footOutline.userData.baseY = footY;
     g.add(footOutline);
@@ -6480,7 +6486,7 @@ function buildWalker(kind, bodyColor) {
   // 小さな口 (弧)
   const mouth = new THREE.Mesh(
     new THREE.TorusGeometry(0.055, 0.013, 6, 14, Math.PI), dark);
-  mouth.position.set(0, 0.61, kind === 'omochi' ? 0.465 : 0.54);
+  mouth.position.set(0, 0.615, kind === 'omochi' ? 0.447 : 0.46);
   mouth.rotation.z = Math.PI;
   g.add(mouth);
   g.userData.walkerKind = kind;
@@ -9040,8 +9046,8 @@ function animate() {
   frameStats.push(rawDt * 1000);
   // 順次ロードは毎フレーム少しだけ進める。移動中・操作中は予算を
   // 絞り、重い生成でフレームを落とさない (遠景の先読みは後回し)。
-  const interacting = player.moving || viewJoy.active ||
-    Object.values(keys).some(Boolean);
+  const interacting = player.moving || joy.active || viewJoy.active ||
+    !!drag || Object.values(keys).some(Boolean);
   // 移動・操作中は生成単位を1つだけ。止まっているときも新しい素材の
   // 開始は1フレームに1件までとし、質感生成やGPU転送を固めない。
   if (avatarSettingsOpen) {
@@ -9049,7 +9055,7 @@ function animate() {
     assetQueue.pump(IS_MOBILE ? 8 : 12, { maxSteps: 4, maxStarts: 2 });
   } else {
     assetQueue.pump(interacting
-      ? (IS_MOBILE ? 1.2 : 2) : QUALITY.queueBudgetMs,
+      ? (IS_MOBILE ? 0.8 : 1.2) : QUALITY.queueBudgetMs,
       interacting ? { maxSteps: 1, maxStarts: 1 }
         : { maxSteps: 2, maxStarts: 1 });
   }
@@ -10224,22 +10230,13 @@ window.__galleryPerf = {
     spawnTown();
   }
   renderRoomPanel();
-  setBootProgress(76, '近くの素材を読み込んでいます…');
+  setBootProgress(92, '街を表示しています…');
   animate();
-  // 近い素材を優先して少しずつ進め、操作できる状態でロード表示を閉じる。
-  // 遠い素材・室内の詳細・サンプルは後ろで順次読み込む。
-  const bootDeadline = performance.now() + (IS_MOBILE ? 1400 : 900);
-  while (performance.now() < bootDeadline && assetQueue.busy) {
-    const next = assetQueue.eligiblePending()[0];
-    const activeLabels = [...assetQueue.active.values()]
-      .map((t) => t.label).join('・');
-    if (next && next.priority > PRIORITY.visible && !activeLabels) break;
-    setBootProgress(82, (activeLabels || (next && next.label) || '近くの素材') +
-      'を読み込んでいます…');
-    assetQueue.pump(IS_MOBILE ? 6 : 8, { maxSteps: 4, maxStarts: 2 });
-    await nextFrame();
-  }
-  // 星空・案内役・歩行キャラは、必要になった/近づいたときに読む。
+  // キャラと街の最初の画面が出たら、そこでロード完了として操作可能にする。
+  // 近くの素材が残っていても裏側で順次読み込み、操作を止めない。
+  // ロード表示だけ先に終わって操作できない時間を残さない。
+  await nextFrame();
+  await nextFrame();
   finishBoot();
   updateBgmForLocation();
   startMulti();
