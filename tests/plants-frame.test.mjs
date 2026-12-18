@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const townLife = readFileSync(new URL('../public/town-life.js', import.meta.url), 'utf8');
+const surfaces = readFileSync(new URL('../public/surface-textures.js', import.meta.url), 'utf8');
 
 test('花は花びら・中心・葉で構成され玉ではない', () => {
   assert.match(app, /flower-head-/);
@@ -54,4 +56,42 @@ test('中央公園は道幅ではなく噴水と区画遅延ロードがある',
   assert.doesNotMatch(app, /townOrb/);
   assert.match(app, /parkQuadrant/);
   assert.match(app, /52m × 36\.2m/);
+});
+
+
+test('木は幹・枝・葉房の骨格で球や塊ではない', () => {
+  assert.match(townLife, /PLANT_ASSET_CATALOG/);
+  assert.match(townLife, /export function treeArchitecture/);
+  assert.match(townLife, /form: 'umbrella'/);
+  assert.match(townLife, /form: 'layered'/);
+  assert.match(townLife, /form: 'broad'/);
+  assert.match(townLife, /form: 'upright'/);
+  assert.match(townLife, /form: 'tiered'/);
+  assert.match(app, /treeArchitecture\(v, 'simple'\)/);
+  assert.match(app, /treeArchitecture\(v, 'detailed'\)/);
+  assert.match(app, /function leafSprayGeometry/);
+  assert.doesNotMatch(app, /simple-canopy/);
+  assert.doesNotMatch(app, /sharedGeo\('tree-leaf'/);
+  assert.doesNotMatch(app, /leafBall/);
+});
+
+test('植物素材は共有カタログを使い回す', () => {
+  assert.match(app, /function plantAssetGeo\(assetId\)/);
+  assert.match(app, /return sharedGeo\(assetId/);
+  assert.match(app, /plantAssetGeo\('plant:hedge-spray'\)/);
+  assert.match(app, /plantAssetGeo\('plant:leaf-spray-broad'\)/);
+  assert.match(app, /plantAssetGeo\('plant:shrub-stem'\)/);
+  assert.match(townLife, /export function hedgeSprayLayout/);
+  assert.doesNotMatch(app, /sharedGeo\('flower-bed'/);
+});
+
+
+test('共有植物素材は区画を離れて戻っても再生成しない', () => {
+  assert.match(townLife, /treeArchitectureCache/);
+  assert.match(townLife, /hedgeSprayLayoutCache/);
+  assert.match(app, /plantAssetMaterialCache/);
+  assert.match(app, /pinned: true/);
+  assert.match(surfaces, /pair2\.pinned/);
+  assert.match(surfaces, /mat\.userData\.pinned/);
+  assert.match(app, /geometry\.userData\.shared/);
 });

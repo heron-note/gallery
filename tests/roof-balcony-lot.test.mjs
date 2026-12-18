@@ -157,7 +157,8 @@ assert.ok(app.includes("!(ext.roofStyle !== 'flat' && p.part === 'roofterrace')"
 assert.ok(textures.includes('rooftop'));
 assert.ok(app.includes("? 'rooftop' : ext.roofMaterial"));
 // 敷地境界・門・当たり判定・ミニマップ
-assert.ok(app.includes('lotHedges'));
+assert.ok(app.includes('lotHedgeSprays'));
+assert.ok(app.includes('lotHedgeStems'));
 assert.ok(app.includes('insideLot'));
 assert.ok(app.includes('plot.lotWidth / 2'));
 // 家具カタログ (オブジェクト) の編集画面参照が壊れていない

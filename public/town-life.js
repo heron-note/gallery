@@ -109,15 +109,62 @@ export function planStreetFurniture(streets, plots, stalls, plaza) {
    季節はアプリ内日付から決める (1時間=1日なので季節もゆっくり巡る)。 */
 export const TREE_SPECIES = {
   sakura: { label: '桜', trunk: '#6e5240', leaf: ['#f2c4d4', '#eeb0c4', '#f6d3de', '#e8a4bc'],
-    crown: [1.9, 1.35, 1.9], trunkH: 2.1, spread: 1.25 },
+    crown: [2.05, 1.25, 2.05], trunkH: 2.05, spread: 1.35,
+    form: 'umbrella', leafAsset: 'plant:leaf-spray-blossom',
+    trunkRadius: 0.27, branchCount: 7, branchTilt: [0.78, 1.18],
+    crownLift: 0.72, droop: 0.34 },
   maple: { label: '紅葉', trunk: '#5e4632', leaf: ['#c96a3a', '#d98a4a', '#b85a34', '#e0a458'],
-    crown: [1.55, 1.5, 1.55], trunkH: 2.3, spread: 1.0 },
+    crown: [1.65, 1.45, 1.65], trunkH: 2.25, spread: 1.08,
+    form: 'layered', leafAsset: 'plant:leaf-spray-maple',
+    trunkRadius: 0.22, branchCount: 6, branchTilt: [0.55, 0.95],
+    crownLift: 0.92, droop: 0.12 },
   camphor: { label: 'クスノキ', trunk: '#54402e', leaf: ['#4a7a4e', '#5a8a58', '#3e6e46', '#6a9a62'],
-    crown: [1.8, 1.7, 1.8], trunkH: 2.6, spread: 1.15 },
+    crown: [1.95, 1.75, 1.95], trunkH: 2.55, spread: 1.22,
+    form: 'broad', leafAsset: 'plant:leaf-spray-broad',
+    trunkRadius: 0.31, branchCount: 7, branchTilt: [0.48, 0.92],
+    crownLift: 1.05, droop: 0.05 },
   ginkgo: { label: 'イチョウ', trunk: '#6a563e', leaf: ['#8ab85e', '#a8c86e', '#7aa854', '#c9c25e'],
-    crown: [1.25, 2.0, 1.25], trunkH: 2.8, spread: 0.8 },
+    crown: [1.3, 2.15, 1.3], trunkH: 2.85, spread: 0.82,
+    form: 'upright', leafAsset: 'plant:leaf-spray-fan',
+    trunkRadius: 0.24, branchCount: 8, branchTilt: [0.28, 0.68],
+    crownLift: 1.35, droop: -0.05 },
   pine: { label: '松', trunk: '#5a4430', leaf: ['#3e6e52', '#4a7e5e', '#35624a', '#578a68'],
-    crown: [1.6, 1.1, 1.6], trunkH: 2.4, spread: 1.3 },
+    crown: [1.85, 1.05, 1.85], trunkH: 2.35, spread: 1.38,
+    form: 'tiered', leafAsset: 'plant:leaf-spray-needle',
+    trunkRadius: 0.26, branchCount: 6, branchTilt: [0.82, 1.22],
+    crownLift: 0.78, droop: 0.18 },
+};
+
+/* ---- 植物の共有素材 ----
+   木・生垣・植え込み・鉢植え・花壇は、同じ幹／枝／葉の房／茎／
+   花の素材データを共有し、配置側は位置・大きさ・向き・色だけを持つ。
+   新しい植物を足すときは、ここへ素材IDを登録して既存素材を組み合わせる。
+   同じ形を植物ごとに複製して作らない。 */
+export const PLANT_ASSET_CATALOG = {
+  'plant:trunk-segment': { kind: 'geometry', label: '幹・枝の節',
+    material: 'bark', shared: true },
+  'plant:root-flare': { kind: 'geometry', label: '根元の張り出し',
+    material: 'bark', shared: true },
+  'plant:leaf-spray-broad': { kind: 'geometry', label: '広葉の房',
+    material: 'leaf', shared: true },
+  'plant:leaf-spray-blossom': { kind: 'geometry', label: '桜の花房',
+    material: 'leaf', shared: true },
+  'plant:leaf-spray-maple': { kind: 'geometry', label: 'もみじの葉房',
+    material: 'leaf', shared: true },
+  'plant:leaf-spray-fan': { kind: 'geometry', label: 'イチョウの葉房',
+    material: 'leaf', shared: true },
+  'plant:leaf-spray-needle': { kind: 'geometry', label: '松葉の房',
+    material: 'leaf', shared: true },
+  'plant:hedge-spray': { kind: 'geometry', label: '生垣の葉房',
+    material: 'hedgeleaf', shared: true },
+  'plant:shrub-stem': { kind: 'geometry', label: '低木の茎',
+    material: 'bark', shared: true },
+  'plant:flower-stem': { kind: 'geometry', label: '花の茎',
+    material: 'leaf', shared: true },
+  'plant:flower-leaf': { kind: 'geometry', label: '花の葉',
+    material: 'leaf', shared: true },
+  'plant:flower-head': { kind: 'geometry', label: '花',
+    material: 'leaf', shared: true },
 };
 export const STREET_TREE_SPECIES = {
   chuo: 'camphor', sakura: 'sakura', momiji: 'maple',
@@ -143,6 +190,207 @@ export function treeVariant(x, z, streetId) {
     leafColor: sp.leaf[Math.floor(h2 * sp.leaf.length) % sp.leaf.length],
     seed: Math.floor(h1 * 1e6) + Math.floor(h3 * 1e3),
   };
+}
+
+// 木1本の骨格。幹は根元から上へ細くなる節の列、枝は二段に分かれ、
+// 葉は枝先と枝の途中に大小の房として付く。返るのは配置データだけで、
+// ジオメトリと質感は PLANT_ASSET_CATALOG の共有素材を使い回す。
+// detail='simple' は遠景用だが、球ではなく同じ骨格を間引いた形にする。
+const treeArchitectureCache = new Map();
+const hedgeSprayLayoutCache = new Map();
+export function plantLayoutCacheStats() {
+  return {
+    treeArchitectures: treeArchitectureCache.size,
+    hedgeLayouts: hedgeSprayLayoutCache.size,
+  };
+}
+export function treeArchitecture(variant, detail = 'detailed') {
+  const cacheKey = [variant.speciesId, variant.seed,
+    variant.scale.toFixed(4), variant.lean.toFixed(4),
+    variant.rotY.toFixed(4), detail].join('|');
+  const cached = treeArchitectureCache.get(cacheKey);
+  if (cached) return cached;
+  const sp = variant.species;
+  const sc = variant.scale;
+  const simple = detail === 'simple';
+  const rnd = (n) => hash01(variant.seed * 0.001 + n * 17.31 + 5);
+  const segments = [];
+  const sprays = [];
+  const roots = [];
+  const trunkH = sp.trunkH * sc;
+  const leanX = Math.sin(variant.rotY) * variant.lean * trunkH;
+  const leanZ = Math.cos(variant.rotY) * variant.lean * trunkH;
+  const trunkPoint = (t) => ({
+    x: leanX * t * t + Math.sin(variant.rotY + 1.7) * 0.08 * sc * Math.sin(t * Math.PI),
+    y: trunkH * t,
+    z: leanZ * t * t + Math.cos(variant.rotY + 1.7) * 0.08 * sc * Math.sin(t * Math.PI),
+  });
+  const trunkSteps = simple ? 2 : 3;
+  for (let i = 0; i < trunkSteps; i++) {
+    const t0 = i / trunkSteps, t1 = (i + 1) / trunkSteps;
+    segments.push({
+      from: trunkPoint(t0), to: trunkPoint(t1),
+      radius: sp.trunkRadius * sc * 1.18 * Math.pow(0.68, i),
+      asset: 'plant:trunk-segment', shade: 0.9 + i * 0.05,
+    });
+  }
+  const rootCount = simple ? 3 : 5;
+  for (let i = 0; i < rootCount; i++) {
+    const a = variant.rotY + (i / rootCount) * Math.PI * 2 + rnd(i + 3) * 0.5;
+    roots.push({
+      x: Math.sin(a) * 0.24 * sc, y: 0.07 * sc,
+      z: Math.cos(a) * 0.24 * sc, ry: a,
+      scale: (0.72 + rnd(i + 11) * 0.35) * sc,
+      asset: 'plant:root-flare', shade: 0.82,
+    });
+  }
+  const branchCount = simple
+    ? Math.max(4, sp.branchCount - 2) : sp.branchCount;
+  const addSpray = (point, size, shade, seed) => {
+    sprays.push({
+      x: point.x, y: point.y, z: point.z,
+      scale: size,
+      ry: rnd(seed) * Math.PI * 2,
+      rx: (rnd(seed + 1) - 0.5) * 0.9,
+      rz: (rnd(seed + 2) - 0.5) * 0.9,
+      shade,
+      asset: sp.leafAsset,
+    });
+  };
+  for (let i = 0; i < branchCount; i++) {
+    const tier = sp.form === 'tiered' || sp.form === 'upright'
+      ? i / Math.max(1, branchCount - 1) : rnd(i + 21);
+    const startT = sp.form === 'upright'
+      ? 0.48 + tier * 0.48
+      : sp.form === 'tiered'
+        ? 0.58 + tier * 0.38
+        : 0.62 + rnd(i + 23) * 0.3;
+    const start = trunkPoint(startT);
+    const a = variant.rotY + (i / branchCount) * Math.PI * 2 +
+      (rnd(i + 29) - 0.5) * 0.72;
+    const tiltRange = sp.branchTilt;
+    let tilt = tiltRange[0] + rnd(i + 31) * (tiltRange[1] - tiltRange[0]);
+    if (sp.form === 'upright') tilt *= 1.08 - tier * 0.42;
+    if (sp.form === 'tiered') tilt *= 1.05 - tier * 0.18;
+    const length = (1.05 + rnd(i + 37) * 0.62) * sc * sp.spread *
+      (sp.form === 'upright' ? 1.08 - tier * 0.48 : 1);
+    const end = {
+      x: start.x + Math.sin(a) * Math.sin(tilt) * length,
+      y: start.y + Math.cos(tilt) * length - sp.droop * sc * 0.28,
+      z: start.z + Math.cos(a) * Math.sin(tilt) * length,
+    };
+    const mid = {
+      x: start.x + (end.x - start.x) * 0.52,
+      y: start.y + (end.y - start.y) * 0.52 + 0.08 * sc,
+      z: start.z + (end.z - start.z) * 0.52,
+    };
+    segments.push({
+      from: start, to: mid,
+      radius: sp.trunkRadius * sc * 0.46,
+      asset: 'plant:trunk-segment', shade: 0.94,
+    });
+    segments.push({
+      from: mid, to: end,
+      radius: sp.trunkRadius * sc * 0.27,
+      asset: 'plant:trunk-segment', shade: 1,
+    });
+    const spraySize = (sp.form === 'tiered' ? 1.02 : 0.88) * sc *
+      (0.82 + rnd(i + 41) * 0.42);
+    addSpray(end, spraySize, 0.9 + rnd(i + 43) * 0.22, i * 13 + 101);
+    if (!simple) {
+      addSpray({
+        x: mid.x + (end.x - mid.x) * 0.45,
+        y: mid.y + (end.y - mid.y) * 0.45 + 0.12 * sc,
+        z: mid.z + (end.z - mid.z) * 0.45,
+      }, spraySize * 0.72, 0.8 + rnd(i + 47) * 0.18, i * 17 + 211);
+    }
+    const twigCount = simple ? 1 : 2;
+    for (let j = 0; j < twigCount; j++) {
+      const ta = a + (j === 0 ? -1 : 1) * (0.42 + rnd(i * 3 + j + 53) * 0.38);
+      const tTilt = Math.max(0.18, tilt + (rnd(i * 5 + j + 59) - 0.35) * 0.55);
+      const tLen = length * (0.42 + rnd(i * 7 + j + 61) * 0.24);
+      const tEnd = {
+        x: mid.x + Math.sin(ta) * Math.sin(tTilt) * tLen,
+        y: mid.y + Math.cos(tTilt) * tLen - sp.droop * sc * 0.18,
+        z: mid.z + Math.cos(ta) * Math.sin(tTilt) * tLen,
+      };
+      segments.push({
+        from: mid, to: tEnd,
+        radius: sp.trunkRadius * sc * 0.16,
+        asset: 'plant:trunk-segment', shade: 1.02,
+      });
+      addSpray(tEnd, spraySize * (0.62 + rnd(i + j + 67) * 0.28),
+        0.86 + rnd(i + j + 71) * 0.24, i * 23 + j * 7 + 307);
+    }
+  }
+  // 樹冠の中心と上部にも房を置くが、大きな塊にはせず隙間を残す。
+  // 房は幹の延長 (主幹) から細枝でつなぎ、宙に浮かせない。
+  const crownY = trunkH + sp.crownLift * sc;
+  const leaderBase = trunkPoint(0.82);
+  const leaderTop = { x: leanX, y: crownY + sp.crown[1] * sc * 0.18, z: leanZ };
+  segments.push({
+    from: leaderBase, to: leaderTop,
+    radius: sp.trunkRadius * sc * 0.34,
+    asset: 'plant:trunk-segment', shade: 0.98,
+  });
+  const crownSprays = simple ? 3 : 7;
+  for (let i = 0; i < crownSprays; i++) {
+    const a = variant.rotY + i * 2.399 + rnd(i + 73) * 0.5;
+    const rr = i === 0 ? 0 : (0.3 + rnd(i + 79) * 0.46) * sp.crown[0] * sc;
+    const point = {
+      x: leanX + Math.sin(a) * rr,
+      y: crownY + (rnd(i + 83) - 0.38) * sp.crown[1] * sc * 0.62,
+      z: leanZ + Math.cos(a) * rr,
+    };
+    if (i > 0) {
+      segments.push({
+        from: {
+          x: leanX + (point.x - leanX) * 0.18,
+          y: Math.min(point.y, crownY) - 0.12 * sc,
+          z: leanZ + (point.z - leanZ) * 0.18,
+        },
+        to: point,
+        radius: sp.trunkRadius * sc * 0.13,
+        asset: 'plant:trunk-segment', shade: 1.02,
+      });
+    }
+    addSpray(point, (0.76 + rnd(i + 89) * 0.38) * sc,
+      0.88 + rnd(i + 97) * 0.24, i * 29 + 401);
+  }
+  const architecture = { segments, roots, sprays, trunkH, crownY };
+  treeArchitectureCache.set(cacheKey, architecture);
+  return architecture;
+}
+
+// 生垣・植え込みの葉房配置。箱や球ではなく、共有の葉房を
+// 少しずつずらして重ね、茎の列と一緒に株として見せる。
+export function hedgeSprayLayout(length, seed = 1) {
+  const cacheKey = length.toFixed(3) + '|' + seed;
+  const cached = hedgeSprayLayoutCache.get(cacheKey);
+  if (cached) return cached;
+  const count = Math.max(3, Math.round(length / 0.38));
+  const out = [];
+  for (let i = 0; i < count * 3; i++) {
+    const row = i % 3;
+    const col = Math.floor(i / 3);
+    const t = count === 1 ? 0 : col / (count - 1);
+    const h1 = hash01(seed * 131 + i * 17);
+    const h2 = hash01(seed * 197 + i * 29);
+    out.push({
+      x: (t - 0.5) * Math.max(0, length - 0.24) +
+        (row - 1) * 0.13 + (h2 - 0.5) * 0.08,
+      y: 0.16 + row * 0.2 + h1 * 0.14,
+      z: (row - 1) * 0.15 + (h2 - 0.5) * 0.1,
+      scale: 0.58 + h1 * 0.24,
+      ry: h2 * Math.PI * 2,
+      rx: (h1 - 0.5) * 0.7,
+      rz: (h2 - 0.5) * 0.7,
+      shade: 0.82 + h2 * 0.3,
+      asset: 'plant:hedge-spray',
+    });
+  }
+  hedgeSprayLayoutCache.set(cacheKey, out);
+  return out;
 }
 
 // 季節で葉色を変える (月 1-12)。桜は春に桃色、夏は緑、紅葉は秋に赤、

@@ -813,9 +813,12 @@ export function surfaceCacheStats() {
   return { textures: textureCache.size, materials: materialCache.size,
            quality: surfaceQuality() };
 }
-function trimCache(cache, limit, dispose) {
+function trimCache(cache, limit, dispose, isPinned) {
   while (cache.size > limit) {
-    const oldest = cache.keys().next().value;
+    // 共有素材として固定されたものは、区画を離れて戻っても
+    // 再生成・再ロードしないようキャッシュから外さない。
+    const oldest = [...cache.keys()].find((key) =>
+      !(isPinned && isPinned(cache.get(key))));
     if (oldest === undefined) break;
     const value = cache.get(oldest);
     cache.delete(oldest);
@@ -824,9 +827,10 @@ function trimCache(cache, limit, dispose) {
   }
 }
 
-function surfaceTextures(THREE, id) {
+function surfaceTextures(THREE, id, pinned = false) {
   const existing = textureCache.get(id);
   if (existing) {
+    if (pinned) existing.pinned = true;
     textureCache.delete(id);
     textureCache.set(id, existing); // LRU: 最近使ったものとして末尾へ
     return existing;
@@ -847,16 +851,16 @@ function surfaceTextures(THREE, id) {
   const map = make(false);
   // スマホでは凹凸専用マップを作らず色マップを共有する (生成・転送が半分)。
   const bump = SURFACE_QUALITY.sharedBump ? map : make(true);
-  const pair = { map, bump };
+  const pair = { map, bump, pinned };
   textureCache.set(id, pair);
   trimCache(textureCache, SURFACE_QUALITY.cacheLimit, (pair2) => {
     if (pair2.map) pair2.map.dispose();
     if (pair2.bump && pair2.bump !== pair2.map) pair2.bump.dispose();
-  });
+  }, (pair2) => pair2.pinned);
   return pair;
 }
 
-// opts: { color, repeat:[x,y], instanced, side }
+// opts: { color, repeat:[x,y], instanced, side, pinned }
 // テクスチャは複製せず共有する。繰り返しはシェーダー側のUV変換で行うため、
 // repeat が違っても同じGPUテクスチャを使い回せる (旧実装は repeat ごとに
 // clone して同じ画像を何度もGPUへ転送していた)。
@@ -871,11 +875,15 @@ export function surfaceMaterial(THREE, id, opts) {
     : repeat.map((v) => v.toFixed(2)).join('x'), o.side || 0].join('|');
   const existing = materialCache.get(key);
   if (existing) {
+    if (o.pinned) {
+      existing.userData.pinned = true;
+      surfaceTextures(THREE, id, true);
+    }
     materialCache.delete(key);
     materialCache.set(key, existing);
     return existing;
   }
-  const pair = surfaceTextures(THREE, id);
+  const pair = surfaceTextures(THREE, id, !!o.pinned);
   const m = new THREE.MeshStandardMaterial({
     color,
     map: pair.map,
@@ -914,7 +922,9 @@ export function surfaceMaterial(THREE, id, opts) {
   };
   m.customProgramCacheKey = () => 'surface-shared-v2';
   m.userData.shared = true;
+  m.userData.pinned = !!o.pinned;
   materialCache.set(key, m);
-  trimCache(materialCache, SURFACE_QUALITY.materialLimit, (mat) => mat.dispose());
+  trimCache(materialCache, SURFACE_QUALITY.materialLimit,
+    (mat) => mat.dispose(), (mat) => mat.userData && mat.userData.pinned);
   return m;
 }

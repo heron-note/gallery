@@ -1,22 +1,23 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-park1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-park1';
-import { skyStateAt } from './sky-time.js?v=20261218-park1';
+} from './town-layout.js?v=20261218-tree1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-tree1';
+import { skyStateAt } from './sky-time.js?v=20261218-tree1';
 import {
-  planStreetFurniture, treeVariant, furnitureFootprint,
+  planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
+  PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots,
-} from './town-life.js?v=20261218-park1';
+} from './town-life.js?v=20261218-tree1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-park1';
+} from './avatar-catalog.js?v=20261218-tree1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
-} from './asset-manifest.js?v=20261218-park1';
+} from './asset-manifest.js?v=20261218-tree1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -26,7 +27,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-park1';
+const BOOT_VERSION = '20261218-tree1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1620,6 +1621,105 @@ function sharedMat(color, opts) {
   return sharedMatCache.get(key);
 }
 const unitBoxGeo = () => sharedGeo('unit-box', () => new THREE.BoxGeometry(1, 1, 1));
+
+/* ---- 植物の共有素材 ----
+   木・生垣・植え込み・鉢植え・花壇は PLANT_ASSET_CATALOG の同じ
+   ジオメトリと質感を使い回す。配置側は位置・大きさ・向き・色だけを持ち、
+   植物ごとに同じ形を複製して作らない。葉は球や塊ではなく、小さな葉が
+   枝先に集まった房として作り、重なりと隙間が見える形にする。 */
+function plantLeafGeometry(length, width, curl) {
+  return petalGeometry(length, width, curl, 0.018, 4, 3);
+}
+function leafSprayGeometry(kind) {
+  const defs = {
+    broad: { count: 32, length: 0.52, width: 0.085, curl: -0.05, lift: 0.36 },
+    blossom: { count: 34, length: 0.4, width: 0.072, curl: 0.035, lift: 0.27 },
+    maple: { count: 30, length: 0.5, width: 0.11, curl: -0.035, lift: 0.33 },
+    fan: { count: 30, length: 0.44, width: 0.12, curl: 0.02, lift: 0.44 },
+    needle: { count: 42, length: 0.64, width: 0.02, curl: -0.08, lift: 0.18 },
+    hedge: { count: 34, length: 0.4, width: 0.07, curl: -0.03, lift: 0.3 },
+  };
+  const def = defs[kind] || defs.broad;
+  const parts = [];
+  const twig = new THREE.CylinderGeometry(0.012, 0.026, 0.42, 6);
+  twig.translate(0, 0.16, 0);
+  parts.push(twig);
+  let seed = kind.length * 977 + def.count * 131;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed % 10000) / 10000;
+  };
+  for (let i = 0; i < def.count; i++) {
+    const leaf = plantLeafGeometry(
+      def.length * (0.72 + rnd() * 0.55),
+      def.width * (0.78 + rnd() * 0.5),
+      def.curl * (0.6 + rnd() * 0.9));
+    const a = (i / def.count) * Math.PI * 2 + rnd() * 0.85;
+    const tilt = -0.08 - rnd() * 1.05;
+    leaf.rotateZ(tilt);
+    leaf.translate(0.02 + rnd() * 0.1,
+      def.lift * (0.18 + rnd() * 0.95), (rnd() - 0.5) * 0.12);
+    leaf.rotateY(a);
+    leaf.rotateX((rnd() - 0.5) * 0.55);
+    parts.push(leaf);
+  }
+  return mergeGeometries(parts);
+}
+function plantAssetGeo(assetId) {
+  return sharedGeo(assetId, () => {
+    if (assetId === 'plant:trunk-segment' ||
+        assetId === 'plant:shrub-stem') {
+      // 根元側が太く、先へ細くなる節。幹・枝・低木の茎で共有する。
+      return new THREE.CylinderGeometry(0.34, 0.5, 1, 9);
+    }
+    if (assetId === 'plant:root-flare') {
+      const geo = new THREE.CylinderGeometry(0.1, 0.34, 1, 7);
+      geo.rotateX(Math.PI / 2);
+      geo.scale(1, 0.42, 1);
+      geo.translate(0, 0, 0.28);
+      return geo;
+    }
+    if (assetId === 'plant:leaf-spray-broad') return leafSprayGeometry('broad');
+    if (assetId === 'plant:leaf-spray-blossom') return leafSprayGeometry('blossom');
+    if (assetId === 'plant:leaf-spray-maple') return leafSprayGeometry('maple');
+    if (assetId === 'plant:leaf-spray-fan') return leafSprayGeometry('fan');
+    if (assetId === 'plant:leaf-spray-needle') return leafSprayGeometry('needle');
+    if (assetId === 'plant:hedge-spray') return leafSprayGeometry('hedge');
+    if (assetId === 'plant:flower-stem') return flowerStemGeometry(0.13);
+    if (assetId === 'plant:flower-leaf') return flowerLeafGeometry();
+    if (assetId === 'plant:flower-head') return flowerHeadGeometry(0);
+    return leafSprayGeometry('broad');
+  });
+}
+const plantAssetMaterialCache = new Map();
+function plantAssetMaterial(assetId, instanced = true) {
+  const key = assetId + '|' + (instanced ? 'instanced' : 'plain');
+  if (!plantAssetMaterialCache.has(key)) {
+    const def = PLANT_ASSET_CATALOG[assetId] || {};
+    // 10個あっても質感データは1つ。区画を離れて戻っても
+    // 再生成・再ロードしないよう、共有素材として固定する。
+    plantAssetMaterialCache.set(key, surfaceMaterial(
+      THREE, def.material || 'leaf', {
+        instanced,
+        side: THREE.DoubleSide,
+        pinned: true,
+      }));
+  }
+  return plantAssetMaterialCache.get(key);
+}
+function segmentInstance(from, to, radius, color) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const length = Math.max(0.01, Math.hypot(dx, dy, dz));
+  return {
+    pos: new THREE.Vector3(
+      (from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2),
+    ry: Math.atan2(dx, dz),
+    rx: Math.acos(Math.max(-1, Math.min(1, dy / length))),
+    order: 'YXZ',
+    sx: radius * 2, sy: length, sz: radius * 2,
+    color,
+  };
+}
 function box(w, h, d, color, x, y, z, opts) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, opts));
   m.position.set(x || 0, y || 0, z || 0);
@@ -3112,7 +3212,12 @@ function* addFurniture(g, fd, baseY, shape, data) {
         wood(0.08, 0.7, 0.08, '#a87f5c', x + lx, 0.36, z + lz);
       }
       plain(new THREE.CylinderGeometry(0.16, 0.2, 0.22, 12), '#7fb3d5', x - 0.35, 0.87, z);
-      plain(new THREE.SphereGeometry(0.17, 10, 8), '#7ec98a', x - 0.35, 1.08, z);
+      addInstanced(fg, plantAssetGeo('plant:leaf-spray-broad'),
+        plantAssetMaterial('plant:leaf-spray-broad'), [{
+          pos: new THREE.Vector3(x - 0.35, 0.92, z),
+          ry: 0.7, rx: 0.18, rz: -0.12, order: 'YXZ',
+          sx: 0.42, sy: 0.42, sz: 0.42, color: '#7ec98a',
+        }]);
     } else if (item.id === 'chair') {
       const cx = x, cz = z;
       wood(0.52, 0.07, 0.5, '#b87a4e', cx, 0.46, cz);
@@ -3135,21 +3240,28 @@ function* addFurniture(g, fd, baseY, shape, data) {
         { roughness: 1 });
     } else if (item.id === 'plant') {
       plain(new THREE.CylinderGeometry(0.26, 0.2, 0.42, 12), '#b87a4e', x, 0.21, z);
-      const stem = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.03, 0.05, 0.62, 8),
-        surfMat('bark', '#8a6a4a', 0.3, 0.62));
-      stem.position.set(x, 0.68, z); stem.castShadow = true; fg.add(stem);
-      const leafBall = (r, lx, ly, lz, color) => {
-        const m = new THREE.Mesh(
-          new THREE.IcosahedronGeometry(r, 2),
-          surfMat('leaf', color, r * 2, r * 2));
-        m.position.set(x + lx, ly, z + lz);
-        m.scale.y = 0.82; m.castShadow = true; fg.add(m);
-      };
-      leafBall(0.44, 0, 1.16, 0, '#6a9a62');
-      leafBall(0.3, -0.3, 0.94, 0.12, '#7fae72');
-      leafBall(0.28, 0.3, 1.0, -0.1, '#93ba7e');
-      leafBall(0.24, 0.05, 1.42, 0.08, '#84b478');
+      // 鉢植えも共有の茎と葉房を使い、球の葉塊にはしない。
+      const stems = [];
+      const sprays = [];
+      const sprayDefs = [
+        [0, 0.82, 0, 0.72, '#6a9a62'], [-0.28, 0.68, 0.1, 0.55, '#7fae72'],
+        [0.27, 0.72, -0.08, 0.58, '#93ba7e'], [0.04, 1.08, 0.06, 0.5, '#84b478'],
+        [-0.16, 0.96, -0.16, 0.46, '#5e9455'], [0.2, 0.94, 0.18, 0.44, '#76a86a'],
+      ];
+      sprayDefs.forEach(([lx, ly, lz, sc, color], i) => {
+        stems.push(segmentInstance(
+          { x: x + lx * 0.25, y: 0.38, z: z + lz * 0.25 },
+          { x: x + lx, y: ly, z: z + lz }, 0.022, '#6a5138'));
+        sprays.push({
+          pos: new THREE.Vector3(x + lx, ly, z + lz),
+          ry: i * 1.13, rx: (i % 3 - 1) * 0.22, rz: (i % 2 ? -0.18 : 0.18),
+          order: 'YXZ', sx: sc, sy: sc, sz: sc, color,
+        });
+      });
+      addInstanced(fg, plantAssetGeo('plant:shrub-stem'),
+        plantAssetMaterial('plant:shrub-stem'), stems);
+      addInstanced(fg, plantAssetGeo('plant:leaf-spray-broad'),
+        plantAssetMaterial('plant:leaf-spray-broad'), sprays);
     } else if (item.id === 'lamp') {
       plain(new THREE.CylinderGeometry(0.2, 0.24, 0.06, 14), '#46525f', x, 0.03, z);
       plain(new THREE.CylinderGeometry(0.035, 0.035, 1.45, 8), '#46525f', x, 0.76, z);
@@ -3840,13 +3952,13 @@ const PART_CATALOG = {
       shape('cylinder', [0.4, 0.38, 1.7], [0.12, 0.62, 0.12], 'fixed', { color: '#6a7885' }),
       // プランター (四隅寄り)
       shape('box', [-2.45, 0.36, -2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('sphere', [-2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#5a9e7a' }),
-      shape('sphere', [-2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
+      shape('leafspray', [-2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#5a9e7a' }),
+      shape('leafspray', [-2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
       shape('box', [2.45, 0.36, -2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('sphere', [2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
-      shape('sphere', [2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#f2b8c6' }),
+      shape('leafspray', [2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
+      shape('leafspray', [2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#f2b8c6' }),
       shape('box', [2.45, 0.36, 2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('sphere', [2.45, 0.84, 2.9], [0.78, 0.68, 0.78], 'fixed', { color: '#5a9e7a' }),
+      shape('leafspray', [2.45, 0.84, 2.9], [0.78, 0.68, 0.78], 'fixed', { color: '#5a9e7a' }),
       // パーゴラ (奥側)
       shape('box', [-2.5, 1.25, 3.05], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
       shape('box', [2.5, 1.25, 3.05], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
@@ -3870,23 +3982,26 @@ const PART_CATALOG = {
       shape('box', [1.1, 0.4, 0], [0.1, 0.8, 0.1], 'fixed', { color: '#b87a4e' }),
     ],
     hedge: [
-      shape('box', [0, 0.32, 0], [2.4, 0.64, 0.5], 'fixed', { color: '#4a7a52' }),
-      shape('sphere', [-1.0, 0.68, 0.05], [0.42, 0.36, 0.42], 'fixed', { color: '#6fa862' }),
-      shape('sphere', [-0.55, 0.8, -0.08], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
-      shape('sphere', [-0.1, 0.72, 0.1], [0.44, 0.38, 0.44], 'fixed', { color: '#7ec98a' }),
-      shape('sphere', [0.35, 0.84, -0.06], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
-      shape('sphere', [0.8, 0.7, 0.08], [0.44, 0.38, 0.44], 'fixed', { color: '#8fc46e' }),
-      shape('sphere', [1.08, 0.62, -0.04], [0.38, 0.34, 0.38], 'fixed', { color: '#6fa862' }),
+      shape('shrubstem', [-0.9, 0.3, 0], [0.07, 0.6, 0.07], 'fixed', { color: '#5a4632' }),
+      shape('shrubstem', [-0.3, 0.34, 0.05], [0.07, 0.68, 0.07], 'fixed', { color: '#5a4632' }),
+      shape('shrubstem', [0.3, 0.32, -0.04], [0.07, 0.64, 0.07], 'fixed', { color: '#5a4632' }),
+      shape('shrubstem', [0.9, 0.28, 0.03], [0.07, 0.56, 0.07], 'fixed', { color: '#5a4632' }),
+      shape('hedgespray', [-1.0, 0.68, 0.05], [0.42, 0.36, 0.42], 'fixed', { color: '#6fa862' }),
+      shape('hedgespray', [-0.55, 0.8, -0.08], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
+      shape('hedgespray', [-0.1, 0.72, 0.1], [0.44, 0.38, 0.44], 'fixed', { color: '#7ec98a' }),
+      shape('hedgespray', [0.35, 0.84, -0.06], [0.46, 0.4, 0.46], 'fixed', { color: '#5a9e6a' }),
+      shape('hedgespray', [0.8, 0.7, 0.08], [0.44, 0.38, 0.44], 'fixed', { color: '#8fc46e' }),
+      shape('hedgespray', [1.08, 0.62, -0.04], [0.38, 0.34, 0.38], 'fixed', { color: '#6fa862' }),
     ],
   } },
   planter: { label: '植栽', shapes: [
     shape('box', [0, 0.25, 0], [0.9, 0.5, 0.6], 'fixed', { color: '#b87a4e' }),
-    shape('sphere', [-0.28, 0.66, 0.05], [0.4, 0.36, 0.4], 'fixed', { color: '#6fa862' }),
-    shape('sphere', [0.05, 0.78, -0.08], [0.44, 0.4, 0.44], 'fixed', { color: '#5a9e6a' }),
-    shape('sphere', [0.3, 0.64, 0.1], [0.38, 0.34, 0.38], 'fixed', { color: '#7ec98a' }),
-    shape('sphere', [-0.18, 0.92, 0.12], [0.13, 0.1, 0.13], 'fixed', { color: '#f28bb4' }),
-    shape('sphere', [0.16, 0.98, 0.02], [0.12, 0.09, 0.12], 'fixed', { color: '#ffd166' }),
-    shape('sphere', [0.02, 0.88, 0.22], [0.11, 0.09, 0.11], 'fixed', { color: '#ffffff' }),
+    shape('leafspray', [-0.28, 0.66, 0.05], [0.4, 0.36, 0.4], 'fixed', { color: '#6fa862' }),
+    shape('leafspray', [0.05, 0.78, -0.08], [0.44, 0.4, 0.44], 'fixed', { color: '#5a9e6a' }),
+    shape('leafspray', [0.3, 0.64, 0.1], [0.38, 0.34, 0.38], 'fixed', { color: '#7ec98a' }),
+    shape('flowerhead', [-0.18, 0.92, 0.12], [0.72, 0.72, 0.72], 'fixed', { color: '#f28bb4' }),
+    shape('flowerhead', [0.16, 0.98, 0.02], [0.66, 0.66, 0.66], 'fixed', { color: '#ffd166' }),
+    shape('flowerhead', [0.02, 0.88, 0.22], [0.6, 0.6, 0.6], 'fixed', { color: '#ffffff' }),
   ] },
   // ガス灯風の玄関ランプ: 台座・柱・ランタン枠・炎・笠
   lamp: { label: '玄関ガス灯', shapes: [
@@ -4207,7 +4322,9 @@ function expandBuildingParts(plot, data, geoItems) {
         : p.variant === 'glass' ? 'stonefloor' : 'wood';
     }
     if (p.part === 'roofterrace') return 'wood';
-    if (shapeDef.geo === 'sphere' && (p.part === 'planter' || p.part === 'roofterrace')) return 'leaf';
+    if (shapeDef.geo === 'leafspray' || shapeDef.geo === 'flowerhead') return 'leaf';
+    if (shapeDef.geo === 'hedgespray') return 'hedgeleaf';
+    if (shapeDef.geo === 'shrubstem') return 'bark';
     if (p.part === 'fence' && p.variant === 'hedge') return 'hedgeleaf';
     if (p.part === 'door' || p.part === 'fence' ||
         p.part === 'planter' || p.part === 'porch') return 'wood';
@@ -5177,12 +5294,39 @@ function buildTown(focus) {
     }
   }
   for (const cell of townCells) {
-    const trunks = [], canopies = [], poles = [], glasses = [];
+    const poles = [], glasses = [];
+    const plantItems = new Map();
+    const pushPlant = (assetId, item) => {
+      if (!plantItems.has(assetId)) plantItems.set(assetId, []);
+      plantItems.get(assetId).push(item);
+    };
+    const shadeColor = (hex, f) =>
+      '#' + new THREE.Color(hex).multiplyScalar(f).getHexString();
     for (const tree of cell.trees) {
-      trunks.push({ pos: new THREE.Vector3(tree.x, 1.1, tree.z),
-        sx: 0.4, sy: 2.2, sz: 0.4, color: '#7a6248' });
-      canopies.push({ pos: new THREE.Vector3(tree.x, 3.4, tree.z),
-        sx: 2.6, sy: 2.4, sz: 2.6, color: '#6f9e5a' });
+      // 遠景でも球にはせず、詳細と同じ幹・枝・葉房の骨格を間引く。
+      const v = treeVariant(tree.x, tree.z, tree.streetId);
+      const arch = treeArchitecture(v, 'simple');
+      for (const seg of arch.segments) {
+        const item = segmentInstance(seg.from, seg.to, seg.radius,
+          shadeColor(v.species.trunk, seg.shade));
+        item.pos.x += tree.x; item.pos.z += tree.z;
+        pushPlant(seg.asset, item);
+      }
+      for (const root of arch.roots) {
+        pushPlant(root.asset, {
+          pos: new THREE.Vector3(tree.x + root.x, root.y, tree.z + root.z),
+          ry: root.ry, sx: root.scale, sy: root.scale, sz: root.scale,
+          color: shadeColor(v.species.trunk, root.shade),
+        });
+      }
+      for (const spray of arch.sprays) {
+        pushPlant(spray.asset, {
+          pos: new THREE.Vector3(tree.x + spray.x, spray.y, tree.z + spray.z),
+          ry: spray.ry, rx: spray.rx, rz: spray.rz, order: 'YXZ',
+          sx: spray.scale, sy: spray.scale, sz: spray.scale,
+          color: shadeColor(v.leafColor, spray.shade),
+        });
+      }
     }
     for (const lamp of cell.lamps) {
       poles.push({ pos: new THREE.Vector3(lamp.x, 1.65, lamp.z),
@@ -5190,12 +5334,10 @@ function buildTown(focus) {
       glasses.push({ pos: new THREE.Vector3(lamp.x, 3.32, lamp.z),
         sx: 0.46, sy: 0.62, sz: 0.46, color: '#ffe9b8' });
     }
-    addInstanced(cell.furniturePlaceholder,
-      sharedGeo('tree-trunk', () => new THREE.CylinderGeometry(0.32, 0.5, 1, 10)),
-      white, trunks);
-    addInstanced(cell.furniturePlaceholder,
-      sharedGeo('simple-canopy', () => new THREE.IcosahedronGeometry(0.62, 1)),
-      white, canopies);
+    for (const [assetId, items] of plantItems) {
+      addInstanced(cell.furniturePlaceholder,
+        plantAssetGeo(assetId), plantAssetMaterial(assetId), items);
+    }
     addInstanced(cell.furniturePlaceholder, unitBoxGeo(), white, poles);
     addInstanced(cell.furniturePlaceholder, unitBoxGeo(),
       sharedLampGlassMat(), glasses);
@@ -5215,11 +5357,32 @@ function buildTown(focus) {
 function* buildTownCell(cell) {
   const dg = cell.detailed;
   const districtGeoItems = new Map([[cell.districtId, new Map()]]);
-  const lotHedges = [], lotPosts = [], lotStones = [];
+  const lotHedgeSprays = [], lotHedgeStems = [], lotPosts = [], lotStones = [];
   const pushLocal = (list, plot, lx, ly, lz, sx, sy, sz, color, extra) => {
     list.push(Object.assign({
       pos: plotWorld(plot, lx, lz, ly), ry: plot.rotY, sx, sy, sz, color,
     }, extra || {}));
+  };
+  const pushHedge = (plot, cx, cz, length, alongZ, color, seed) => {
+    const shade = (f) => '#' + new THREE.Color(color)
+      .multiplyScalar(f).getHexString();
+    hedgeSprayLayout(length, seed).forEach((spray, i) => {
+      const lx = alongZ ? cx + spray.z : cx + spray.x;
+      const lz = alongZ ? cz + spray.x : cz + spray.z;
+      lotHedgeSprays.push({
+        pos: plotWorld(plot, lx, lz, spray.y),
+        ry: plot.rotY + spray.ry, rx: spray.rx, rz: spray.rz,
+        order: 'YXZ', sx: spray.scale, sy: spray.scale, sz: spray.scale,
+        color: shade(spray.shade),
+      });
+      if (i % 2 === 0) {
+        const base = plotWorld(plot, lx, lz, 0.02);
+        const top = plotWorld(plot, lx, lz, spray.y + 0.08);
+        lotHedgeStems.push(segmentInstance(
+          { x: base.x, y: base.y, z: base.z },
+          { x: top.x, y: top.y, z: top.z }, 0.018, '#5a4632'));
+      }
+    });
   };
   const sortedPlots = [...cell.plots].sort((a, b) =>
     Math.hypot(player.pos.x - a.x, player.pos.z - a.z) -
@@ -5248,18 +5411,18 @@ function* buildTownCell(cell) {
     if (fenceUi === 'none') {
       const segLen = plot.lotWidth / 2 - 1.1;
       const segX = 1.1 + segLen / 2;
-      pushLocal(lotHedges, plot, -segX, 0.34, -plot.lotFront + 0.17,
-        segLen, 0.58, 0.3, hedgeColor);
-      pushLocal(lotHedges, plot, segX, 0.34, -plot.lotFront + 0.17,
-        segLen, 0.58, 0.3, hedgeColor);
+      pushHedge(plot, -segX, -plot.lotFront + 0.17, segLen, false,
+        hedgeColor, plot.num * 10 + 1);
+      pushHedge(plot, segX, -plot.lotFront + 0.17, segLen, false,
+        hedgeColor, plot.num * 10 + 2);
     }
     for (const sideSign of [-1, 1]) {
-      pushLocal(lotHedges, plot,
-        sideSign * (plot.lotWidth / 2 - 0.17), 0.34, lotCenterZ,
-        0.3, 0.58, plot.lotDepth - 0.3, hedgeColor);
+      pushHedge(plot, sideSign * (plot.lotWidth / 2 - 0.17), lotCenterZ,
+        plot.lotDepth - 0.3, true, hedgeColor,
+        plot.num * 10 + (sideSign < 0 ? 3 : 4));
     }
-    pushLocal(lotHedges, plot, 0, 0.34, plot.lotBack - 0.17,
-      plot.lotWidth - 0.3, 0.58, 0.3, hedgeColor);
+    pushHedge(plot, 0, plot.lotBack - 0.17, plot.lotWidth - 0.3, false,
+      hedgeColor, plot.num * 10 + 5);
     for (const gx of [-1.18, 1.18]) {
       pushLocal(lotPosts, plot, gx, 0.55, -plot.lotFront + 0.12,
         0.2, 1.1, 0.2, '#8a6a4a');
@@ -5323,6 +5486,10 @@ function* buildTownCell(cell) {
       return geo;
     }),
     sphere: sharedGeo('part-sphere', () => new THREE.SphereGeometry(0.5, 10, 8)),
+    leafspray: plantAssetGeo('plant:leaf-spray-broad'),
+    hedgespray: plantAssetGeo('plant:hedge-spray'),
+    shrubstem: plantAssetGeo('plant:shrub-stem'),
+    flowerhead: plantAssetGeo('plant:flower-head'),
     cylinder: sharedGeo('part-cylinder',
       () => new THREE.CylinderGeometry(0.5, 0.5, 1, 18)),
   };
@@ -5335,7 +5502,8 @@ function* buildTownCell(cell) {
         : surfaceId
           ? surfaceMaterial(THREE, surfaceId, {
               instanced: true,
-              side: geoId === 'gable' ? THREE.DoubleSide : THREE.FrontSide,
+              side: ['gable', 'leafspray', 'hedgespray', 'flowerhead'].includes(geoId)
+                ? THREE.DoubleSide : THREE.FrontSide,
             })
           : (geoId === 'gable'
               ? sharedMat('#ffffff', { side: THREE.DoubleSide }) : white);
@@ -5345,8 +5513,11 @@ function* buildTownCell(cell) {
   }
 
   // 屋台44基
-  addInstanced(dg, unitBoxGeo(),
-    surfaceMaterial(THREE, 'hedgeleaf', { instanced: true }), lotHedges);
+  addInstanced(dg, plantAssetGeo('plant:hedge-spray'),
+    plantAssetMaterial('plant:hedge-spray'), lotHedgeSprays);
+  yield;
+  addInstanced(dg, plantAssetGeo('plant:shrub-stem'),
+    plantAssetMaterial('plant:shrub-stem'), lotHedgeStems);
   yield;
   addInstanced(dg, unitBoxGeo(),
     surfaceMaterial(THREE, 'wood', { instanced: true }), lotPosts);
@@ -5469,22 +5640,25 @@ function mergeGeometries(parts) {
   });
   const pos = new Float32Array(total * 3);
   const nor = new Float32Array(total * 3);
+  const uv = new Float32Array(total * 2);
   let off = 0;
   for (const g of prepared) {
     pos.set(g.getAttribute('position').array, off * 3);
     nor.set(g.getAttribute('normal').array, off * 3);
+    const uvAttr = g.getAttribute('uv');
+    if (uvAttr) uv.set(uvAttr.array, off * 2);
     off += g.getAttribute('position').count;
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return out;
 }
 // 花びら・葉の共通形。長さ方向に反り、中央に稜を持たせる。
 // 平らな円盤や潰した球ではなく、向きを付けたときに立体に見える。
-function petalGeometry(length, width, curl, ridge) {
-  const rows = 5, cols = 5;
-  const pos = [], idx = [];
+function petalGeometry(length, width, curl, ridge, rows = 5, cols = 5) {
+  const pos = [], uv = [], idx = [];
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1);
     const w = width * Math.sin(Math.PI * (0.12 + t * 0.82)) *
@@ -5495,6 +5669,7 @@ function petalGeometry(length, width, curl, ridge) {
         curl * t * t + ridge * (1 - Math.abs(u)) -
           Math.abs(u) * width * 0.16,
         u * w);
+      uv.push(t, (u + 1) / 2);
     }
   }
   for (let r = 0; r < rows - 1; r++) {
@@ -5505,6 +5680,7 @@ function petalGeometry(length, width, curl, ridge) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   return geo;
@@ -5560,7 +5736,11 @@ function flowerLeafGeometry() {
 function* buildTownFurniture(cell) {
   const g = cell.furnitureDetailed;
   const white = sharedMat('#ffffff');
-  const treeTrunk = [], treeBranch = [], treeLeaf = [];
+  const plantItems = new Map();
+  const pushPlant = (assetId, item) => {
+    if (!plantItems.has(assetId)) plantItems.set(assetId, []);
+    plantItems.get(assetId).push(item);
+  };
   const lampDark = [], lampGlass = [], lampFlame = [], lampCap = [];
   const benches = [], benchLegs = [], flowerCenters = [], flowerLeaves = [], flowerBeds = [];
   const flowerHeads = [[], [], [], []];
@@ -5571,59 +5751,29 @@ function* buildTownFurniture(cell) {
   for (const tree of cell.trees) {
     if (++itemCount % 2 === 0) yield;
     const v = treeVariant(tree.x, tree.z, tree.streetId);
-    const sp = v.species, sc = v.scale;
-    const trunkH = sp.trunkH * sc;
-    treeTrunk.push({
-      pos: new THREE.Vector3(tree.x, trunkH / 2, tree.z),
-      sx: 0.42 * sc, sy: trunkH, sz: 0.42 * sc, rz: v.lean, ry: v.rotY,
-      color: sp.trunk,
-    });
-    // 根元の盛り上がり
-    treeTrunk.push({
-      pos: new THREE.Vector3(tree.x, 0.14, tree.z),
-      sx: 0.72 * sc, sy: 0.3, sz: 0.72 * sc, ry: v.rotY,
-      color: shadeColor(sp.trunk, 0.85),
-    });
-    // 枝分かれ: 幹上部から放射状に伸びる枝
-    const branchCount = v.speciesId === 'pine' ? 6 : 5;
-    for (let i = 0; i < branchCount; i++) {
-      const a = v.rotY + (i / branchCount) * Math.PI * 2 + (v.seed % 7) * 0.13;
-      const tilt = 0.62 + ((v.seed >> (i + 2)) % 5) * 0.09;
-      const len = (1.25 + ((v.seed >> i) % 4) * 0.16) * sc * sp.spread;
-      treeBranch.push({
-        pos: new THREE.Vector3(
-          tree.x + Math.sin(a) * Math.sin(tilt) * len * 0.42,
-          trunkH * 0.82 + Math.cos(tilt) * len * 0.42,
-          tree.z + Math.cos(a) * Math.sin(tilt) * len * 0.42),
-        sx: 0.15 * sc, sy: len, sz: 0.15 * sc,
-        ry: a, rx: tilt, order: 'YXZ', color: shadeColor(sp.trunk, 0.92),
+    const arch = treeArchitecture(v, 'detailed');
+    const leafBase = seasonalLeafColor(v.speciesId, v.leafColor, monthNow);
+    for (const seg of arch.segments) {
+      const item = segmentInstance(seg.from, seg.to, seg.radius,
+        shadeColor(v.species.trunk, seg.shade));
+      item.pos.x += tree.x; item.pos.z += tree.z;
+      pushPlant(seg.asset, item);
+    }
+    for (const root of arch.roots) {
+      pushPlant(root.asset, {
+        pos: new THREE.Vector3(tree.x + root.x, root.y, tree.z + root.z),
+        ry: root.ry, sx: root.scale, sy: root.scale, sz: root.scale,
+        color: shadeColor(v.species.trunk, root.shade),
       });
     }
-    // 樹冠: 葉テクスチャの房を複数重ね、濃淡と個体差を付ける
-    const leafBase = seasonalLeafColor(v.speciesId, v.leafColor, monthNow);
-    const crownY = trunkH + sp.crown[1] * sc * 0.55;
-    const clusters = v.speciesId === 'pine'
-      ? [[0, 0.55, 0, 1.0], [0.7, 0.18, 0.2, 0.78], [-0.7, 0.22, -0.15, 0.8],
-         [0.15, -0.12, 0.75, 0.72], [-0.2, -0.08, -0.75, 0.74], [0, 0.95, 0, 0.62]]
-      : [[0, 0.25, 0, 1.0], [0.75, -0.05, 0.25, 0.8], [-0.75, 0.0, -0.2, 0.82],
-         [0.2, -0.18, 0.8, 0.76], [-0.25, -0.12, -0.8, 0.78], [0.35, 0.62, -0.3, 0.7],
-         [-0.4, 0.55, 0.35, 0.66], [0.95, 0.3, -0.45, 0.5],
-         [-0.95, 0.28, 0.5, 0.5], [0.55, -0.35, 0.65, 0.48],
-         [-0.55, -0.3, -0.7, 0.48], [0, 0.85, 0.15, 0.52]];
-    clusters.forEach(([ox, oy, oz, os], ci) => {
-      const ca = Math.cos(v.rotY), sa = Math.sin(v.rotY);
-      treeLeaf.push({
-        pos: new THREE.Vector3(
-          tree.x + (ox * ca + oz * sa) * sp.crown[0] * sc * 0.6,
-          crownY + oy * sp.crown[1] * sc,
-          tree.z + (-ox * sa + oz * ca) * sp.crown[2] * sc * 0.6),
-        sx: sp.crown[0] * sc * os * 1.18,
-        sy: sp.crown[1] * sc * os * (v.speciesId === 'pine' ? 0.62 : 1.25),
-        sz: sp.crown[2] * sc * os * 1.18,
-        ry: v.rotY + ci * 0.9,
-        color: shadeColor(leafBase, 0.82 + ((v.seed >> ci) % 5) * 0.09),
+    for (const spray of arch.sprays) {
+      pushPlant(spray.asset, {
+        pos: new THREE.Vector3(tree.x + spray.x, spray.y, tree.z + spray.z),
+        ry: spray.ry, rx: spray.rx, rz: spray.rz, order: 'YXZ',
+        sx: spray.scale, sy: spray.scale, sz: spray.scale,
+        color: shadeColor(leafBase, spray.shade),
       });
-    });
+    }
   }
   for (const lamp of cell.lamps) {
     if (++itemCount % 2 === 0) yield;
@@ -5756,11 +5906,19 @@ function* buildTownFurniture(cell) {
         const topY = 0.14 - bend * Math.sin(lean) +
           stemH * Math.cos(lean);
         if (j % 2 === 0) {
-          flowerBeds.push({
-            pos: new THREE.Vector3(fx, 0.10, fz),
-            sx: 0.72 + h3 * 0.25, sy: 0.20, sz: 0.72 + h1 * 0.25,
-            ry: a + h2, color: h3 > 0.5 ? '#527a4a' : '#456f42',
-          });
+          for (let bedSpray = 0; bedSpray < 3; bedSpray++) {
+            const ba = a + bedSpray * 2.1 + h2;
+            flowerBeds.push({
+              pos: new THREE.Vector3(
+                fx + Math.sin(ba) * 0.16, 0.08 + bedSpray * 0.035,
+                fz + Math.cos(ba) * 0.16),
+              sx: 0.52 + h3 * 0.18, sy: 0.52 + h3 * 0.18,
+              sz: 0.52 + h3 * 0.18,
+              ry: ba, rx: (h1 - 0.5) * 0.5, rz: (h2 - 0.5) * 0.5,
+              order: 'YXZ',
+              color: h3 > 0.5 ? '#527a4a' : '#456f42',
+            });
+          }
         }
         flowerStems[stemKind].push({
           pos: new THREE.Vector3(fx, 0.14, fz),
@@ -5822,34 +5980,11 @@ function* buildTownFurniture(cell) {
   }
   yield;
 
-  addInstanced(g, sharedGeo('tree-trunk', () =>
-    new THREE.CylinderGeometry(0.32, 0.5, 1, 10)),
-    surfaceMaterial(THREE, 'bark', { instanced: true }), treeTrunk);
-  yield;
-  addInstanced(g, sharedGeo('tree-branch', () =>
-    new THREE.CylinderGeometry(0.18, 0.5, 1, 7)),
-    surfaceMaterial(THREE, 'bark', { instanced: true }), treeBranch);
-  yield;
-  addInstanced(g, sharedGeo('tree-leaf', () => {
-    // 頂点を決定的にずらして不規則な樹冠にする (球に見せない)
-    const geo = new THREE.IcosahedronGeometry(0.62, 2);
-    const posAttr = geo.getAttribute('position');
-    const seen = new Map();
-    for (let i = 0; i < posAttr.count; i++) {
-      const key = [posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)]
-        .map((n) => n.toFixed(3)).join(',');
-      if (!seen.has(key)) {
-        let h = 0;
-        for (const ch of key) h = ((h * 31) + ch.charCodeAt(0)) >>> 0;
-        seen.set(key, 0.82 + (h % 100) / 100 * 0.38);
-      }
-      const f = seen.get(key);
-      posAttr.setXYZ(i, posAttr.getX(i) * f, posAttr.getY(i) * f * 0.92, posAttr.getZ(i) * f);
-    }
-    geo.computeVertexNormals();
-    return geo;
-  }), surfaceMaterial(THREE, 'leaf', { instanced: true }), treeLeaf);
-  yield;
+  for (const [assetId, items] of plantItems) {
+    addInstanced(g, plantAssetGeo(assetId),
+      plantAssetMaterial(assetId), items);
+    yield;
+  }
   addInstanced(g, unitBoxGeo(), white, lampDark);
   yield;
   addInstanced(g, unitBoxGeo(), sharedLampGlassMat(), lampGlass);
@@ -5884,31 +6019,28 @@ function* buildTownFurniture(cell) {
   yield;
   addInstanced(g, unitBoxGeo(), white, benchLegs);
   yield;
-  addInstanced(g, sharedGeo('flower-bed', () => {
-    const geo = new THREE.IcosahedronGeometry(0.55, 1);
-    geo.scale(1, 0.42, 1);
-    return geo;
-  }), surfaceMaterial(THREE, 'hedgeleaf', { instanced: true }), flowerBeds);
+  addInstanced(g, plantAssetGeo('plant:hedge-spray'),
+    plantAssetMaterial('plant:hedge-spray'), flowerBeds);
   yield;
   const flowerMat = sharedMat('#ffffff', { side: THREE.DoubleSide });
   for (let stemKind = 0; stemKind < flowerStems.length; stemKind++) {
     const bend = [0.05, 0.13, 0.22][stemKind];
-    addInstanced(g, sharedGeo('flower-stem-' + stemKind,
+    addInstanced(g, sharedGeo('plant:flower-stem-' + stemKind,
       () => flowerStemGeometry(bend)), white, flowerStems[stemKind]);
     yield;
   }
   for (let kind = 0; kind < flowerHeads.length; kind++) {
-    addInstanced(g, sharedGeo('flower-head-' + kind,
+    addInstanced(g, sharedGeo('plant:flower-head-' + kind,
       () => flowerHeadGeometry(kind)), flowerMat, flowerHeads[kind]);
     yield;
   }
-  addInstanced(g, sharedGeo('flower-center', () => {
+  addInstanced(g, sharedGeo('plant:flower-center', () => {
     const geo = new THREE.SphereGeometry(0.055, 12, 8);
     geo.scale(1, 0.58, 1);
     return geo;
   }), white, flowerCenters);
   yield;
-  addInstanced(g, sharedGeo('flower-leaf', flowerLeafGeometry),
+  addInstanced(g, plantAssetGeo('plant:flower-leaf'),
     flowerMat, flowerLeaves);
   yield;
   return g;
