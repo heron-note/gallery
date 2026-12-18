@@ -419,7 +419,7 @@ export function mergePreservedSpace(existing, incoming) {
   }
   return out;
 }
-// 部屋/ブース1件分をサーバー側で検証する。他人の部屋や全体設定は
+// 家/屋台1件分をサーバー側で検証する。他人の家や全体設定は
 // この形では受け付けないため、差分検証は構造的に行われる。
 export function sanitizeSpace(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -605,9 +605,66 @@ class NeonStore {
         await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS zone text NOT NULL DEFAULT ''`;
         await sql`INSERT INTO kv (key, value) VALUES (${STATE_KEY}, ${JSON.stringify(seedState())}::jsonb)
           ON CONFLICT (key) DO NOTHING`;
+        await this.cleanupTestAccountHeron2();
       })().catch((e) => { this.ready = null; throw e; });
     }
     return this.ready;
+  }
+
+  // 一度だけの後片付け: 家50を持つ「へろん2」テストアカウントを消し、
+  // 家50を設定クリアして空き家へ戻す。監査記録があれば再実行しない。
+  // 表示名かプロフィール名が「へろん2」で、家50を持つ1件だけが対象。
+  async cleanupTestAccountHeron2() {
+    const sql = this.sql;
+    const done = await sql`SELECT id FROM account_audit_log
+      WHERE action = 'test-account-delete'
+        AND detail ->> 'roomId' = '50'
+        AND detail ->> 'displayName' = 'へろん2'
+      LIMIT 1`;
+    if (done.length) return;
+    const candidates = await sql`
+      SELECT a.account_id, a.login_id
+      FROM accounts a
+      LEFT JOIN user_profiles p
+        ON p.user_key = 'account:' || a.account_id
+      WHERE a.room_id = '50'
+        AND (a.display_name = 'へろん2'
+          OR p.profile #>> '{avatar,name}' = 'へろん2')`;
+    if (candidates.length !== 1) return;
+    const accountId = candidates[0].account_id;
+    const loginId = candidates[0].login_id;
+    const userKey = 'account:' + accountId;
+    const cleared = defaultSpace('部屋50', '', false);
+    const detail = {
+      roomId: '50', displayName: 'へろん2',
+      testAccount: true, houseReleased: true,
+    };
+    await sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
+      sql`DELETE FROM chat_messages WHERE session_id IN (
+        SELECT session_id FROM presence
+        WHERE account_hash = ${accountHashOf(userKey)})`,
+      sql`DELETE FROM follow_tokens
+        WHERE account_id = ${accountId} OR user_key = ${userKey}`,
+      sql`DELETE FROM mcp_tokens WHERE account_id = ${accountId}`,
+      sql`DELETE FROM user_sessions
+        WHERE account_id = ${accountId} OR user_key = ${userKey}`,
+      sql`DELETE FROM user_profiles WHERE user_key = ${userKey}`,
+      sql`DELETE FROM presence
+        WHERE account_hash = ${accountHashOf(userKey)}`,
+      sql`DELETE FROM account_identities WHERE account_id = ${accountId}`,
+      sql`DELETE FROM accounts WHERE account_id = ${accountId}`,
+      sql`UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY['rooms'],
+          COALESCE(value -> 'rooms', '{}'::jsonb), true),
+        ARRAY['rooms', '50'], ${JSON.stringify(cleared)}::jsonb, true)
+        WHERE key = ${STATE_KEY}`,
+      sql`INSERT INTO account_audit_log
+        (actor, actor_account_id, action, target_account_id,
+         target_login_id, target_display_name, detail)
+        VALUES ('superuser', NULL, 'test-account-delete', ${accountId},
+          ${loginId}, 'へろん2', ${JSON.stringify(detail)}::jsonb)`,
+    ]);
   }
 
   async getState() {
