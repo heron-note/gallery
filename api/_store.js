@@ -130,6 +130,16 @@ export const FLOOR_MATERIALS = ['oak', 'walnut', 'parquet', 'stonefloor'];
 export const INTERIOR_WALL_MATERIALS = ['plaster', 'cloth', 'brick', 'wood'];
 export const FURNITURE_IDS = ['rug', 'table', 'chair', 'sofa', 'plant',
   'lamp', 'bookshelf', 'bed'];
+const FURNITURE_VARIANTS = {
+  rug: ['round-red', 'square-blue', 'oval-green'],
+  table: ['wood', 'round-white', 'glass'],
+  chair: ['wood', 'cushion-red', 'white'],
+  sofa: ['green', 'leather', 'blue'],
+  plant: ['green', 'flower', 'tall'],
+  lamp: ['warm', 'white', 'paper'],
+  bookshelf: ['wood', 'white', 'dark'],
+  bed: ['blue', 'pink', 'check'],
+};
 const FURNITURE_SLOTS = ['center', 'left', 'back-left', 'front-left',
   'front-right', 'back-center', 'left-wall', 'right-wall'];
 const FURNITURE_DEFAULT_SLOTS = {
@@ -163,6 +173,8 @@ export function sanitizeFurniture(raw) {
       slot: item && FURNITURE_SLOTS.includes(item.slot)
         ? item.slot : FURNITURE_DEFAULT_SLOTS[id],
       tier: 'free',
+      variant: item && FURNITURE_VARIANTS[id].includes(item.variant)
+        ? item.variant : FURNITURE_VARIANTS[id][0],
     };
     const x = item ? num(item.x, -4.4, 4.4) : null;
     const z = item ? num(item.z, -3.9, 4.4) : null;
@@ -628,10 +640,18 @@ class NeonStore {
     if (!space.interior) space.interior = sanitizeInterior(null);
     const rows = await this.sql`
       UPDATE kv SET value = jsonb_set(
-        jsonb_set(value, ARRAY[${section}], COALESCE(value -> ${section}, '{}'::jsonb), true),
-        ARRAY[${section}, ${id}], ${JSON.stringify(space)}::jsonb, true)
+        jsonb_set(
+          jsonb_set(value, ARRAY[${section}], COALESCE(value -> ${section}, '{}'::jsonb), true),
+          ARRAY[${section}, ${id}], ${JSON.stringify(space)}::jsonb, true),
+        ARRAY['rev'], to_jsonb(COALESCE((value ->> 'rev')::bigint, 0) + 1), true)
       WHERE key = ${STATE_KEY} RETURNING value`;
     return stripPersonal(clone(rows[0].value));
+  }
+  async getStateRev() {
+    await this.ensure();
+    const rows = await this.sql`SELECT COALESCE((value ->> 'rev')::bigint, 0) AS rev
+      FROM kv WHERE key = ${STATE_KEY}`;
+    return rows.length ? Number(rows[0].rev) : 0;
   }
   async getProfile(userKey) {
     await this.ensure();
@@ -924,6 +944,13 @@ class NeonStore {
       ? { code: rows[0].code, status: rows[0].status, createdAt: rows[0].created_at }
       : null;
   }
+  async updateAccountProfile(accountId, displayName, memo) {
+    await this.ensure();
+    const rows = await this.sql`UPDATE accounts
+      SET display_name = ${displayName}, memo = ${memo}, updated_at = now()
+      WHERE account_id = ${accountId} RETURNING account_id`;
+    return rows.length ? this.getAccountById(accountId) : null;
+  }
   async updateAccountPassword(accountId, passwordHash) {
     await this.ensure();
     await this.sql`UPDATE accounts SET password_hash = ${passwordHash},
@@ -1035,19 +1062,26 @@ class NeonStore {
     };
   }
   // 部屋設定MCP用トークン。平文は保存せず sha256 ハッシュだけ持つ。
-  // scope: read (読むだけ) / write (設定変更可)。有効期限と失効を持つ。
-  async createMcpToken({ accountId, superuser, label, scope, days }) {
+  // 有効期限はなし。失効させるまで使える。
+  async createMcpToken({ accountId, superuser, label, scope }) {
     await this.ensure();
     const token = 'mcp_' + randomBytes(32).toString('base64url');
     const tokenId = randomUUID();
-    const expires = new Date(Date.now() +
-      Math.min(365, Math.max(1, Math.trunc(days) || 30)) * 24 * 3600 * 1000).toISOString();
+    const expires = '9999-12-31T00:00:00.000Z';
+    // 常に有効なトークンは1つだけ。再発行で古いものは失効する。
+    if (superuser === true) {
+      await this.sql`UPDATE mcp_tokens SET revoked_at = now()
+        WHERE is_superuser = true AND revoked_at IS NULL`;
+    } else {
+      await this.sql`UPDATE mcp_tokens SET revoked_at = now()
+        WHERE account_id = ${accountId || null} AND revoked_at IS NULL`;
+    }
     await this.sql`INSERT INTO mcp_tokens
       (token_id, token_hash, account_id, is_superuser, label, scope, expires_at)
       VALUES (${tokenId}, ${hashToken(token)}, ${accountId || null},
         ${superuser === true}, ${String(label || '').slice(0, 80)},
         ${scope === 'write' ? 'write' : 'read'}, ${expires}::timestamptz)`;
-    return { token, tokenId, expiresAt: expires,
+    return { token, tokenId, expiresAt: null,
       scope: scope === 'write' ? 'write' : 'read' };
   }
   async listMcpTokens() {
@@ -1080,12 +1114,12 @@ class NeonStore {
     if (!rows.length) return null;
     const r = rows[0];
     if (r.revoked_at) return null;
-    if (new Date(r.expires_at).getTime() <= Date.now()) return null;
+    // 既存トークンも期限切れで止めない
     await this.sql`UPDATE mcp_tokens SET last_used_at = now()
       WHERE token_id = ${r.token_id}`;
     return { tokenId: r.token_id, accountId: r.account_id,
       superuser: r.is_superuser === true, label: r.label, scope: r.scope,
-      expiresAt: r.expires_at };
+      expiresAt: null };
   }
   // 家の再割り当て: 空き家へ移す。入居中の家は展示・BGMごと移し、旧家は空ける。
   // 解放済みアカウントは再割り当てで有効に戻る (家は新規)。
@@ -1432,8 +1466,10 @@ class MemoryStore {
     if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
     if (!space.interior) space.interior = sanitizeInterior(null);
     this.state[section][id] = clone(space);
+    this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
   }
+  async getStateRev() { return Number(this.state.rev) || 0; }
   async getProfile(userKey) {
     const p = this.profiles.get(userKey);
     return p ? clone(p) : null;
@@ -1643,6 +1679,12 @@ class MemoryStore {
   async getDeletionRequest(code) {
     return (this.deletionRequests && this.deletionRequests.get(code)) || null;
   }
+  async updateAccountProfile(accountId, displayName, memo) {
+    const a = this.accounts.get(accountId);
+    if (!a) return null;
+    a.displayName = displayName; a.memo = memo;
+    return this.accountView(a, false);
+  }
   async updateAccountPassword(accountId, passwordHash) {
     const a = this.accounts.get(accountId);
     if (a) { a.passwordHash = passwordHash; a.passwordChangedAt = new Date().toISOString(); }
@@ -1711,11 +1753,16 @@ class MemoryStore {
       .slice().reverse();
     return { total: all.length, entries: clone(all.slice(off, off + lim)) };
   }
-  async createMcpToken({ accountId, superuser, label, scope, days }) {
+  async createMcpToken({ accountId, superuser, label, scope }) {
     const token = 'mcp_' + randomBytes(32).toString('base64url');
     const tokenId = randomUUID();
-    const expiresAt = new Date(Date.now() +
-      Math.min(365, Math.max(1, Math.trunc(days) || 30)) * 24 * 3600 * 1000).toISOString();
+    const expiresAt = null;
+    for (const old of this.mcpTokens.values()) {
+      if (!old.revokedAt && (superuser === true
+        ? old.superuser : old.accountId === (accountId || null))) {
+        old.revokedAt = new Date().toISOString();
+      }
+    }
     const rec = { tokenId, accountId: accountId || null,
       superuser: superuser === true, label: String(label || '').slice(0, 80),
       scope: scope === 'write' ? 'write' : 'read', expiresAt,
@@ -1743,7 +1790,6 @@ class MemoryStore {
     if (!token) return null;
     const r = this.mcpTokens.get(hashToken(token));
     if (!r || r.revokedAt) return null;
-    if (new Date(r.expiresAt).getTime() <= Date.now()) return null;
     r.lastUsedAt = new Date().toISOString();
     return { tokenId: r.tokenId, accountId: r.accountId,
       superuser: r.superuser, label: r.label, scope: r.scope,

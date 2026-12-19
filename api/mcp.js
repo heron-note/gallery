@@ -10,6 +10,8 @@ import {
 } from './_store.js';
 import { bearerToken, readBody, send } from './_auth.js';
 import { buildTownPlots } from '../public/town-layout.js';
+import { AVATAR_CATALOG, EMOTES } from '../public/avatar-catalog.js';
+import { accountUserKey, sanitizeProfile } from './_auth.js';
 
 const ADDRESS_BY_ROOM = new Map(buildTownPlots().map((p) => [p.roomId, p.address]));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -155,6 +157,26 @@ export const MCP_TOOLS = [
   { name: 'set_floors', description: '階数を変える (1-3。減築しても上の階の展示は保持)',
     inputSchema: { type: 'object', required: ['floors'], properties: {
       roomId: roomArg, floors: { type: 'integer' } } } },
+  { name: 'list_catalog', description: '選べる家具・バリエーションとキャラ設定の選択肢を、名前と小さな見本画像つきで読む (category: furniture/avatar、fieldで絞り込み)',
+    inputSchema: { type: 'object', properties: {
+      category: { type: 'string', enum: ['furniture', 'avatar'] },
+      field: { type: 'string', description: '家具IDまたはキャラ設定項目 (例 chair, hairStyle)' },
+    } } },
+  { name: 'get_catalog_image', description: '家具バリエーションまたはキャラ設定の見本画像を1件取得する',
+    inputSchema: { type: 'object', properties: {
+      category: { type: 'string', enum: ['furniture', 'avatar'] },
+      id: { type: 'string', description: '家具IDまたはキャラ設定項目' },
+      variant: { type: 'string', description: 'バリエーションIDまたは選択肢ID' },
+    }, required: ['category', 'id', 'variant'] } },
+  { name: 'get_avatar', description: 'キャラ設定とエモート並びを読む',
+    inputSchema: { type: 'object', properties: {} } },
+  { name: 'set_avatar', description: 'キャラ設定を変更する (name/hairStyle/topStyle/bottomType/headAccessory/eyewear/earAccessory/neckAccessory/carryAccessory/shoeType/bodyType/facePattern/色など)。指定した項目だけ変える',
+    inputSchema: { type: 'object', properties: {
+      avatar: { type: 'object' } }, required: ['avatar'] } },
+  { name: 'set_emote_order', description: 'エモートの並び順を変更する (ID配列)',
+    inputSchema: { type: 'object', properties: {
+      emoteOrder: { type: 'array', items: { type: 'string' } } },
+      required: ['emoteOrder'] } },
   { name: 'note_latest_articles',
     description: 'noteのプロフィール/マガジン/記事URLから最新記事 (タイトル・URL・公開日・サムネイル) を取得する。公開情報のみ',
     inputSchema: { type: 'object', required: ['url'], properties: {
@@ -174,7 +196,7 @@ export const MCP_TOOLS = [
       keepIndexes: { type: 'array', items: { type: 'integer' } },
       confirm: { type: 'boolean' } } } },
 ];
-const WRITE_TOOLS = new Set(['set_exhibit', 'set_bgm', 'set_exterior',
+const WRITE_TOOLS = new Set(['set_avatar', 'set_emote_order','set_exhibit', 'set_bgm', 'set_exterior',
   'set_interior', 'set_furniture', 'set_house_name_sign', 'set_floors',
   'apply_note_exhibits']);
 
@@ -195,18 +217,105 @@ function floorDataOf(space, floor) {
 const clampFloor = (v) => Math.min(3, Math.max(1, Math.trunc(Number(v)) || 1));
 const clampIndex = (v) => Math.min(7, Math.max(0, Math.trunc(Number(v)) || 0));
 
+
+const FURNITURE_CATALOG_MCP = {
+  rug: ['ラグ', [['round-red','丸・赤','#c97b63','#e8c9a0'],['square-blue','四角・青','#5a7a9e','#cfe0ee'],['oval-green','楕円・緑','#6a9a72','#e2efdc']]],
+  table: ['テーブル', [['wood','木の四角','#c9a06a','#a87f5c'],['round-white','丸・白','#f2ead8','#b8a888'],['glass','ガラス','#bfe3ee','#6a7885']]],
+  chair: ['椅子', [['wood','木','#b87a4e','#8a6544'],['cushion-red','赤クッション','#c94f6d','#8a6544'],['white','白','#f5f0e6','#b8a888']]],
+  sofa: ['ソファ', [['green','緑布','#5a9e8a','#4a8a76'],['leather','茶革','#9a6a4a','#7a5238'],['blue','青布','#5a7a9e','#46627e']]],
+  plant: ['観葉植物', [['green','緑','#6a9a62','#b87a4e'],['flower','花つき','#f28bb4','#c97b63'],['tall','背が高い','#4a7a52','#6a5138']]],
+  lamp: ['ランプ', [['warm','暖色','#ffd9a0','#46525f'],['white','白','#ffffff','#8a949e'],['paper','和紙','#fff3df','#8a6544']]],
+  bookshelf: ['本棚', [['wood','木','#8a6544','#a87f5c'],['white','白','#f5f0e6','#d8cbb2'],['dark','濃い木','#5a4232','#7a5c44']]],
+  bed: ['ベッド', [['blue','青','#7fb3d5','#a87f5c'],['pink','ピンク','#f2b8c6','#b87a4e'],['check','チェック緑','#8ab88a','#8a6544']]],
+};
+const escXml = (v) => String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function catalogSvg(title, subtitle, color, accent, kind) {
+  const shape = kind === 'rug'
+    ? `<ellipse cx="120" cy="92" rx="82" ry="48" fill="${color}"/><ellipse cx="120" cy="92" rx="52" ry="28" fill="${accent}"/>`
+    : kind === 'table'
+    ? `<rect x="42" y="62" width="156" height="18" rx="8" fill="${color}"/><rect x="58" y="80" width="12" height="62" fill="${accent}"/><rect x="170" y="80" width="12" height="62" fill="${accent}"/>`
+    : kind === 'chair'
+    ? `<rect x="82" y="34" width="76" height="72" rx="10" fill="${color}"/><rect x="72" y="104" width="96" height="18" rx="8" fill="${color}"/><rect x="82" y="122" width="10" height="42" fill="${accent}"/><rect x="148" y="122" width="10" height="42" fill="${accent}"/>`
+    : kind === 'sofa'
+    ? `<rect x="34" y="70" width="172" height="62" rx="18" fill="${color}"/><rect x="46" y="42" width="148" height="52" rx="16" fill="${accent}"/>`
+    : kind === 'plant'
+    ? `<path d="M92 112h56l-8 52H100z" fill="${accent}"/><circle cx="120" cy="72" r="42" fill="${color}"/><circle cx="86" cy="92" r="28" fill="${color}"/><circle cx="154" cy="92" r="28" fill="${color}"/>`
+    : kind === 'lamp'
+    ? `<path d="M88 34h64l18 58H70z" fill="${color}"/><rect x="116" y="92" width="8" height="58" fill="${accent}"/><rect x="88" y="150" width="64" height="10" rx="5" fill="${accent}"/>`
+    : kind === 'bookshelf'
+    ? `<rect x="58" y="24" width="124" height="140" fill="${color}"/><rect x="72" y="42" width="18" height="42" fill="#c94f6d"/><rect x="96" y="42" width="18" height="42" fill="#4a7a9e"/><rect x="120" y="42" width="18" height="42" fill="#e8a13a"/><rect x="72" y="102" width="18" height="42" fill="#5a9e7a"/><rect x="96" y="102" width="18" height="42" fill="#7a6ac9"/><rect x="120" y="102" width="18" height="42" fill="${accent}"/>`
+    : kind === 'bed'
+    ? `<rect x="34" y="82" width="172" height="54" rx="12" fill="${color}"/><rect x="34" y="48" width="28" height="88" rx="10" fill="${accent}"/><rect x="70" y="66" width="52" height="28" rx="12" fill="#ffffff"/>`
+    : `<circle cx="120" cy="62" r="38" fill="#ffe3c2"/><path d="M62 164c8-48 34-70 58-70s50 22 58 70z" fill="${color}"/><circle cx="106" cy="60" r="5" fill="#333"/><circle cx="134" cy="60" r="5" fill="#333"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="200" viewBox="0 0 240 200"><rect width="240" height="200" fill="#fff8ec"/>${shape}<text x="120" y="188" text-anchor="middle" font-family="sans-serif" font-size="15" fill="#333">${escXml(title)} ${escXml(subtitle)}</text></svg>`;
+  return 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+}
+export function catalogEntries(category, field) {
+  if (category === 'furniture') {
+    return Object.entries(FURNITURE_CATALOG_MCP)
+      .filter(([id]) => !field || id === field)
+      .flatMap(([id, [label, variants]]) => variants.map(([variant, vlabel, color, accent]) => ({
+        category, id, label, variant, variantLabel: vlabel, color, accent,
+        image: catalogSvg(label, vlabel, color, accent, id),
+      })));
+  }
+  if (category === 'avatar') {
+    const colors = ['#7fb3d5','#f2b8c6','#8ab88a','#f2d5a8','#b8a8e8','#f28bb4'];
+    const catalog = { ...AVATAR_CATALOG,
+      emoteOrder: EMOTES.map((e) => [e.id, e.label]) };
+    return Object.entries(catalog)
+      .filter(([id]) => !field || id === field)
+      .flatMap(([id, options], fi) => options.map(([variant, label], i) => ({
+        category, id, label: id, variant, variantLabel: label,
+        image: catalogSvg(id, label, colors[(fi + i) % colors.length], '#8a6544', 'avatar'),
+      })));
+  }
+  return [];
+}
+
 export async function callMcpTool(store, auth, name, args, opts = {}) {
   args = args && typeof args === 'object' ? args : {};
   if (WRITE_TOOLS.has(name) && auth.scope !== 'write') {
     return { error: 'read-only-token' };
   }
   // note取得は家の権限と独立 (公開情報)。差し替えは下で権限を検証する。
+  if (name === 'list_catalog') {
+    const category = args.category === 'avatar' ? 'avatar' : 'furniture';
+    const entries = catalogEntries(category, String(args.field || ''));
+    return { category, count: entries.length, entries };
+  }
+  if (name === 'get_catalog_image') {
+    const entry = catalogEntries(args.category, String(args.id || ''))
+      .find((e) => e.variant === args.variant);
+    if (!entry) return { error: 'catalog-not-found' };
+    const { image, ...meta } = entry;
+    return { ...meta, _mcpImage: {
+      data: image.split(',')[1], mimeType: 'image/svg+xml' } };
+  }
   if (name === 'note_latest_articles') {
     return fetchNoteArticles(args.url, args.limit, opts.fetchImpl);
   }
   const account = auth.accountId ? await store.getAccountById(auth.accountId) : null;
   if (!auth.superuser && (!account || account.status !== 'active')) {
     return { error: 'forbidden' };
+  }
+  if (['get_avatar', 'set_avatar', 'set_emote_order'].includes(name)) {
+    const targetAccountId = auth.superuser && args.accountId
+      ? String(args.accountId) : auth.accountId;
+    if (!targetAccountId) return { error: 'account-required' };
+    if (!auth.superuser && targetAccountId !== auth.accountId) {
+      return { error: 'forbidden' };
+    }
+    const userKey = accountUserKey(targetAccountId);
+    const current = sanitizeProfile(await store.getProfile(userKey)) ||
+      sanitizeProfile({});
+    if (name === 'get_avatar') return { profile: current };
+    const next = name === 'set_avatar'
+      ? sanitizeProfile({ ...current,
+          avatar: { ...current.avatar, ...(args.avatar || {}) } })
+      : sanitizeProfile({ ...current, emoteOrder: args.emoteOrder });
+    await store.putProfile(userKey, next);
+    return { ok: true, before: current, profile: next };
   }
   const state = (await store.getState()).state;
   const canAccess = (roomId) => auth.superuser ||
@@ -272,6 +381,7 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
 
   // ここから変更系: 現在の設定を土台に部分変更し、既存の検証を通す
   const space = clone((state.rooms || {})[roomId] || {});
+  const beforeSpace = clone(space);
   const detail = { roomId, tool: name };
   if (name === 'apply_note_exhibits') {
     if (args.confirm !== true) return { error: 'confirm-required' };
@@ -376,6 +486,7 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
   }).catch(() => { /* 記録失敗で操作は止めない */ });
   const after = (await store.getState()).state;
   return { ok: true, roomId, detail,
+    before: stripHeavyState({ rooms: { [roomId]: beforeSpace } }).rooms[roomId],
     space: stripHeavyState({ rooms: { [roomId]: clone(after.rooms[roomId]) } })
       .rooms[roomId] };
 }
@@ -423,10 +534,11 @@ export default async function handler(req, res) {
     if (method === 'tools/call') {
       const params = body.params || {};
       const result = await callMcpTool(store, auth, params.name, params.arguments);
-      reply({
-        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-        isError: !!result.error,
-      });
+      const { _mcpImage, ...rest } = result || {};
+      const content = [{ type: 'text', text: JSON.stringify(rest, null, 2) }];
+      if (_mcpImage) content.push({ type: 'image',
+        data: _mcpImage.data, mimeType: _mcpImage.mimeType });
+      reply({ content, isError: !!result.error });
       return;
     }
     send(res, 200, { jsonrpc: '2.0', id,

@@ -3,7 +3,7 @@ import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
 } from './town-layout.js?v=20261218-tree1';
 import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-tree1';
-import { skyStateAt } from './sky-time.js?v=20261218-tree1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261218-tree1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -16,8 +16,11 @@ import {
   normalizeEmoteOrder,
 } from './avatar-catalog.js?v=20261218-tree1';
 import {
-  AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST,
+  AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
 } from './asset-manifest.js?v=20261218-tree1';
+import {
+  seasonalStageAt, seasonalStageInfo,
+} from './seasonal-stage.js?v=20261218-tree1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -35,16 +38,16 @@ const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
 const QUALITY = IS_MOBILE ? {
   name: 'mobile', pixelRatioCap: 1.25, shadowSize: 640, shadowRange: 30,
   starCount: 520, milkyCount: 560, nebulaCount: 5, cloudCount: 16,
-  rainCount: 520, snowCount: 380, nearDetailRadius: 27,
-  interiorRadius: 19, detailRadius: 28, furnitureRadius: 24,
-  signRadius: 32, walkerRadius: 48, queueBudgetMs: 2.5, queueConcurrency: 1,
+  rainCount: 520, snowCount: 380, nearDetailRadius: 22,
+  interiorRadius: 19, detailRadius: 24, furnitureRadius: 20,
+  signRadius: 24, walkerRadius: 32, queueBudgetMs: 2.5, queueConcurrency: 1,
   signTextureScale: 0.75,
 } : {
   name: 'pc', pixelRatioCap: 2, shadowSize: 1024, shadowRange: 42,
   starCount: 950, milkyCount: 1100, nebulaCount: 9, cloudCount: 30,
-  rainCount: 1100, snowCount: 800, nearDetailRadius: 36,
-  interiorRadius: 26, detailRadius: 36, furnitureRadius: 30,
-  signRadius: 40, walkerRadius: 60, queueBudgetMs: 4, queueConcurrency: 2,
+  rainCount: 1100, snowCount: 800, nearDetailRadius: 30,
+  interiorRadius: 26, detailRadius: 30, furnitureRadius: 26,
+  signRadius: 32, walkerRadius: 42, queueBudgetMs: 4, queueConcurrency: 2,
   signTextureScale: 1,
 };
 setSurfaceQuality(IS_MOBILE
@@ -79,6 +82,8 @@ function finishBoot() {
   // 本体が来る前に押された一人称切り替え・キャラメイク・メニューや、
   // 倒したままのスティック・キーをここで引き継ぐ。
   if (typeof applyEarlyInput === 'function') applyEarlyInput();
+  syncLoadContextFromLocation('boot-playable');
+  maybeRefreshSeasonalStage('boot');
   updateLoadChip();
 }
 let loadChipTimer = 0;
@@ -116,10 +121,157 @@ const assetQueue = new AssetQueue({
   budgetMs: QUALITY.queueBudgetMs,
   onProgress: () => updateLoadChip(),
 });
-// 素材登録の入口。マニフェストID・距離・生成関数を渡すだけでよい。
+// ロード順は固定しない。起動・ログイン・自キャラ切り替え・入室・
+// キャラメイク・メニュー／ダイアログ・移動先の変化に合わせて、
+// 今必要なものをキューの先頭へ繰り上げ、不要になったものは後ろへ
+// 回す。家に入ったら、その家の中のもの全部（室内・展示プレビュー・
+// 家具を含む室内生成・BGM・本体取得）を他の素材より先にする。
+// 季節ステージ: 通常ステージを残し、クリスマスは別レイヤーで重ねる。
+// 日本時間12月1日〜25日いっぱいまでクリスマス、26日から通常へ戻る。
+// ?stage=christmas / ?stage=normal は実画面確認用。
+const seasonalStageOverride = new URLSearchParams(location.search).get('stage') || '';
+let seasonalStage = seasonalStageAt(Date.now(), seasonalStageOverride);
+let seasonalStageCheckedAt = 0;
+let seasonalStats = null;
+let seasonalGroup = null;
+let seasonalLightMat = null;
+let seasonalCollisionCircles = [];
+let loadContext = {
+  reason: 'boot', insideKind: '', insideId: '', floor: 1,
+  destinationKind: '', destinationId: '', destinationFloor: 1,
+  modalKind: '', modalSpaceKind: '', modalSpaceId: '',
+  focusX: 0, focusZ: 12,
+};
+let lastLoadContextStats = null;
+let tourLoadDestination = null;
+function loadContextTarget() {
+  if (loadContext.modalSpaceKind && loadContext.modalSpaceId) {
+    return { kind: loadContext.modalSpaceKind, id: loadContext.modalSpaceId,
+      floor: loadContext.floor || 1, modal: true };
+  }
+  if (loadContext.destinationKind && loadContext.destinationId) {
+    return { kind: loadContext.destinationKind,
+      id: loadContext.destinationId,
+      floor: loadContext.destinationFloor || 1, destination: true };
+  }
+  if (loadContext.insideKind && loadContext.insideId) {
+    return { kind: loadContext.insideKind, id: loadContext.insideId,
+      floor: loadContext.floor || 1, inside: true };
+  }
+  return null;
+}
+function contextScoreFor(taskLike) {
+  const meta = taskLike.meta || {};
+  const kind = meta.kind || '';
+  const pos = taskLike.position || null;
+  const dist = pos
+    ? Math.hypot(loadContext.focusX - pos.x, loadContext.focusZ - pos.z)
+    : (Number.isFinite(taskLike.distance) ? taskLike.distance : 40);
+  const near = Math.min(dist, 120) * 0.1;
+  // キャラメイク中はプレビュー用サンプルだけが今必要。閉じたら
+  // refreshLoadContext で通常順へ戻し、残ったサンプルは後ろへ回す。
+  if (kind === 'weather-visual') return -160;
+  if (avatarSettingsOpen) {
+    return kind === 'avatar-thumb' ? -120 : 160 + near;
+  }
+  if (kind === 'avatar-thumb') return 130 + near;
+  const target = loadContextTarget();
+  const sameSpace = target && meta.spaceKind === target.kind &&
+    String(meta.spaceId || '') === String(target.id || '');
+  if (target && (target.inside || target.destination || target.modal)) {
+    if (sameSpace) {
+      const floorDiff = Math.abs((meta.floor || target.floor || 1) -
+        (target.floor || 1));
+      if (kind === 'space-full') return -150;
+      if (kind === 'exhibit-image' && !meta.window) {
+        return -145 + floorDiff * 2 + (meta.index || 0) * 0.01;
+      }
+      if (kind === 'interior') return -140 + floorDiff;
+      if (kind === 'bgm') return -125;
+      if (kind === 'exhibit-image' && meta.window) return -120;
+      if (kind === 'stall-detail') return -118;
+      return -110 + near;
+    }
+    // 入った家・開いた画面と関係ない室内・展示・BGM・本体は後ろへ。
+    if (['interior', 'space-full', 'exhibit-image', 'bgm'].includes(kind)) {
+      return 90 + near;
+    }
+    if (kind === 'sky-detail') {
+      return currentSky && currentSky.starVisibility > 0.5 ? 60 : 100;
+    }
+    // 季節飾りは家の中のもの全部より後。入室直後に割り込ませない。
+    if (kind === 'seasonal') return 70 + near;
+    // 窓の外に見える近くの街は、家の中の後で近い順に。
+    return 45 + near;
+  }
+  // 屋外・起動直後・移動先が変わった直後は、距離だけでなく種類でも
+  // 差を付ける。同順位の登録順で室内や展示が埋もれないようにする。
+  if (kind === 'interior') return 4 + near;
+  if (kind === 'exhibit-image') return 6 + near;
+  if (kind === 'space-full') return 8 + near;
+  if (kind === 'town-cell') return 10 + near;
+  // 屋外では近くの家の次に季節飾り。中央ツリーと路面の雪は土台として
+  // 先に出し、家・街灯・屋台の飾りは近い区画から順次出す。
+  if (kind === 'seasonal') return 8.5 + near;
+  if (kind === 'street-furniture') return 13 + near;
+  if (kind === 'stall-detail' || kind === 'town-detail') return 15 + near;
+  if (kind === 'avatar-npc' || kind === 'avatar-walker') return 9 + near;
+  if (kind === 'bgm') return 30 + near;
+  if (kind === 'sky-detail') {
+    return currentSky && currentSky.starVisibility > 0.5 ? 2 : 55;
+  }
+  return 25 + near;
+}
+function queueOrderSnapshot(limit = 10) {
+  const brief = (task) => ({
+    id: task.id, label: task.label, priority: Math.round(task.priority * 100) / 100,
+    kind: (task.meta && task.meta.kind) || '',
+    space: task.meta && task.meta.spaceKind
+      ? task.meta.spaceKind + ':' + task.meta.spaceId : '',
+  });
+  return {
+    active: [...assetQueue.active.values()]
+      .sort((a, b) => (a.priority - b.priority) || (a.seq - b.seq))
+      .slice(0, limit).map(brief),
+    pending: assetQueue.sortedPending().slice(0, limit).map(brief),
+  };
+}
+function refreshLoadContext(reason, patch = {}) {
+  const before = queueOrderSnapshot(8);
+  loadContext = { ...loadContext, ...patch, reason: reason || loadContext.reason };
+  assetQueue.reorder((task) => contextScoreFor(task), loadContext.reason);
+  const after = queueOrderSnapshot(8);
+  lastLoadContextStats = {
+    reason: loadContext.reason,
+    inside: loadContext.insideKind
+      ? loadContext.insideKind + ':' + loadContext.insideId : '',
+    destination: loadContext.destinationKind
+      ? loadContext.destinationKind + ':' + loadContext.destinationId : '',
+    modal: loadContext.modalKind || '',
+    modalSpace: loadContext.modalSpaceKind
+      ? loadContext.modalSpaceKind + ':' + loadContext.modalSpaceId : '',
+    avatarSettingsOpen: !!avatarSettingsOpen,
+    before, after,
+    reorders: assetQueue.stats.reorders,
+    preemptions: assetQueue.stats.preemptions,
+  };
+  return lastLoadContextStats;
+}
+// 素材登録の入口。登録時点の文脈でも先頭へ置き、文脈が変わったら
+// refreshLoadContext で全体を並べ替える。
 function queueAsset(entry) {
-  // 進捗表示は AssetQueue 側でまとめて通知される。
-  return assetQueue.register(entry);
+  const manifest = manifestEntry(entry.manifestId || entry.id);
+  const basePriority = entry.basePriority !== undefined
+    ? entry.basePriority
+    : (manifest ? manifest.priority
+      : (entry.priority !== undefined && entry.priority >= 0
+        ? entry.priority : PRIORITY.background));
+  const score = contextScoreFor(entry);
+  return assetQueue.register({
+    ...entry,
+    basePriority,
+    priority: Number.isFinite(score) ? score : entry.priority,
+  });
 }
 // アバター設定を開いている間は、街・家など裏側の読み込みを止めて
 // プレビューとサンプル画像を先に出す。閉じたら通常の順次ロードへ戻る。
@@ -128,6 +280,10 @@ function setAvatarSettingsFocus(open) {
   avatarSettingsOpen = open;
   assetQueue.setFocus(open
     ? (task) => task.id.startsWith('avatar-thumb:') : null);
+  refreshLoadContext(open ? 'avatar-settings-open' : 'avatar-settings-close', {
+    modalKind: open ? 'avatar-settings' : '',
+    modalSpaceKind: '', modalSpaceId: '',
+  });
 }
 // 原則: ロードのために動かない機能があっては本末転倒。
 // 操作が来たら裏側の読み込みを止め、画面表示と入力を優先する。
@@ -260,6 +416,7 @@ function cancelLoginSwitch(gate, outcome) {
   releaseLoginSwitchPause(gate);
   lastLoginSwitchStats = loginSwitchStatsOf(gate);
   if (loginSwitchGate === gate) loginSwitchGate = null;
+  syncLoadContextFromLocation('switch-cancelled:' + gate.reason);
 }
 async function presentLoginSwitch(gate) {
   ensureLoginSwitchPaused(gate);
@@ -273,12 +430,9 @@ async function presentLoginSwitch(gate) {
   gate.presentedAt = performance.now();
   gate.outcome = 'presented';
   gate.finishedAt = gate.presentedAt;
-  // 再開時は現在位置から近いものを先にし、操作直後の短い間は
-  // 入力と提示を優先してから通常の順次ロードへ戻す。
-  assetQueue.reprioritize((task) => task.position
-    ? Math.hypot(player.pos.x - task.position.x,
-        player.pos.z - task.position.z)
-    : Infinity);
+  // 再開時は今の文脈で必要なものを先頭へ戻す。家の中なら家の中の
+  // もの全部、キャラメイク中ならサンプル、屋外なら近いものから。
+  syncLoadContextFromLocation('switch-presented:' + gate.reason);
   operationPriorityUntil = Math.max(
     operationPriorityUntil, performance.now() + 180);
   releaseLoginSwitchPause(gate);
@@ -528,6 +682,10 @@ function emptyExhibits() {
   const colors = ['#7fb3d5', '#f2b880', '#a3b8e8', '#b8e0c8', '#e8b8d0', '#f7dc6f', '#f5b7b1', '#aed6f1'];
   return colors.map((c) => emptyExhibit(c));
 }
+// アップロード本体が初期取得から外れている間も、hasDataUrl があれば
+// 設定済み展示として額縁とプレビュー取得を出す。未設定枠には出さない。
+const exhibitHasContent = (ex) => !!ex &&
+  !!(ex.title || ex.url || ex.imageUrl || ex.dataUrl || ex.hasDataUrl);
 const EXTERIOR_WALLS = ['#f7e3c3', '#f9d5c3', '#d9e8c9', '#c9e2f2',
   '#f2d1e0', '#fff1b8', '#e3d7f2', '#cde7dd'];
 const EXTERIOR_ROOFS = ['#e07856', '#c94f6d', '#5a9e7a', '#4a7a9e',
@@ -554,14 +712,50 @@ const MATERIAL_LABELS = {
 };
 // 家具カタログ (共通部品)。tier は将来の有料素材用で、今は全て無料。
 const FURNITURE_CATALOG = {
-  rug: { label: 'ラグ', slot: 'center' },
-  table: { label: 'テーブル', slot: 'left' },
-  chair: { label: '椅子', slot: 'left' },
-  sofa: { label: 'ソファ', slot: 'back-left' },
-  plant: { label: '観葉植物', slot: 'front-left' },
-  lamp: { label: 'ランプ', slot: 'front-right' },
-  bookshelf: { label: '本棚', slot: 'back-center' },
-  bed: { label: 'ベッド', slot: 'left-wall' },
+  rug: { label: 'ラグ', slot: 'center', variants: {
+    'round-red': { label: '丸・赤', color: '#c97b63', accent: '#e8c9a0' },
+    'square-blue': { label: '四角・青', color: '#5a7a9e', accent: '#cfe0ee' },
+    'oval-green': { label: '楕円・緑', color: '#6a9a72', accent: '#e2efdc' },
+  } },
+  table: { label: 'テーブル', slot: 'left', variants: {
+    'wood': { label: '木の四角', color: '#c9a06a', accent: '#a87f5c' },
+    'round-white': { label: '丸・白', color: '#f2ead8', accent: '#b8a888' },
+    'glass': { label: 'ガラス', color: '#bfe3ee', accent: '#6a7885' },
+  } },
+  chair: { label: '椅子', slot: 'left', variants: {
+    'wood': { label: '木', color: '#b87a4e', accent: '#8a6544' },
+    'cushion-red': { label: '赤クッション', color: '#c94f6d', accent: '#8a6544' },
+    'white': { label: '白', color: '#f5f0e6', accent: '#b8a888' },
+  } },
+  sofa: { label: 'ソファ', slot: 'back-left', variants: {
+    'green': { label: '緑布', color: '#5a9e8a', accent: '#4a8a76' },
+    'leather': { label: '茶革', color: '#9a6a4a', accent: '#7a5238' },
+    'blue': { label: '青布', color: '#5a7a9e', accent: '#46627e' },
+  } },
+  plant: { label: '観葉植物', slot: 'front-left', variants: {
+    'green': { label: '緑', color: '#6a9a62', accent: '#b87a4e' },
+    'flower': { label: '花つき', color: '#f28bb4', accent: '#c97b63' },
+    'tall': { label: '背が高い', color: '#4a7a52', accent: '#6a5138' },
+  } },
+  lamp: { label: 'ランプ', slot: 'front-right', variants: {
+    'warm': { label: '暖色', color: '#ffd9a0', accent: '#46525f' },
+    'white': { label: '白', color: '#ffffff', accent: '#8a949e' },
+    'paper': { label: '和紙', color: '#fff3df', accent: '#8a6544' },
+  } },
+  bookshelf: { label: '本棚', slot: 'back-center', variants: {
+    'wood': { label: '木', color: '#8a6544', accent: '#a87f5c' },
+    'white': { label: '白', color: '#f5f0e6', accent: '#d8cbb2' },
+    'dark': { label: '濃い木', color: '#5a4232', accent: '#7a5c44' },
+  } },
+  bed: { label: 'ベッド', slot: 'left-wall', variants: {
+    'blue': { label: '青', color: '#7fb3d5', accent: '#a87f5c' },
+    'pink': { label: 'ピンク', color: '#f2b8c6', accent: '#b87a4e' },
+    'check': { label: 'チェック緑', color: '#8ab88a', accent: '#8a6544' },
+  } },
+};
+const furnitureVariantOf = (item) => {
+  const variants = FURNITURE_CATALOG[item.id].variants;
+  return variants[item.variant] ? item.variant : Object.keys(variants)[0];
 };
 const FURNITURE_IDS = Object.keys(FURNITURE_CATALOG);
 const FURNITURE_SLOTS = ['center', 'left', 'back-left', 'front-left',
@@ -580,7 +774,8 @@ function normalizeFurniture(raw) {
     seenUid.add(uid);
     const slot = item && FURNITURE_SLOTS.includes(item.slot)
       ? item.slot : FURNITURE_CATALOG[id].slot;
-    const entry = { uid, id, slot, tier: 'free' };
+    const entry = { uid, id, slot, tier: 'free',
+      variant: furnitureVariantOf({ id, variant: item && item.variant }) };
     const x = item ? Number(item.x) : NaN;
     const z = item ? Number(item.z) : NaN;
     if (Number.isFinite(x) && Number.isFinite(z)) {
@@ -838,7 +1033,7 @@ function floorDataOf(data, floor) {
 }
 const floorHasExhibits = (data, floor) => {
   const fd = floorDataOf(data, floor);
-  return !!fd && fd.exhibits.some((ex) => ex && (ex.title || ex.imageUrl || ex.dataUrl));
+  return !!fd && fd.exhibits.some(exhibitHasContent);
 };
 const buildingHasExhibits = (data) => {
   if (!data) return false;
@@ -1109,7 +1304,9 @@ async function loadState() {
     applyPersonal(personalNow);
   }
 
-  const preservePersonal = () => bootPersonalDirty || avatarSettingsOpen;
+  // キャラメイクを開いているだけでは未保存の下書きを正本にしない。
+  // 実際に保存した時だけ bootPersonalDirty が立ち、その保存を優先する。
+  const preservePersonal = () => bootPersonalDirty;
   // 起動取得の間にログイン／ログアウトが起きたら、その完了処理が
   // 名前・姿の正本。古い取得で上書きしたり追従へ落としたりしない。
   if (bootAuthGeneration !== authGeneration) return;
@@ -1162,6 +1359,13 @@ async function loadState() {
     const cache = readAccountCache(authUser);
     if (cache && !preservePersonal()) {
       applyPersonal(normalizePersonal(cache).profile);
+    }
+  }
+  if (avatarSettingsOpen && !bootPersonalDirty) {
+    // 起動取得で保存済みの姿が届いたら、開いている下書きも
+    // 保存済みの名前・姿へ差し替える。未保存の下書きは適用しない。
+    try { openAvatarSettings(); } catch (e) {
+      console.error('avatar settings refresh after boot failed', e);
     }
   }
 }
@@ -1231,6 +1435,7 @@ function startBootStateLoad() {
 
 // アップロード素材の本体は初期取得に入っていない。必要になった1件だけ取る。
 const fullSpaceLoaded = new Set();
+const fullSpaceRetryAt = new Map();
 function spaceHasHeavyClient(data) {
   if (!data) return false;
   const floorHas = (fd) => !!fd && (
@@ -1244,13 +1449,18 @@ function spaceHasHeavyClient(data) {
 async function ensureFullSpace(kind, id, priority) {
   const key = kind + ':' + id;
   const data = kind === 'room' ? state.rooms[id] : state.booths[id];
-  if (!data || !spaceHasHeavyClient(data) || fullSpaceLoaded.has(key)) {
+  if (!data || !spaceHasHeavyClient(data)) return data;
+  // 保存応答などで本体なしに戻った場合は、取得済み扱いを外して取り直す。
+  if (fullSpaceLoaded.has(key)) fullSpaceLoaded.delete(key);
+  if (priority !== PRIORITY.operation &&
+      performance.now() < (fullSpaceRetryAt.get(key) || 0)) {
     return data;
   }
   const handle = queueAsset({
     id: 'space-full:' + key, manifestId: 'exhibit:image',
     priority: priority !== undefined ? priority : PRIORITY.operation,
     label: '展示とBGM', cache: false,
+    meta: { kind: 'space-full', spaceKind: kind, spaceId: id },
     load: async () => {
       const res = await fetch('/api/state?space=' +
         encodeURIComponent(key), { cache: 'no-store' });
@@ -1261,11 +1471,24 @@ async function ensureFullSpace(kind, id, priority) {
       const num = kind === 'room' ? Number(id) || 1 : 2;
       const fallback = kind === 'room' ? defaultRoom(num) : defaultStall(id);
       state[section][id] = normalizeSpace(payload.space, fallback, num);
-      fullSpaceLoaded.add(key);
+      // 本体が返っていないのに取得済みにすると、仮画像のまま止まる。
+      if (!spaceHasHeavyClient(state[section][id])) {
+        fullSpaceLoaded.add(key);
+      } else {
+        fullSpaceLoaded.delete(key);
+      }
+      if (typeof refreshExhibitPreviewsForSpace === 'function') {
+        try { refreshExhibitPreviewsForSpace(kind, id); } catch (e) { /* 表示側で再試行する */ }
+      }
       return state[section][id];
     },
   });
   const result = await handle.promise;
+  if (!fullSpaceLoaded.has(key)) {
+    fullSpaceRetryAt.set(key, performance.now() + 2500);
+  } else {
+    fullSpaceRetryAt.delete(key);
+  }
   return result && result !== 'color-panel' ? result
     : (kind === 'room' ? state.rooms[id] : state.booths[id]);
 }
@@ -1329,6 +1552,32 @@ async function saveSharedSpace(kind, id, draft) {
       state.rooms = normalized.rooms;
       state.booths = normalized.booths;
       storageMode = 'neon';
+      // 保存応答はアップロード本体を含まない。編集中に持っていた本体を
+      // 戻し、展示が仮画像へ戻らないようにする。
+      const section = kind === 'room' ? 'rooms' : 'booths';
+      const savedSpace = state[section][id];
+      if (savedSpace && draft) {
+        const restore = (nextFd, draftFd) => {
+          if (!nextFd || !draftFd) return;
+          if (draftFd.bgm && draftFd.bgm.dataUrl && nextFd.bgm) {
+            nextFd.bgm.dataUrl = draftFd.bgm.dataUrl;
+            nextFd.bgm.hasDataUrl = false;
+          }
+          (nextFd.exhibits || []).forEach((ex, i) => {
+            const d = (draftFd.exhibits || [])[i];
+            if (d && d.dataUrl) { ex.dataUrl = d.dataUrl; ex.hasDataUrl = false; }
+          });
+        };
+        restore(savedSpace, draft);
+        const upper = savedSpace.building && savedSpace.building.upper;
+        const draftUpper = draft.building && draft.building.upper;
+        if (upper && draftUpper) {
+          for (const f of Object.keys(upper)) restore(upper[f], draftUpper[f]);
+        }
+      }
+      sharedStateRev = Number(normalized.rev) || sharedStateRev;
+      fullSpaceLoaded.delete(kind + ':' + id);
+      fullSpaceRetryAt.delete(kind + ':' + id);
     }
     if (!bootStateLoadDone) bootEditedSpaces.add(kind + ':' + id);
     return true;
@@ -1605,7 +1854,9 @@ function makeStarPoints(count, seedStart, band) {
   skyGroup.add(points);
   return points;
 }
-// 星空・星雲・雲・雨雪の粒子は初期表示には不要なので後回しにする。
+// 星空・星雲は初期表示には不要なので後回しにする。ただし雲・雨・雪は
+// 天候表示そのものなので、星空詳細の最後に置かず、天候が出た
+// フレームで ensureWeatherVisuals が用意する。
 // 基本の空 (色・太陽・月・明るさ・天候の状態) は skyDome と光だけで先に出る。
 let starPoints = null;
 let milkyWayPoints = null;
@@ -1638,9 +1889,6 @@ function* buildSkyDetail() {
     nebulaSprites.push(sprite);
     yield;
   }
-  buildClouds();
-  yield;
-  yield* buildPrecipitation();
 }
 const sunDisc = new THREE.Mesh(new THREE.CircleGeometry(6.5, 32),
   new THREE.MeshBasicMaterial({ color: '#fff6d8', fog: false, transparent: true }));
@@ -1710,7 +1958,7 @@ function makePrecipitation(count, seedStart, size, color, opacity) {
   const seeds = new Float32Array(count);
   for (let i = 0; i < count; i++) {
     const az = rnd() * Math.PI * 2;
-    const radius = 7 + rnd() * 20;
+    const radius = 6 + rnd() * 20;
     positions.set([Math.cos(az) * radius, rnd() * 26, Math.sin(az) * radius],
       i * 3);
     seeds[i] = rnd();
@@ -1722,17 +1970,46 @@ function makePrecipitation(count, seedStart, size, color, opacity) {
   });
   const points = new THREE.Points(geo, material);
   points.frustumCulled = false;
+  points.renderOrder = 6;
   points.userData = { seeds, baseOpacity: opacity };
   scene.add(points);
   return points;
 }
 let rainPoints = null;
 let snowPoints = null;
-function* buildPrecipitation() {
-  if (rainPoints) return;
-  rainPoints = makePrecipitation(QUALITY.rainCount, 998877, 0.16, '#bcd8f2', 0.75);
-  yield;
-  snowPoints = makePrecipitation(QUALITY.snowCount, 665544, 0.24, '#ffffff', 0.95);
+let weatherVisualStats = null;
+// 天候表示と見た目を一致させる。雨・雪・雲はロードキューの
+// 後ろで待たせず、必要になったフレームでその場で用意する。
+// 粒子数はスマホでも数百点で、生成は1回だけ。ログイン切り替え・
+// キャラメイク・モーダル・移動中でも天候だけは遅らせない。
+function ensureWeatherVisuals(weather) {
+  const visual = weatherVisualState(weather);
+  if (visual.needsRain && !rainPoints) {
+    rainPoints = makePrecipitation(
+      QUALITY.rainCount, 998877, 0.18, '#bcd8f2', 0.8);
+  }
+  if (visual.needsSnow && !snowPoints) {
+    snowPoints = makePrecipitation(
+      QUALITY.snowCount, 665544, 0.3, '#ffffff', 0.98);
+  }
+  if (visual.needsClouds && !cloudSprites.length) buildClouds();
+  weatherVisualStats = {
+    ...visual,
+    rainBuilt: !!rainPoints,
+    snowBuilt: !!snowPoints,
+    cloudsBuilt: cloudSprites.length > 0,
+    rainCount: rainPoints ? rainPoints.geometry.getAttribute('position').count : 0,
+    snowCount: snowPoints ? snowPoints.geometry.getAttribute('position').count : 0,
+    cloudCount: cloudSprites.length,
+    rainVisible: !!(rainPoints && rainPoints.visible),
+    snowVisible: !!(snowPoints && snowPoints.visible),
+    rainOpacity: rainPoints ? rainPoints.material.opacity : 0,
+    snowOpacity: snowPoints ? snowPoints.material.opacity : 0,
+    cloudOpacity: cloudSprites.length ? cloudSprites[0].material.opacity : 0,
+    fogNear: scene.fog ? scene.fog.near : null,
+    fogFar: scene.fog ? scene.fog.far : null,
+  };
+  return visual;
 }
 function queueSkyDetail(priority) {
   if (loginLoadPaused() || starPoints || skyDetailQueued) return;
@@ -1740,7 +2017,7 @@ function queueSkyDetail(priority) {
   queueAsset({
     id: 'sky:detail:build', manifestId: 'sky:detail',
     priority: priority !== undefined ? priority : PRIORITY.background,
-    label: '星空と雲', cache: false,
+    label: '星空', cache: false, meta: { kind: 'sky-detail' },
     onCancel: () => { skyDetailQueued = false; },
     load: function* () { yield* buildSkyDetail(); return true; },
   });
@@ -1768,9 +2045,14 @@ let skyHudAt = 0;
 let currentSky = null;
 
 function updateSky(dt, elapsed) {
-  const sky = skyStateAt(nowServerMs());
+  // クリスマスステージ中は天候を常に雪に固定する。通常ステージへ
+  // 戻った次のフレームから、通常の決定的天候へ戻る。
+  const sky = skyStateAt(nowServerMs(),
+    seasonalStage === 'christmas' ? 'snow' : '');
   currentSky = sky;
   const w = sky.weather;
+  // 表示する天候の見た目を、このフレームの描画前に用意する。
+  ensureWeatherVisuals(w);
   const day = sky.daylight;
   const dusk = sky.dusk;
   const night = sky.night;
@@ -1831,9 +2113,9 @@ function updateSky(dt, elapsed) {
   placeDisc(moonDisc, moonGlowSprite, _moonDir,
     clamp(sky.moonAltitude * 6 + 0.3, 0, 1) * (0.35 + night * 0.65) *
     (1 - w.cloud * 0.8) * (1 - w.fog * 0.9));
-  // 星・天の川・星雲 (詳細は後回し生成。夜・曇り・雨雪が近づいたら優先する)
-  if (!starPoints && (sky.starVisibility > 0.02 || w.cloud > 0.25 ||
-      w.rain > 0.02 || w.snow > 0.02)) {
+  // 星・天の川・星雲だけは詳細として後回し生成する。雲・雨・雪は
+  // ensureWeatherVisuals で既に用意済みで、ここへは含めない。
+  if (!starPoints && sky.starVisibility > 0.02) {
     queueSkyDetail(PRIORITY.visible);
   }
   if (starPoints && milkyWayPoints) {
@@ -1938,7 +2220,7 @@ function updateSky(dt, elapsed) {
   const updatePrecip = (points, amount, fallSpeed, sway) => {
     if (!points) return;
     points.material.opacity = amount * points.userData.baseOpacity;
-    points.visible = amount > 0.02;
+    points.visible = amount > 0.015;
     if (!points.visible) return;
     points.position.set(player.pos.x, 0, player.pos.z);
     const attr = points.geometry.getAttribute('position');
@@ -1956,6 +2238,16 @@ function updateSky(dt, elapsed) {
   };
   updatePrecip(rainPoints, w.rain, 17, 0);
   updatePrecip(snowPoints, w.snow, 2.6, 0.55);
+  if (weatherVisualStats) {
+    weatherVisualStats.rainVisible = !!(rainPoints && rainPoints.visible);
+    weatherVisualStats.snowVisible = !!(snowPoints && snowPoints.visible);
+    weatherVisualStats.rainOpacity = rainPoints ? rainPoints.material.opacity : 0;
+    weatherVisualStats.snowOpacity = snowPoints ? snowPoints.material.opacity : 0;
+    weatherVisualStats.cloudOpacity = cloudSprites.length
+      ? cloudSprites[0].material.opacity : 0;
+    weatherVisualStats.fogNear = scene.fog.near;
+    weatherVisualStats.fogFar = scene.fog.far;
+  }
   // 濡れた道と水たまり
   for (const [material, base] of wetMaterials) {
     material.roughness = base.roughness * (1 - w.wet * 0.62);
@@ -1973,8 +2265,10 @@ function updateSky(dt, elapsed) {
       const icons = { clear: '☀', cloudy: '☁', rain: '☂', snow: '❄', fog: '霧' };
       const phase = night > 0.65 ? '夜' : dusk > 0.4
         ? (isMorning ? '朝' : '夕') : '昼';
-      el.textContent = sky.time.label + ' ' + phase + '・' +
-        (icons[w.dominant] || '') + w.label;
+      const icon = w.transitioning
+        ? (icons[w.from] || '') + '→' + (icons[w.to] || '')
+        : (icons[w.dominant] || '');
+      el.textContent = sky.time.label + ' ' + phase + '・' + icon + w.label;
       el.title = 'アプリ内時刻（実時間1時間で1日）と天候';
     }
   }
@@ -2236,6 +2530,294 @@ function exhibitPreviewUrl(ex) {
   return '';
 }
 
+const exhibitPreviewFrames = new Set();
+const EXHIBIT_PREVIEW_RETRY_MS = 2500;
+function currentExhibitForRef(ref) {
+  if (!ref || !ref.kind || !ref.id) return null;
+  const base = ref.kind === 'room' ? state.rooms[ref.id] : state.booths[ref.id];
+  if (!base) return null;
+  const fd = ref.kind === 'room' ? floorDataOf(base, ref.floor || 1) : base;
+  return fd && fd.exhibits ? fd.exhibits[ref.index || 0] : null;
+}
+function exhibitFrameInScene(frameState) {
+  let node = frameState && frameState.plane;
+  while (node) {
+    if (node === scene) {
+      frameState.wasInScene = true;
+      return true;
+    }
+    node = node.parent;
+  }
+  return false;
+}
+function scheduleExhibitPreviewRetry(frameState, delayMs) {
+  if (!frameState || frameState.loaded) return;
+  clearTimeout(frameState.retryTimer);
+  frameState.retryTimer = setTimeout(() => {
+    frameState.retryTimer = 0;
+    if (frameState.wasInScene && !exhibitFrameInScene(frameState)) {
+      exhibitPreviewFrames.delete(frameState);
+      return;
+    }
+    queueExhibitPreview(frameState);
+  }, Math.max(50, delayMs || EXHIBIT_PREVIEW_RETRY_MS));
+}
+function applyExhibitTexture(frameState, tex, src) {
+  const ex = currentExhibitForRef(frameState.ref) || frameState.exhibit;
+  if (!tex || !tex.isTexture || exhibitPreviewUrl(ex) !== src) return false;
+  frameState.exhibit = ex;
+  frameState.planeMat.map = tex;
+  frameState.planeMat.needsUpdate = true;
+  frameState.loaded = true;
+  frameState.loadedSrc = src;
+  frameState.failed = false;
+  frameState.loadingSrc = '';
+  frameState.retryAt = 0;
+  clearTimeout(frameState.retryTimer);
+  frameState.retryTimer = 0;
+  return true;
+}
+function failExhibitPreview(frameState, src, reason) {
+  const ex = currentExhibitForRef(frameState.ref) || frameState.exhibit;
+  if (exhibitPreviewUrl(ex) !== src || frameState.loaded) return;
+  frameState.loadingSrc = '';
+  frameState.failed = true;
+  frameState.failReason = reason || 'load-failed';
+  frameState.attempts = (frameState.attempts || 0) + 1;
+  frameState.retryAt = performance.now() + EXHIBIT_PREVIEW_RETRY_MS;
+  // 再入室や文脈変化を待たず、その場にいても仮画像から差し替える。
+  scheduleExhibitPreviewRetry(frameState, EXHIBIT_PREVIEW_RETRY_MS);
+}
+function exhibitPreviewRelevant(frameState) {
+  const ref = frameState && frameState.ref;
+  if (!ref) return false;
+  const target = loadContextTarget();
+  if (target && target.kind === ref.kind &&
+      String(target.id || '') === String(ref.id || '')) return true;
+  if (!Number.isFinite(ref.x) || !Number.isFinite(ref.z)) return true;
+  return Math.hypot(player.pos.x - ref.x, player.pos.z - ref.z) <=
+    QUALITY.detailRadius + 8;
+}
+function queueExhibitPreview(frameState) {
+  if (!frameState) return;
+  if (!exhibitPreviewRelevant(frameState)) {
+    // 遠くの展示・入っていない室内の展示は読み込まない。近づく／
+    // 入る／対象画面を開いたときに改めて登録する。
+    frameState.loadingSrc = '';
+    scheduleExhibitPreviewRetry(frameState, 5000);
+    return;
+  }
+  if (frameState.wasInScene && !exhibitFrameInScene(frameState)) {
+    exhibitPreviewFrames.delete(frameState);
+    return;
+  }
+  const ref = frameState.ref;
+  const ex = currentExhibitForRef(ref) || frameState.exhibit;
+  if (!ex || !exhibitHasContent(ex)) return;
+  frameState.exhibit = ex;
+  const src = exhibitPreviewUrl(ex);
+  if (frameState.loaded && frameState.loadedSrc === src) return;
+  if (frameState.loaded && frameState.loadedSrc !== src) {
+    // 編集や本体取得で展示が変わったら、古い実物・仮画像のままにしない。
+    frameState.loaded = false;
+    frameState.loadedSrc = '';
+    frameState.planeMat.map = panelTexture(ex, ex.url ? 'クリックで開く' : '');
+    frameState.planeMat.needsUpdate = true;
+  }
+  if (!src) {
+    if (ex.hasDataUrl && ref && ref.kind && ref.id) {
+      if (frameState.fullRequested) return;
+      const waitMs = (frameState.fullRetryAt || 0) - performance.now();
+      if (waitMs > 0) {
+        frameState.failed = true;
+        frameState.failReason = 'full-space-retry-wait';
+        scheduleExhibitPreviewRetry(frameState, waitMs);
+        return;
+      }
+      frameState.fullRequested = true;
+      frameState.failed = false;
+      ensureFullSpace(ref.kind, ref.id, PRIORITY.context)
+        .then(() => {
+          frameState.fullRequested = false;
+          const nextEx = currentExhibitForRef(ref) || ex;
+          if (exhibitPreviewUrl(nextEx)) {
+            queueExhibitPreview(frameState);
+          } else {
+            // 本体取得が失敗した／本体が返らなかった場合に即時再帰せず、
+            // 間隔を置いて再試行する。仮画像で永久に止めない。
+            frameState.failed = true;
+            frameState.failReason = 'full-space-not-loaded';
+            frameState.attempts = (frameState.attempts || 0) + 1;
+            frameState.fullRetryAt =
+              performance.now() + EXHIBIT_PREVIEW_RETRY_MS;
+            frameState.retryAt = frameState.fullRetryAt;
+            scheduleExhibitPreviewRetry(
+              frameState, EXHIBIT_PREVIEW_RETRY_MS);
+          }
+        })
+        .catch(() => {
+          frameState.fullRequested = false;
+          frameState.failed = true;
+          frameState.failReason = 'full-space-error';
+          frameState.fullRetryAt =
+            performance.now() + EXHIBIT_PREVIEW_RETRY_MS;
+          frameState.retryAt = frameState.fullRetryAt;
+          scheduleExhibitPreviewRetry(frameState, EXHIBIT_PREVIEW_RETRY_MS);
+        });
+      return;
+    }
+    // タイトルだけの展示は、タイトル面そのものがプレビュー。
+    frameState.loaded = true;
+    frameState.loadedSrc = '';
+    frameState.failed = false;
+    return;
+  }
+  const now = performance.now();
+  if (frameState.failed && now < (frameState.retryAt || 0)) {
+    scheduleExhibitPreviewRetry(frameState, frameState.retryAt - now);
+    return;
+  }
+  const taskId = 'exhibit-img:' + src.slice(0, 160);
+  const meta = { kind: 'exhibit-image', spaceKind: ref && ref.kind,
+    spaceId: ref && ref.id, floor: ref && ref.floor,
+    index: ref && ref.index, window: !!(ref && ref.window) };
+  const dist = ref && Number.isFinite(ref.x) && Number.isFinite(ref.z)
+    ? Math.hypot(player.pos.x - ref.x, player.pos.z - ref.z)
+    : (ref && Number.isFinite(ref.distance) ? ref.distance : undefined);
+  const entry = {
+    id: taskId, manifestId: 'exhibit:image',
+    distance: dist,
+    loadRadius: QUALITY.detailRadius + 8,
+    position: ref && Number.isFinite(ref.x) ? { x: ref.x, z: ref.z } : null,
+    timeoutMs: 12000,
+    priority: ref && ref.priority !== undefined
+      ? ref.priority : PRIORITY.visible,
+    label: '展示画像',
+    meta,
+  };
+  if (frameState.loadingSrc === src) {
+    const existing = assetQueue.pending.get(taskId) ||
+      assetQueue.active.get(taskId);
+    if (existing) {
+      // 読み込み中のまま再入室・ログイン・繰り上げが起きたら、
+      // 同じ素材を再登録して文脈メタデータと優先順位を付け替える。
+      // loadingSrc だけを見て何もしない形にしない。
+      queueAsset({ ...entry, load: () => null });
+      assetQueue.reorder((task) => contextScoreFor(task), loadContext.reason);
+      return;
+    }
+    // キューから消えているのに読み込み中表示だけ残っていたら、
+    // 古い状態を捨てて登録し直す。
+    frameState.loadingSrc = '';
+  }
+  frameState.loadingSrc = src;
+  frameState.src = src;
+  frameState.failed = false;
+  frameState.failReason = '';
+  const attempt = (frameState.attemptSeq || 0) + 1;
+  frameState.attemptSeq = attempt;
+  const handle = queueAsset({
+    ...entry,
+    load: () => new Promise((resolve, reject) => {
+      texLoader.load(src, (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = IS_MOBILE ? 2 : 4;
+        tex.userData.shared = true;
+        // キューの時間切れ・取り消しの後に画像が届いても捨てない。
+        // 同じ画像を使う仮画像すべてへ実物を差し替え、次回用に残す。
+        try {
+          assetQueue.cacheFor('exhibit').set(taskId, tex, { version: 1 });
+        } catch (e) { /* 表示への差し替えを優先する */ }
+        for (const other of [...exhibitPreviewFrames]) {
+          const otherEx = currentExhibitForRef(other.ref) || other.exhibit;
+          if (exhibitPreviewUrl(otherEx) === src && !other.loaded) {
+            applyExhibitTexture(other, tex, src);
+          }
+        }
+        resolve(tex);
+      }, undefined, reject);
+    }),
+  });
+  // 読み込み中状態の見張り。キューから消えた、距離・集中モードで
+  // 待機した、停止が長引いた場合でも、再確認して差し替えへ進める。
+  clearTimeout(frameState.watchdogTimer);
+  frameState.watchdogTimer = setTimeout(() => {
+    if (frameState.loaded || frameState.loadingSrc !== src) return;
+    const existing = assetQueue.pending.get(taskId) ||
+      assetQueue.active.get(taskId);
+    if (!existing) {
+      frameState.loadingSrc = '';
+      queueExhibitPreview(frameState);
+    } else {
+      queueExhibitPreview(frameState);
+    }
+  }, 15000);
+  handle.promise.then((tex) => {
+    if (frameState.attemptSeq !== attempt) return;
+    clearTimeout(frameState.watchdogTimer);
+    if (tex && tex.isTexture) {
+      if (!applyExhibitTexture(frameState, tex, src)) {
+        // 展示内容が変わっていたら、新しい内容で読み直す。
+        frameState.loadingSrc = '';
+        queueExhibitPreview(frameState);
+      }
+    } else {
+      failExhibitPreview(frameState, src, 'placeholder-or-timeout');
+    }
+  });
+}
+function refreshExhibitPreviewsForSpace(kind, id) {
+  let queued = 0;
+  for (const frameState of [...exhibitPreviewFrames]) {
+    if (frameState.wasInScene && !exhibitFrameInScene(frameState)) {
+      exhibitPreviewFrames.delete(frameState);
+      continue;
+    }
+    const ref = frameState.ref || {};
+    if (ref.kind !== kind || String(ref.id || '') !== String(id || '')) continue;
+    const ex = currentExhibitForRef(ref) || frameState.exhibit;
+    const src = exhibitPreviewUrl(ex);
+    if (!frameState.loaded || frameState.loadedSrc !== src) {
+      queueExhibitPreview(frameState);
+      queued++;
+    }
+  }
+  return queued;
+}
+function exhibitPreviewStats(kind, id) {
+  const rows = [...exhibitPreviewFrames]
+    .filter((f) => exhibitFrameInScene(f))
+    .filter((f) => !kind || (f.ref && f.ref.kind === kind &&
+      String(f.ref.id || '') === String(id || '')))
+    .map((f) => {
+      const ex = currentExhibitForRef(f.ref) || f.exhibit || {};
+      const src = exhibitPreviewUrl(ex);
+      return {
+        kind: f.ref && f.ref.kind, id: f.ref && f.ref.id,
+        floor: f.ref && f.ref.floor, index: f.ref && f.ref.index,
+        window: !!(f.ref && f.ref.window),
+        loaded: !!f.loaded, failed: !!f.failed,
+        loading: !!f.loadingSrc, hasSrc: !!src,
+        srcKind: src.startsWith('data:') ? 'data'
+          : src.includes('i.ytimg.com') ? 'youtube'
+          : src.startsWith('/api/preview') ? 'link-preview'
+          : src ? 'image' : ex.hasDataUrl ? 'uploaded-waiting' : 'title',
+        attempts: f.attempts || 0,
+        failReason: f.failReason || '',
+        retryInMs: Math.max(0, Math.round((f.retryAt || 0) -
+          performance.now())),
+        title: ex.title || '',
+      };
+    });
+  return {
+    total: rows.length,
+    loaded: rows.filter((r) => r.loaded).length,
+    failed: rows.filter((r) => r.failed).length,
+    loading: rows.filter((r) => r.loading).length,
+    rows,
+  };
+}
+
 // 展示1枠分の額縁。プレビュー画像があれば画像、無ければ色面+タイトル。
 function makeExhibitFrame(ex, w, h, ref) {
   const g = new THREE.Group();
@@ -2260,47 +2842,19 @@ function makeExhibitFrame(ex, w, h, ref) {
   cap.position.set(0, -h / 2 - 0.16, 0.02);
   g.add(cap);
   clickables.push(plane);
-  // 画像は色面の簡略表示を先に出し、近いものから順次読み込む。
-  // 同じ画像は重複して読まず、上限付きキャッシュで使い回す。
-  // アップロード本体が未取得なら、その1件だけ取得してから読む。
-  const applySrc = (src) => {
-    if (!src) return;
-    const dist = ref && Number.isFinite(ref.distance) ? ref.distance : undefined;
-    const handle = queueAsset({
-      id: 'exhibit-img:' + src.slice(0, 160), manifestId: 'exhibit:image',
-      distance: dist,
-      loadRadius: QUALITY.detailRadius + 8,
-      position: ref && Number.isFinite(ref.x) ? { x: ref.x, z: ref.z } : null,
-      timeoutMs: 12000,
-      priority: ref && ref.priority !== undefined
-        ? ref.priority : PRIORITY.visible,
-      label: '展示画像',
-      load: () => new Promise((resolve, reject) => {
-        texLoader.load(src, (tex) => {
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = IS_MOBILE ? 2 : 4;
-          tex.userData.shared = true;
-          resolve(tex);
-        }, undefined, reject);
-      }),
-    });
-    handle.promise.then((tex) => {
-      if (tex && tex.isTexture && plane.parent) {
-        planeMat.map = tex;
-        planeMat.needsUpdate = true;
-      }
-    });
+  // 画像は色面の簡略表示を先に出し、今の文脈で必要な家・屋台の
+  // 展示から順次読み込む。同じ画像は重複して読まず、上限付き
+  // キャッシュで使い回す。アップロード本体が未取得なら、その
+  // 家・屋台の本体を取得してから読む。
+  const frameState = {
+    plane, planeMat, ref, exhibit: ex,
+    loaded: false, loadedSrc: '', failed: false, failReason: '',
+    loadingSrc: '', src: '', fullRequested: false, fullRetryAt: 0,
+    retryAt: 0, retryTimer: 0, watchdogTimer: 0,
+    attempts: 0, attemptSeq: 0, wasInScene: false,
   };
-  const src = exhibitPreviewUrl(ex);
-  if (src) applySrc(src);
-  else if (ex.hasDataUrl && ref && ref.kind && ref.id) {
-    ensureFullSpace(ref.kind, ref.id, PRIORITY.visible).then((full) => {
-      const fd = full && ref.floor && ref.floor > 1
-        ? floorDataOf(full, ref.floor) : full;
-      const fresh = fd && fd.exhibits && fd.exhibits[ref.index || 0];
-      if (fresh) applySrc(exhibitPreviewUrl(fresh));
-    });
-  }
+  exhibitPreviewFrames.add(frameState);
+  queueExhibitPreview(frameState);
   return g;
 }
 
@@ -3282,7 +3836,7 @@ function heartModels(avatar) {
   avatar.add(group);
   return group;
 }
-function updateHearts(avatar, active, e) {
+function updateHearts(avatar, active, e, opts) {
   if (!active) {
     if (avatar.userData.hearts) {
       avatar.remove(avatar.userData.hearts);
@@ -3303,9 +3857,10 @@ function updateHearts(avatar, active, e) {
     }
     m.visible = true;
     const sway = Math.sin(life * 5.2 + seed * 12) * 0.05;
+    const heartBaseY = opts && opts.baseY != null ? opts.baseY : 2.02;
     m.position.set(
       (seed - 0.5) * 0.72 + sway,
-      2.02 + life * 0.95,
+      heartBaseY + life * 0.95,
       (seed * 7 % 1 - 0.5) * 0.18,
     );
     const pop = Math.min(1, life / 0.14);
@@ -3563,7 +4118,7 @@ function furnitureOf(fd, data, shape) {
   return list.map((it) => {
     if (typeof it.x === 'number') return it;
     const [sx, sz] = furnitureSlotPos(it.slot, sh);
-    const off = it.id === 'chair' ? [1.05, 0.3] : [0, 0];
+    const off = it.id === 'chair' ? [1.25, 0.3] : [0, 0];
     return { ...it, x: sx + off[0], z: sz + off[1], ry: 0 };
   });
 }
@@ -3577,7 +4132,7 @@ function furnitureSlotPos(slot, shape) {
     'back-left': [-half + 1.45, back - 1.05],
     'front-left': [-half + 0.72, -3.25],
     'front-right': [half - 0.72, -3.25],
-    'back-center': [0, back - 0.42],
+    'back-center': [0, back - 0.85],
     'left-wall': [-half + 0.85, centerZ + 0.9],
     'right-wall': [half - 0.72, -2.55],
   };
@@ -3610,22 +4165,41 @@ function* addFurniture(g, fd, baseY, shape, data) {
     fg.rotation.y = item.ry || 0;
     g.add(fg);
     const x = 0, z = 0;
+    const variantId = furnitureVariantOf(item);
+    const variant = FURNITURE_CATALOG[item.id].variants[variantId];
     if (item.id === 'rug') {
-      const rug = new THREE.Mesh(new THREE.CircleGeometry(1.55, 28),
-        surfMat('cloth', '#c97b63', 3.1, 3.1));
-      rug.rotation.x = -Math.PI / 2;
+      const square = variantId === 'square-blue';
+      const rug = new THREE.Mesh(square
+        ? new THREE.BoxGeometry(2.7, 0.035, 2.7)
+        : new THREE.CircleGeometry(1.55, 28),
+        surfMat('cloth', variant.color, 3.1, 3.1));
+      if (!square) rug.rotation.x = -Math.PI / 2;
+      if (variantId === 'oval-green') rug.scale.set(1.25, 1, 0.78);
       rug.position.set(x, 0.055, z);
       rug.receiveShadow = true;
-      g.add(rug);
-      const inner = new THREE.Mesh(new THREE.CircleGeometry(1.12, 28),
-        surfMat('cloth', '#e8c9a0', 2.2, 2.2));
-      inner.rotation.x = -Math.PI / 2;
+      fg.add(rug);
+      const inner = new THREE.Mesh(square
+        ? new THREE.BoxGeometry(1.9, 0.04, 1.9)
+        : new THREE.CircleGeometry(1.12, 28),
+        surfMat('cloth', variant.accent, 2.2, 2.2));
+      if (!square) inner.rotation.x = -Math.PI / 2;
+      if (variantId === 'oval-green') inner.scale.set(1.25, 1, 0.78);
       inner.position.set(x, 0.06, z);
-      g.add(inner);
+      fg.add(inner);
     } else if (item.id === 'table') {
-      wood(1.5, 0.08, 0.95, '#c9a06a', x, 0.72, z);
-      for (const [lx, lz] of [[-0.65, -0.38], [0.65, -0.38], [-0.65, 0.38], [0.65, 0.38]]) {
-        wood(0.08, 0.7, 0.08, '#a87f5c', x + lx, 0.36, z + lz);
+      if (variantId === 'round-white') {
+        plain(new THREE.CylinderGeometry(0.78, 0.78, 0.08, 28),
+          variant.color, x, 0.72, z);
+        plain(new THREE.CylinderGeometry(0.09, 0.13, 0.7, 12),
+          variant.accent, x, 0.36, z);
+      } else {
+        const top = wood(1.5, 0.08, 0.95, variant.color, x, 0.72, z);
+        if (variantId === 'glass') {
+          top.material = mat(variant.color, { transparent: true, opacity: 0.55 });
+        }
+        for (const [lx, lz] of [[-0.65, -0.38], [0.65, -0.38], [-0.65, 0.38], [0.65, 0.38]]) {
+          wood(0.08, 0.7, 0.08, variant.accent, x + lx, 0.36, z + lz);
+        }
       }
       plain(new THREE.CylinderGeometry(0.16, 0.2, 0.22, 12), '#7fb3d5', x - 0.35, 0.87, z);
       addInstanced(fg, plantAssetGeo('plant:leaf-spray-broad'),
@@ -3636,26 +4210,26 @@ function* addFurniture(g, fd, baseY, shape, data) {
         }]);
     } else if (item.id === 'chair') {
       const cx = x, cz = z;
-      wood(0.52, 0.07, 0.5, '#b87a4e', cx, 0.46, cz);
-      wood(0.52, 0.62, 0.07, '#b87a4e', cx, 0.82, cz + 0.24);
+      wood(0.52, 0.07, 0.5, variant.color, cx, 0.46, cz);
+      wood(0.52, variantId === 'cushion-red' ? 0.5 : 0.62, 0.07, variant.color, cx, 0.82, cz + 0.24);
       for (const [lx, lz] of [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) {
-        wood(0.06, 0.46, 0.06, '#8a6544', cx + lx, 0.23, cz + lz);
+        wood(0.06, 0.46, 0.06, variant.accent, cx + lx, 0.23, cz + lz);
       }
     } else if (item.id === 'sofa') {
-      plain(new THREE.BoxGeometry(2.05, 0.48, 0.92), '#5a9e8a', x, 0.42, z,
+      plain(new THREE.BoxGeometry(2.05, 0.48, 0.92), variant.color, x, 0.42, z,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(2.05, 0.72, 0.24), '#4a8a76', x, 0.82, z + 0.36,
+      plain(new THREE.BoxGeometry(2.05, 0.72, 0.24), variant.accent, x, 0.82, z + 0.36,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), '#4a8a76', x - 0.95, 0.62, z,
+      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), variant.accent, x - 0.95, 0.62, z,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), '#4a8a76', x + 0.95, 0.62, z,
+      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), variant.accent, x + 0.95, 0.62, z,
         { roughness: 1 });
       plain(new THREE.BoxGeometry(0.82, 0.16, 0.72), '#a8d8c8', x - 0.45, 0.72, z - 0.04,
         { roughness: 1 });
       plain(new THREE.BoxGeometry(0.82, 0.16, 0.72), '#f2d5a8', x + 0.45, 0.72, z - 0.04,
         { roughness: 1 });
     } else if (item.id === 'plant') {
-      plain(new THREE.CylinderGeometry(0.26, 0.2, 0.42, 12), '#b87a4e', x, 0.21, z);
+      plain(new THREE.CylinderGeometry(0.26, 0.2, 0.42, 12), variant.accent, x, 0.21, z);
       // 鉢植えも共有の茎と葉房を使い、球の葉塊にはしない。
       const stems = [];
       const sprays = [];
@@ -3664,7 +4238,10 @@ function* addFurniture(g, fd, baseY, shape, data) {
         [0.27, 0.72, -0.08, 0.58, '#93ba7e'], [0.04, 1.08, 0.06, 0.5, '#84b478'],
         [-0.16, 0.96, -0.16, 0.46, '#5e9455'], [0.2, 0.94, 0.18, 0.44, '#76a86a'],
       ];
-      sprayDefs.forEach(([lx, ly, lz, sc, color], i) => {
+      sprayDefs.forEach(([lx, ly0, lz, sc0, color0], i) => {
+        const ly = variantId === 'tall' ? ly0 * 1.45 : ly0;
+        const sc = variantId === 'tall' ? sc0 * 0.85 : sc0;
+        const color = variantId === 'flower' && i % 2 ? variant.color : color0;
         stems.push(segmentInstance(
           { x: x + lx * 0.25, y: 0.38, z: z + lz * 0.25 },
           { x: x + lx, y: ly, z: z + lz }, 0.022, '#6a5138'));
@@ -3679,11 +4256,12 @@ function* addFurniture(g, fd, baseY, shape, data) {
       addInstanced(fg, plantAssetGeo('plant:leaf-spray-broad'),
         plantAssetMaterial('plant:leaf-spray-broad'), sprays);
     } else if (item.id === 'lamp') {
-      plain(new THREE.CylinderGeometry(0.2, 0.24, 0.06, 14), '#46525f', x, 0.03, z);
-      plain(new THREE.CylinderGeometry(0.035, 0.035, 1.45, 8), '#46525f', x, 0.76, z);
+      plain(new THREE.CylinderGeometry(0.2, 0.24, 0.06, 14), variant.accent, x, 0.03, z);
+      plain(new THREE.CylinderGeometry(0.035, 0.035, 1.45, 8), variant.accent, x, 0.76, z);
       const shade = new THREE.Mesh(
         new THREE.CylinderGeometry(0.2, 0.3, 0.42, 16, 1, true),
-        sharedLampShadeMat());
+        mat(variant.color, { emissive: variant.color, emissiveIntensity: 0.35,
+          side: THREE.DoubleSide }));
       shade.position.set(x, 1.62, z);
       fg.add(shade);
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10),
@@ -3691,14 +4269,14 @@ function* addFurniture(g, fd, baseY, shape, data) {
       bulb.position.set(x, 1.56, z);
       fg.add(bulb);
     } else if (item.id === 'bookshelf') {
-      wood(1.7, 1.9, 0.08, '#8a6544', x, 0.98, z + 0.2);
-      wood(0.08, 1.9, 0.44, '#8a6544', x - 0.82, 0.98, z);
-      wood(0.08, 1.9, 0.44, '#8a6544', x + 0.82, 0.98, z);
+      wood(1.7, 1.9, 0.08, variant.color, x, 0.98, z + 0.2);
+      wood(0.08, 1.9, 0.44, variant.color, x - 0.82, 0.98, z);
+      wood(0.08, 1.9, 0.44, variant.color, x + 0.82, 0.98, z);
       const bookColors = ['#c94f6d', '#4a7a9e', '#5a9e7a', '#e8a13a',
         '#7a6ac9', '#b85a4a', '#3a8a7a', '#e8dcc8'];
       for (let shelf = 0; shelf < 3; shelf++) {
         const sy = 0.32 + shelf * 0.58;
-        wood(1.62, 0.06, 0.42, '#a87f5c', x, sy, z);
+        wood(1.62, 0.06, 0.42, variant.accent, x, sy, z);
         for (let i = 0; i < 9; i++) {
           if ((i + shelf * 3) % 7 === 5) continue;
           plain(new THREE.BoxGeometry(0.11, 0.36 + ((i * 7 + shelf) % 3) * 0.05, 0.28),
@@ -3706,16 +4284,16 @@ function* addFurniture(g, fd, baseY, shape, data) {
             x - 0.68 + i * 0.16, sy + 0.24, z - 0.02);
         }
       }
-      wood(1.7, 0.08, 0.46, '#8a6544', x, 1.96, z);
+      wood(1.7, 0.08, 0.46, variant.color, x, 1.96, z);
     } else if (item.id === 'bed') {
-      wood(1.3, 0.28, 2.25, '#a87f5c', x, 0.24, z);
+      wood(1.3, 0.28, 2.25, variant.accent, x, 0.24, z);
       plain(new THREE.BoxGeometry(1.22, 0.22, 2.14), '#fff6ea', x, 0.48, z,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(1.24, 0.14, 1.45), '#7fb3d5', x, 0.58, z + 0.3,
+      plain(new THREE.BoxGeometry(1.24, 0.14, 1.45), variant.color, x, 0.58, z + 0.3,
         { roughness: 1 });
       plain(new THREE.BoxGeometry(0.72, 0.16, 0.42), '#ffffff', x, 0.62, z - 0.78,
         { roughness: 1 });
-      wood(1.3, 0.85, 0.09, '#8a6544', x, 0.62, z - 1.12);
+      wood(1.3, 0.85, 0.09, variant.accent, x, 0.62, z - 1.12);
     }
     yield; // 家具1点ごとに区切る
   }
@@ -3842,8 +4420,7 @@ function* addInteriorRoom(g, fd, baseY, height, occupied, opts) {
 }
 
 
-const hasExhibits = (data) => !!data && data.exhibits.some(
-  (ex) => ex && (ex.title || ex.imageUrl || ex.dataUrl));
+const hasExhibits = (data) => !!data && data.exhibits.some(exhibitHasContent);
 
 
 
@@ -4065,6 +4642,8 @@ const PART_CATALOG = {
     // 床板 + ブラケット + 手すり (正面と両側面)。原点は壁面、+z へ張り出す。
     wood: [
       shape('box', [0, 0, 0.45], [2.2, 0.12, 0.9], 'fixed', { color: '#c98a5a' }),
+      shape('box', [0, 1.02, -0.04], [0.98, 2.04, 0.07], 'windowglass', { color: '#cfeaf5' }),
+      shape('box', [0, 2.08, -0.02], [1.1, 0.1, 0.1], 'fixed', { color: '#8a6544' }),
       shape('box', [-0.85, -0.28, 0.32], [0.1, 0.55, 0.1], 'fixed', { color: '#a87448', rx: 0.6 }),
       shape('box', [0.85, -0.28, 0.32], [0.1, 0.55, 0.1], 'fixed', { color: '#a87448', rx: 0.6 }),
       shape('box', [0, 0.92, 0.88], [2.2, 0.09, 0.07], 'fixed', { color: '#b87a4e' }),
@@ -4081,6 +4660,8 @@ const PART_CATALOG = {
     ],
     iron: [
       shape('box', [0, 0, 0.45], [2.2, 0.09, 0.9], 'fixed', { color: '#6a7885' }),
+      shape('box', [0, 1.02, -0.04], [0.98, 2.04, 0.07], 'windowglass', { color: '#cfeaf5' }),
+      shape('box', [0, 2.08, -0.02], [1.1, 0.1, 0.1], 'fixed', { color: '#8a6544' }),
       shape('box', [-0.85, -0.28, 0.32], [0.07, 0.55, 0.07], 'fixed', { color: '#46525f', rx: 0.6 }),
       shape('box', [0.85, -0.28, 0.32], [0.07, 0.55, 0.07], 'fixed', { color: '#46525f', rx: 0.6 }),
       shape('box', [0, 0.94, 0.88], [2.2, 0.06, 0.06], 'fixed', { color: '#39434e' }),
@@ -4099,6 +4680,8 @@ const PART_CATALOG = {
     ],
     glass: [
       shape('box', [0, 0, 0.45], [2.2, 0.1, 0.9], 'fixed', { color: '#cfc8ba' }),
+      shape('box', [0, 1.02, -0.04], [0.98, 2.04, 0.07], 'windowglass', { color: '#cfeaf5' }),
+      shape('box', [0, 2.08, -0.02], [1.1, 0.1, 0.1], 'fixed', { color: '#8a6544' }),
       shape('box', [-0.85, -0.28, 0.32], [0.07, 0.55, 0.07], 'fixed', { color: '#8a949e', rx: 0.6 }),
       shape('box', [0.85, -0.28, 0.32], [0.07, 0.55, 0.07], 'fixed', { color: '#8a949e', rx: 0.6 }),
       shape('box', [0, 0.52, 0.88], [2.08, 0.78, 0.04], 'windowglass', { color: '#cfeaf5' }),
@@ -4143,6 +4726,15 @@ const PART_CATALOG = {
       shape('box', [0, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
       shape('box', [1.25, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
       shape('box', [2.5, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
+      // 周囲の手すり (落下防止。歩ける範囲の縁に付く)
+      shape('box', [0, 0.98, -3.42], [5.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
+      shape('box', [0, 0.98, 3.42], [5.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
+      shape('box', [-2.95, 0.98, 0], [0.08, 0.08, 6.9], 'fixed', { color: '#8a6544' }),
+      shape('box', [2.95, 0.98, 0], [0.08, 0.08, 6.9], 'fixed', { color: '#8a6544' }),
+      shape('box', [0, 0.55, -3.42], [5.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
+      shape('box', [0, 0.55, 3.42], [5.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
+      shape('box', [-2.95, 0.55, 0], [0.06, 0.06, 6.9], 'fixed', { color: '#a87448' }),
+      shape('box', [2.95, 0.55, 0], [0.06, 0.06, 6.9], 'fixed', { color: '#a87448' }),
     ],
   } },
   fence: { label: '柵', defaultVariant: 'wood', variants: {
@@ -4320,7 +4912,7 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
           o.balconySize] || 1;
         const wantDepth = { small: 0.8, standard: 1, wide: 1.12 }[
           o.balconySize] || 1;
-        const by = baseY + 0.55;
+        const by = baseY + 0.02;
         let at, ry, room;
         if (pos === 'side') {
           // 塔と反対側の側面窓に合わせる
@@ -4383,10 +4975,10 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
       const towerSign = shape.tower === 'left' ? -1
         : shape.tower === 'right' ? 1 : 0;
       parts.push(part('roofterrace', 'standard', [
-        -towerSign * 0.55, totalH + 0.36 * sy, centerZ,
+        0.2 - towerSign * 0.3, totalH + 0.36 * sy, centerZ,
       ], {
-        scale: [Math.max(0.55, (W - (towerSign ? 2.3 : 1.2)) / 6), 1,
-          Math.max(0.55, (D - 1.2) / 7)],
+        scale: [Math.max(0.55, (W - 0.7) / 6), 1,
+          Math.max(0.55, (D - 0.7) / 7)],
       }));
     }
   } else {
@@ -4450,16 +5042,101 @@ function resolveBuildingParts(data, plot) {
     saved.some((p) => p.part === 'roof');
   // 保存済み部品は1階建て前提のものがあり得るため、増築時は
   // プリセット＋部品選択から階数分を生成し直す (屋根は最上階へ)。
-  if (hasShell && floors === 1 && !ext.shapeSet) return { ext, parts: saved };
+  const normalizeOutdoorParts = (list) => list.map((part) => {
+    if (part.part === 'balcony') {
+      let floor = 2, best = 1e9;
+      for (let f = 2; f <= Math.max(2, floors); f++) {
+        const d = Math.abs((part.at || [0, 0, 0])[1] -
+          floorBaseY(ext.shape, f));
+        if (d < best) { best = d; floor = f; }
+      }
+      return { ...part, at: [part.at[0],
+        floorBaseY(ext.shape, floor) + 0.02, part.at[2]] };
+    }
+    if (part.part === 'roofterrace') {
+      const totalH = [1, 2, 3].slice(0, floors)
+        .reduce((sum, f) => sum + floorHeightOf(ext.shape, f), 0);
+      const sy = Math.max(0.55, ext.shape.roofHeight / 1.7);
+      const centerZ = -4 + ext.shape.depth / 2;
+      return { ...part,
+        at: [0.2, totalH + 0.36 * sy, centerZ],
+        scale: [Math.max(0.55, (ext.shape.width - 0.7) / 6), 1,
+          Math.max(0.55, (ext.shape.depth - 0.7) / 7)] };
+    }
+    return part;
+  });
+  if (hasShell && floors === 1 && !ext.shapeSet) {
+    return { ext, parts: normalizeOutdoorParts(saved) };
+  }
   const ui = exteriorUiOptions(ext);
   const base = buildPresetParts(ext.preset, ext.roofStyle,
     Object.assign({}, ext.options, ui), floors, ext.shape, plot);
-  if (floors > 1) return { ext, parts: base };
+  if (floors > 1) return { ext, parts: normalizeOutdoorParts(base) };
   const shellIds = ['foundation', 'step', 'wall', 'roof', 'door',
     'window', 'awning', 'signboard', 'porch', 'baywindow', 'tower',
     'roofterrace'];
-  return { ext, parts: base.concat(saved.filter((p) => !shellIds.includes(p.part))) };
+  return { ext, parts: normalizeOutdoorParts(base.concat(saved.filter((p) => !shellIds.includes(p.part)))) };
 }
+
+// ベランダ・屋上テラスの歩ける範囲。部品の位置・倍率から決めるので、
+// 外観を変えても出入り口と床の高さが表示と一致する。
+function outdoorAreasOf(data, plot) {
+  if (!data || !plot) return [];
+  const shape = houseShapeOf(data);
+  const floors = buildingFloors(data);
+  const { parts } = resolveBuildingParts(data, plot);
+  const areas = [];
+  for (const part of parts) {
+    const at = part.at || [0, 0, 0];
+    const scale = part.scale || [1, 1, 1];
+    if (part.part === 'balcony' && floors >= 2) {
+      let floor = 2, best = 1e9;
+      for (let f = 2; f <= floors; f++) {
+        const d = Math.abs(at[1] - floorBaseY(shape, f));
+        if (d < best) { best = d; floor = f; }
+      }
+      const ry = part.ry || 0;
+      const out = { x: Math.round(Math.sin(ry)), z: Math.round(Math.cos(ry)) };
+      const depth = 0.9 * (scale[2] || 1);
+      const width = 2.2 * (scale[0] || 1);
+      const cx = at[0] + out.x * depth / 2;
+      const cz = at[2] + out.z * depth / 2;
+      areas.push({
+        kind: 'balcony', label: 'ベランダ', floor,
+        y: floorBaseY(shape, floor) + 0.08,
+        cx, cz,
+        hw: (out.x ? depth : width) / 2,
+        hd: (out.z ? depth : width) / 2,
+        out, wallX: at[0], wallZ: at[2],
+      });
+    }
+    if (part.part === 'roofterrace') {
+      areas.push({
+        kind: 'terrace', label: '屋上テラス', floor: floors,
+        y: at[1] + 0.14, cx: at[0], cz: at[2],
+        hw: 3 * (scale[0] || 1), hd: 3.5 * (scale[2] || 1),
+        out: { x: 0, z: 0 }, wallX: at[0], wallZ: at[2],
+      });
+    }
+  }
+  return areas;
+}
+// 屋上テラスの床にある階段開口。ここはテラスの床ではないので、
+// テラス判定から外して階段の高さ計算に任せる (外さないと降りられない)。
+function isTerraceStairOpening(data, local) {
+  if (!data || !local) return false;
+  const stair = stairGeom(houseShapeOf(data));
+  return local.x >= stair.xMin && local.x <= stair.xMax &&
+    local.z > stair.zTop && local.z < stair.zBottom + 0.4;
+}
+function outdoorAreaAt(data, plot, local, y, margin = 0) {
+  return outdoorAreasOf(data, plot).find((area) =>
+    !(area.kind === 'terrace' && isTerraceStairOpening(data, local)) &&
+    Math.abs(local.x - area.cx) <= area.hw - margin &&
+    Math.abs(local.z - area.cz) <= area.hd - margin &&
+    Math.abs(y - area.y) < 1.25) || null;
+}
+
 // 部品列を共通ジオメトリ×素材別のインスタンス一覧へ展開する。
 // geoItems は Map<'geo|surfaceId', items[]>。surfaceId が空なら無地。
 function expandBuildingParts(plot, data, geoItems) {
@@ -4581,7 +5258,7 @@ function exteriorUiOptions(ext) {
       (parts.some((x) => x.part === 'planter') ? 'standard' : 'none'),
   };
 }
-function* buildTownInterior(plot) {
+function* buildTownInterior(plot, onGroup) {
   const data = state.rooms[plot.id];
   const floors = buildingFloors(data);
   const shape = houseShapeOf(data);
@@ -4591,10 +5268,36 @@ function* buildTownInterior(plot) {
   const g = new THREE.Group();
   g.position.set(plot.x, 0, plot.z);
   g.rotation.y = plot.rotY;
-  for (let f = 1; f <= floors; f++) {
+  // 完成まで待たず、できた部分から画面へ出す。展示額縁も
+  // 家具や階段の完成を待たずに表示・画像取得へ進める。
+  if (onGroup) onGroup(g);
+  const target = loadContextTarget();
+  const preferredFloor = target && target.kind === 'room' &&
+    String(target.id) === String(plot.id)
+    ? clamp(target.floor || 1, 1, floors) : 1;
+  const floorOrder = [preferredFloor,
+    ...Array.from({ length: floors }, (_, i) => i + 1)
+      .filter((f) => f !== preferredFloor)];
+  for (const f of floorOrder) {
     const fd = floorDataOf(data, f);
     const baseY = floorBaseY(shape, f);
     const floorH = floorHeightOf(shape, f);
+    // 入った階の展示額縁とプレビュー取得を、床・壁・家具より先に
+    // 始める。未設定スロットには額縁もプレースホルダーも出さない。
+    exhibitSpots(shape).forEach((spot, i) => {
+      const ex = fd.exhibits[i];
+      if (!exhibitHasContent(ex)) return;
+      const world = plotWorld(plot, spot.x, spot.z, baseY + 1.72);
+      const frame = makeExhibitFrame(ex, 1.7, 1.28,
+        { kind: 'room', id: plot.id, index: i, floor: f,
+          x: world.x, z: world.z,
+          distance: Math.hypot(player.pos.x - world.x,
+            player.pos.z - world.z) });
+      frame.position.set(spot.x, baseY + 1.72, spot.z);
+      frame.rotation.y = spot.ry;
+      g.add(frame);
+    });
+    yield;
     // 床 (2階以上は階段開口を空ける。床材は階ごと)
     const interior = normalizeInterior(fd.interior, plot.num);
     if (f > 1) {
@@ -4618,9 +5321,13 @@ function* buildTownInterior(plot) {
     }
     // 室内: 床・壁 (壁紙色×質感)・天井と梁・巾木・窓枠・ドア枠。
     // 2階以上は床スラブが床なので平面は張らない。
+    // 家具より展示プレビューを先に出す。家具は額縁の後で生成する。
     yield* addInteriorRoom(g, fd, baseY, floorH, data.occupied, {
       floor: f === 1, floorY: 0.03, frontFull: f > 1,
-      ceilingOpening: f < floors, shape, data,
+      ceilingOpening: f < floors ||
+        (f === floors && outdoorAreasOf(data, plot)
+          .some((area) => area.kind === 'terrace')),
+      shape, data, furniture: false,
     });
     yield;
     // 階数プレート
@@ -4632,34 +5339,48 @@ function* buildTownInterior(plot) {
       plate.position.set(-half + 0.6, baseY + floorH - 0.7, -3.8);
       g.add(plate);
     }
-    exhibitSpots(shape).forEach((spot, i) => {
-      const ex = fd.exhibits[i];
-      if (!ex.title && !ex.imageUrl && !ex.dataUrl) return;
-      const frame = makeExhibitFrame(ex, 1.7, 1.28,
-        { kind: 'room', id: plot.id, index: i, floor: f });
-      frame.position.set(spot.x, baseY + 1.72, spot.z);
-      frame.rotation.y = spot.ry;
-      g.add(frame);
-    });
+    yield* addFurniture(g, fd, baseY, shape, data);
     yield;
-    // 上階への階段
-    if (f < floors) {
+    // ベランダへのガラス戸 (室内側)。壁の向こうのベランダへ出られる。
+    for (const area of outdoorAreasOf(data, plot)) {
+      if (area.kind !== 'balcony' || area.floor !== f) continue;
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.98, 2.04, 0.06),
+        mat('#cfeaf5', { transparent: true, opacity: 0.55 }));
+      if (area.out.z !== 0) {
+        door.position.set(0, baseY + 1.04, area.out.z < 0 ? -3.94 : back - 0.06);
+      } else {
+        door.rotation.y = Math.PI / 2;
+        door.position.set(area.out.x * (half - 0.06), baseY + 1.04, area.cz);
+      }
+      g.add(door);
+    }
+    // 上階・屋上テラスへの階段
+    const terraceArea = outdoorAreasOf(data, plot)
+      .find((area) => area.kind === 'terrace') || null;
+    if (f < floors || (f === floors && terraceArea)) {
+      const rise = f < floors ? floorH : terraceArea.y - baseY;
       const steps = 14;
       for (let i = 0; i < steps; i++) {
         const t = (i + 0.5) / steps;
         const z = stair.zBottom - t * (stair.zBottom - stair.zTop);
-        // 踏み板は木 (木目入り)
         g.add(boxSurf(0.95, 0.16, 0.42, 'oak', '#e8c9a0',
-          stair.centerX, baseY + t * floorH - 0.08, z));
+          stair.centerX, baseY + t * rise - 0.08, z));
       }
       g.add(boxSurf(0.07, 0.07, (stair.zBottom - stair.zTop) * 1.16,
-        'wood', '#8a6544', stair.xMin, baseY + floorH / 2 + 0.95,
+        'wood', '#8a6544', stair.xMin, baseY + rise / 2 + 0.95,
         (stair.zBottom + stair.zTop) / 2));
       for (let i = 0; i < 5; i++) {
         const t = i / 4;
         const z = stair.zBottom - t * (stair.zBottom - stair.zTop);
         g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544',
-          stair.xMin, baseY + t * floorH + 0.48, z));
+          stair.xMin, baseY + t * rise + 0.48, z));
+      }
+      if (f === floors && terraceArea) {
+        // 屋上への出入り口枠
+        g.add(boxSurf(1.05, 0.1, 0.12, 'wood', '#8a6544',
+          stair.centerX, terraceArea.y + 0.03, stair.zTop - 0.25));
+        g.add(boxSurf(0.1, 0.1, 1.1, 'wood', '#8a6544',
+          stair.xMin - 0.03, terraceArea.y + 0.03, stair.zTop + 0.25));
       }
     }
   }
@@ -4668,26 +5389,36 @@ function* buildTownInterior(plot) {
 const townInteriorQueued = new Set();
 function queueTownInterior(plot, distance) {
   if (townInteriors.has(plot.id) || townInteriorQueued.has(plot.id)) return;
+  const target = loadContextTarget();
+  const inside = townPlotInside(player.pos);
+  const wanted = (target && target.kind === 'room' &&
+      String(target.id) === String(plot.id)) ||
+    (inside && inside.plot.id === plot.id);
+  // 入っていない室内は、近くを通るだけでは読み込まない。
+  if (!wanted) return;
   townInteriorQueued.add(plot.id);
   queueAsset({
     id: 'town:interior:' + plot.id, manifestId: 'town:interior',
-    distance, loadRadius: QUALITY.interiorRadius + 4,
+    distance, loadRadius: Infinity,
     position: { x: plot.x, z: plot.z },
     priority: distance < 10 ? PRIORITY.operation : PRIORITY.near,
     label: plot.address + 'の室内', cache: false,
+    meta: { kind: 'interior', spaceKind: 'room', spaceId: plot.id },
     load: function* () {
       try {
-        // 室内は1棟ずつ。展示画像は額縁側でさらに順次読み込む。
-        yield;
         if (!townGroup) return true;
         const distNow = Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z);
         const inside = townPlotInside(player.pos);
-        if (distNow > QUALITY.interiorRadius + 12 &&
-            !(inside && inside.id === plot.id)) return true;
+        const target = loadContextTarget();
+        const isTarget = target && target.kind === 'room' &&
+          String(target.id) === String(plot.id);
+        if (!isTarget &&
+            !(inside && inside.plot.id === plot.id)) return true;
         if (!townInteriors.has(plot.id)) {
-          const g = yield* buildTownInterior(plot);
-          townInteriors.set(plot.id, g);
-          townGroup.add(g);
+          yield* buildTownInterior(plot, (g) => {
+            townInteriors.set(plot.id, g);
+            townGroup.add(g);
+          });
         }
         return true;
       } finally {
@@ -4706,12 +5437,16 @@ function queueNearTownDetails() {
     const near = item.nearCheck ? item.nearCheck(player.pos)
       : { dist: Math.hypot(player.pos.x - item.x, player.pos.z - item.z),
           x: item.x, z: item.z };
-    if (near.dist > item.radius) continue;
+    if (near.dist > item.radius) {
+      if (item.queued) assetQueue.cancel(item.id);
+      continue;
+    }
     item.queued = true;
     queueAsset({
       id: item.id, manifestId: item.manifestId, distance: near.dist,
       loadRadius: item.radius + 6, position: { x: near.x, z: near.z },
       priority: item.priority, label: item.label, cache: false,
+      meta: item.meta || { kind: 'town-detail' },
       onCancel: () => { item.queued = false; },
       load: function* () {
         try {
@@ -4738,28 +5473,36 @@ function updateTownInteriors(force) {
     const oz = (district.origin && district.origin.z) || 0;
     dg.visible = Math.hypot(player.pos.x - ox, player.pos.z - oz) < 130;
   }
-  // セルの優先順位付け替えと遠方整理
-  assetQueue.reprioritize((task) => {
-    if (task.id.startsWith('town:cell:') || task.id.startsWith('town:furniture:')) {
-      const cell = townCellByKey.get(task.id.split(':').slice(2).join(':'));
-      return cell ? townCellDistance(cell, player.pos) : Infinity;
+  // 移動先・入室状態に合わせて全体を並べ替える。家の中なら家の中の
+  // もの全部を先頭へ、屋外なら近いものから。固定順で背景を先にしない。
+  syncLoadContextFromLocation(force ? 'town-force' : 'movement');
+  const insideNow = townPlotInside(player.pos);
+  if (insideNow) {
+    // 家の中では外の街並み・街灯・飾り・歩行キャラを新たに読まない。
+    // 家の中の展示・室内・家具・BGMが終わればロードは止まる。
+    assetQueue.cancelWhere((task) => {
+      const kind = task.meta && task.meta.kind;
+      return ['town-cell', 'street-furniture', 'seasonal', 'town-detail',
+        'avatar-npc', 'avatar-walker'].includes(kind);
+    });
+    for (const cell of townCells) {
+      cell.queued = false;
+      cell.furnitureQueued = false;
+      cell.seasonalQueued = false;
     }
-    if (task.id.startsWith('town:interior:')) {
-      const plot = TOWN_PLOTS.find((pl) => pl.id === task.id.slice(14));
-      return plot ? Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z)
-        : Infinity;
-    }
-    if (task.position) {
-      return Math.hypot(player.pos.x - task.position.x,
-        player.pos.z - task.position.z);
-    }
-    return Infinity;
-  });
-  queueNearTownDetails();
+  } else {
+    queueNearTownDetails();
+  }
   for (const cell of townCells) {
     const dist = townCellDistance(cell, player.pos);
-    if (dist <= QUALITY.detailRadius) queueTownCell(cell, dist);
-    if (dist <= QUALITY.furnitureRadius) queueTownFurniture(cell, dist);
+    if (!insideNow && dist <= QUALITY.detailRadius) queueTownCell(cell, dist);
+    if (!insideNow && dist <= QUALITY.furnitureRadius) {
+      queueTownFurniture(cell, dist);
+    }
+    if (!insideNow && seasonalStage === 'christmas' &&
+        dist <= QUALITY.detailRadius) {
+      queueChristmasCellDecor(cell, dist);
+    }
     if (dist > QUALITY.furnitureRadius + 16 && cell.furnitureBuilt) {
       evictTownFurniture(cell);
     }
@@ -4773,16 +5516,22 @@ function updateTownInteriors(force) {
       assetQueue.cancel('town:furniture:' + cell.key);
       cell.furnitureQueued = false;
     }
+    if (dist > QUALITY.detailRadius + 8 && cell.seasonalQueued) {
+      assetQueue.cancel('town:seasonal:' + cell.key);
+      cell.seasonalQueued = false;
+    }
   }
   const inside = townPlotInside(player.pos);
   for (const plot of TOWN_PLOTS) {
     const dist = Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z);
-    const want = dist < QUALITY.interiorRadius ||
-      (inside && inside.id === plot.id);
+    const target = loadContextTarget();
+    const want = (inside && inside.plot.id === plot.id) ||
+      (target && target.kind === 'room' &&
+        String(target.id) === String(plot.id));
     const has = townInteriors.has(plot.id);
     if (want && !has) {
       queueTownInterior(plot, dist);
-    } else if (!want && has && dist > QUALITY.interiorRadius + 10) {
+    } else if (!want && has && dist > 12) {
       const g = townInteriors.get(plot.id);
       townGroup.remove(g);
       disposeGroup(g);
@@ -4790,12 +5539,24 @@ function updateTownInteriors(force) {
       clickables = clickables.filter((c) =>
         !(c.userData.exhibitRef && c.userData.exhibitRef.kind === 'room' &&
           c.userData.exhibitRef.id === plot.id && c.userData.townWindow !== true));
-    } else if (!want && townInteriorQueued.has(plot.id) &&
-               dist > QUALITY.interiorRadius + 16) {
+    } else if (!want && townInteriorQueued.has(plot.id)) {
       assetQueue.cancel('town:interior:' + plot.id);
       townInteriorQueued.delete(plot.id);
     }
   }
+  // 遠くなった展示・歩行キャラの未開始分は残さない。必要なものが
+  // 終わったらキューが空になり、読み込み中表示も止まる。
+  assetQueue.cancelWhere((task) => {
+    const kind = task.meta && task.meta.kind;
+    if (!['exhibit-image', 'avatar-npc', 'avatar-walker'].includes(kind)) {
+      return false;
+    }
+    if (task.priority < 0) return false;
+    if (!task.position) return false;
+    const d = Math.hypot(player.pos.x - task.position.x,
+      player.pos.z - task.position.z);
+    return d > QUALITY.detailRadius + 12;
+  });
   assetQueue.trimCaches();
 }
 
@@ -4914,6 +5675,7 @@ function queueTownCell(cell, distance) {
     id: 'town:cell:' + cell.key, manifestId: 'town:cell',
     distance, loadRadius: QUALITY.detailRadius + 4,
     position: cell.center, label: cell.streetName + 'の家', cache: false,
+    meta: { kind: 'town-cell', cellKey: cell.key },
     onCancel: () => { cell.queued = false; },
     load: function* () {
       try { yield* buildTownCell(cell); }
@@ -4929,6 +5691,7 @@ function queueTownFurniture(cell, distance) {
     id: 'town:furniture:' + cell.key, manifestId: 'town:street-furniture',
     distance, loadRadius: QUALITY.furnitureRadius + 4,
     position: cell.center, label: cell.streetName + 'の街灯と木', cache: false,
+    meta: { kind: 'street-furniture', cellKey: cell.key },
     onCancel: () => { cell.furnitureQueued = false; },
     load: function* () {
       try { yield* buildTownFurniture(cell); }
@@ -4971,6 +5734,9 @@ function buildTown(focus) {
   townDoors = [];
   townBenchSeats = [];
   pendingTownDetails = [];
+  seasonalGroup = null;
+  seasonalStats = null;
+  seasonalCollisionCircles = [];
   const white = sharedMat('#ffffff');
   const districtGroupOf = (districtId) => {
     if (!townDistrictGroups.has(districtId)) {
@@ -5013,7 +5779,7 @@ function buildTown(focus) {
     pendingTownDetails.push({
       id: 'town:expansion-sign:' + area.id, manifestId: 'town:sign',
       x: area.x, z: area.z, radius: QUALITY.signRadius,
-      label: '拡張予定地の看板',
+      label: '拡張予定地の看板', meta: { kind: 'town-detail' },
       load: function* () {
         if (board.parent) {
           board.material.map = townSignTexture(
@@ -5291,6 +6057,7 @@ function buildTown(focus) {
       nearCheck: (pos) => ({ dist: Math.abs(pos.z - (street ? street.z : pos.z)),
         x: pos.x, z: street ? street.z : pos.z }),
       radius: QUALITY.nearDetailRadius, label: streetName + 'の路面',
+      meta: { kind: 'town-detail' },
       load: function* () {
         for (const up of list) {
           if (up.mesh.parent) {
@@ -5328,7 +6095,8 @@ function buildTown(focus) {
           x: plots.reduce((sum, plot) => sum + plot.x, 0) / plots.length,
           z: plots.reduce((sum, plot) => sum + plot.z, 0) / plots.length,
         },
-        plots, trees: [], lamps: [], benches: [],
+        plots, trees: [], lamps: [], benches: [], stalls: [],
+        seasonalBuilt: false, seasonalQueued: false,
         group,
         placeholder: new THREE.Group(),
         detailed: new THREE.Group(),
@@ -5359,7 +6127,8 @@ function buildTown(focus) {
         parkQuadrant: { x: qx, z: qz },
         center: { x: qx * TOWN_PLAZA.halfX / 2,
           z: qz * TOWN_PLAZA.halfZ / 2 },
-        plots: [], trees: [], lamps: [], benches: [],
+        plots: [], trees: [], lamps: [], benches: [], stalls: [],
+        seasonalBuilt: false, seasonalQueued: false,
         group,
         placeholder: new THREE.Group(),
         detailed: new THREE.Group(),
@@ -5466,6 +6235,9 @@ function buildTown(focus) {
       });
     }
   }
+  for (const stall of TOWN_STALLS) {
+    cellForPoint(stall.x, stall.z).stalls.push(stall);
+  }
   for (const cell of townCells) {
     const poles = [], glasses = [];
     const plantItems = new Map();
@@ -5516,6 +6288,17 @@ function buildTown(focus) {
       { castShadow: false });
     addInstanced(cell.furniturePlaceholder, unitBoxGeo(),
       sharedLampGlassMat(), glasses, { castShadow: false });
+  }
+  // クリスマスステージは通常ステージへ別レイヤーで重ねる。中央ツリーと
+  // 路面の雪は先に出し、家・街灯・屋台・公園の飾りは近い区画から積む。
+  if (seasonalStage === 'christmas') {
+    buildChristmasBase(g);
+    const seasonalCells = [...townCells].sort((a, b) =>
+      townCellDistance(a, focusPos) - townCellDistance(b, focusPos));
+    for (const cell of seasonalCells) {
+      const dist = townCellDistance(cell, focusPos);
+      if (dist <= QUALITY.detailRadius) queueChristmasCellDecor(cell, dist);
+    }
   }
   // 近いセルから順次ロード。遠いセルは近づくまで簡略表示のまま。
   const sortedCells = [...townCells].sort((a, b) =>
@@ -5636,11 +6419,12 @@ function* buildTownCell(cell) {
 
     // ウィンドウ代表展示 (入居済みのみ、最初に見つかった展示。アンカー固定)
     if (data.occupied) {
-      const idx = data.exhibits.findIndex((ex) => ex.title || ex.imageUrl || ex.dataUrl);
+      const idx = data.exhibits.findIndex(exhibitHasContent);
       if (idx >= 0) {
         const frame = makeExhibitFrame(data.exhibits[idx],
           BUILDING_ANCHORS.windowDisplay.w, BUILDING_ANCHORS.windowDisplay.h,
-          { kind: 'room', id: plot.id, index: idx, x: plot.x, z: plot.z,
+          { kind: 'room', id: plot.id, index: idx, floor: 1, window: true,
+            x: plot.x, z: plot.z,
             distance: Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z) });
         frame.position.copy(plotWorld(plot, BUILDING_ANCHORS.windowDisplay.x,
           BUILDING_ANCHORS.windowDisplay.z, BUILDING_ANCHORS.windowDisplay.y));
@@ -5750,17 +6534,18 @@ function buildTownStallMeshes(g, focusPos) {
         id: 'town:stall:' + stall.id, manifestId: 'town:sign',
         x: stall.x, z: stall.z, radius: QUALITY.signRadius,
         label: '屋台の看板',
+        meta: { kind: 'stall-detail', spaceKind: 'stall', spaceId: stall.id },
         load: function* () {
           if (!sign.parent) return;
           sign.material = new THREE.MeshBasicMaterial({
             map: townSignTexture(data.sign || data.name,
               data.owner ? 'by ' + data.owner : '', '#fff8ec'),
           });
-          const idx = data.exhibits.findIndex(
-            (ex) => ex.title || ex.imageUrl || ex.dataUrl);
+          const idx = data.exhibits.findIndex(exhibitHasContent);
           if (idx >= 0) {
             const frame = makeExhibitFrame(data.exhibits[idx], 1.35, 0.95,
-              { kind: 'stall', id: stall.id, index: idx, x: stall.x, z: stall.z, distance: dist });
+              { kind: 'stall', id: stall.id, index: idx, floor: 1,
+                window: true, x: stall.x, z: stall.z, distance: dist });
             frame.position.set(stall.x + 0.62 * s, 1.25, stall.z + 0.62 * c);
             frame.rotation.y = stall.rotY;
             frame.traverse((o) => { o.userData.townWindow = true; });
@@ -5789,6 +6574,7 @@ function buildTownStallMeshes(g, focusPos) {
       return best;
     },
     priority: PRIORITY.background, label: '屋台の質感',
+    meta: { kind: 'town-detail' },
     load: function* () {
       if (baseMesh && baseMesh.parent) {
         baseMesh.material = surfaceMaterial(THREE, 'wood', { instanced: true });
@@ -5805,7 +6591,632 @@ function buildTownStallMeshes(g, focusPos) {
 }
 
 
-  // 木・街灯・ベンチ・花: 配置は planStreetFurniture の間隔ルールで決める。
+/* ---- クリスマスステージ (通常ステージとは別レイヤー) ----
+   中央公園の中央ツリーと路面の雪は土台として先に出し、家・街灯・
+   屋台・公園の飾りは近い区画から順次ロードする。家に入ったら
+   contextScoreFor が季節飾りを家の中のもの全部より後ろへ回すため、
+   室内・展示プレビュー・BGMの順序を壊さない。 */
+const CHRISTMAS_COLORS = ['#e23b3b', '#f2b705', '#2f9e6e', '#3a7bd5',
+  '#ff7bac', '#fff3c4'];
+function seasonalRnd(seed) {
+  let x = (Math.trunc(seed) * 1103515245 + 12345) >>> 0;
+  x ^= x >> 13; x = Math.imul(x, 1274126177) >>> 0; x ^= x >> 16;
+  return (x % 10000) / 10000;
+}
+function seasonalBasicMat() {
+  if (!seasonalLightMat) {
+    seasonalLightMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff', transparent: true, opacity: 0.96,
+    });
+    seasonalLightMat.userData.shared = true;
+  }
+  return seasonalLightMat;
+}
+function seasonalSnowMat() {
+  return sharedMat('#f7fbff', {
+    roughness: 0.62, transparent: true, opacity: 0.94,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+  });
+}
+function seasonalSphereGeo() {
+  return sharedGeo('seasonal-sphere', () =>
+    new THREE.SphereGeometry(0.5, 10, 8));
+}
+function seasonalBulbGeo() {
+  return sharedGeo('seasonal-bulb', () =>
+    new THREE.SphereGeometry(0.5, 7, 5));
+}
+function seasonalWreathGeo() {
+  return sharedGeo('seasonal-wreath', () =>
+    new THREE.TorusGeometry(0.34, 0.095, 8, 20));
+}
+function addSeasonalBulbs(parent, items) {
+  if (!items.length) return;
+  addInstanced(parent, seasonalBulbGeo(), seasonalBasicMat(), items,
+    { castShadow: false, receiveShadow: false });
+  if (seasonalStats) seasonalStats.bulbs += items.length;
+}
+function addSeasonalOrnaments(parent, items) {
+  if (!items.length) return;
+  addInstanced(parent, seasonalSphereGeo(),
+    sharedMat('#ffffff', { roughness: 0.32, metalness: 0.18 }), items,
+    { castShadow: false });
+  if (seasonalStats) seasonalStats.ornaments += items.length;
+}
+function seasonalGarlandItems(from, to, sag, count, seed, size = 0.11) {
+  const items = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    items.push({
+      pos: new THREE.Vector3(
+        from.x + (to.x - from.x) * t,
+        from.y + (to.y - from.y) * t - Math.sin(t * Math.PI) * sag,
+        from.z + (to.z - from.z) * t),
+      sx: size, sy: size, sz: size,
+      color: CHRISTMAS_COLORS[(i + Math.trunc(seed)) %
+        CHRISTMAS_COLORS.length],
+    });
+  }
+  return items;
+}
+function buildSnowman(x, z, ry, scale, scarfColor) {
+  const g = new THREE.Group();
+  g.position.set(x, 0.04, z);
+  g.rotation.y = ry;
+  g.scale.setScalar(scale);
+  const snow = sharedMat('#ffffff', { roughness: 0.58 });
+  const lower = new THREE.Mesh(seasonalSphereGeo(), snow);
+  lower.scale.set(1.05, 0.92, 1.05); lower.position.y = 0.48;
+  lower.castShadow = true; lower.receiveShadow = true; g.add(lower);
+  const upper = new THREE.Mesh(seasonalSphereGeo(), snow);
+  upper.scale.set(0.72, 0.68, 0.72); upper.position.y = 1.18;
+  upper.castShadow = true; g.add(upper);
+  const head = new THREE.Mesh(seasonalSphereGeo(), snow);
+  head.scale.set(0.5, 0.48, 0.5); head.position.y = 1.72;
+  head.castShadow = true; g.add(head);
+  const coal = sharedMat('#26303a', { roughness: 0.45 });
+  for (const ex of [-0.11, 0.11]) {
+    const eye = new THREE.Mesh(seasonalBulbGeo(), coal);
+    eye.scale.setScalar(0.055); eye.position.set(ex, 1.80, 0.235); g.add(eye);
+  }
+  for (const by of [1.28, 1.08, 0.88]) {
+    const button = new THREE.Mesh(seasonalBulbGeo(), coal);
+    button.scale.setScalar(0.065); button.position.set(0, by, 0.34); g.add(button);
+  }
+  const carrot = new THREE.Mesh(
+    sharedGeo('seasonal-carrot', () =>
+      new THREE.ConeGeometry(0.055, 0.34, 10)),
+    sharedMat('#ef7d1a', { roughness: 0.55 }));
+  carrot.rotation.x = Math.PI / 2;
+  carrot.position.set(0, 1.70, 0.38); g.add(carrot);
+  const scarf = new THREE.Mesh(
+    sharedGeo('seasonal-scarf', () =>
+      new THREE.TorusGeometry(0.27, 0.075, 8, 18)),
+    sharedMat(scarfColor, { roughness: 0.8 }));
+  scarf.rotation.x = Math.PI / 2; scarf.position.y = 1.47; g.add(scarf);
+  const scarfTail = box(0.16, 0.48, 0.045, scarfColor, 0.20, 1.18, 0.31);
+  scarfTail.rotation.z = -0.12; g.add(scarfTail);
+  const hatMat = sharedMat('#26303a', { roughness: 0.5 });
+  const brim = new THREE.Mesh(
+    sharedGeo('seasonal-hat-brim', () =>
+      new THREE.CylinderGeometry(0.34, 0.34, 0.045, 18)), hatMat);
+  brim.position.y = 1.98; g.add(brim);
+  const hat = new THREE.Mesh(
+    sharedGeo('seasonal-hat', () =>
+      new THREE.CylinderGeometry(0.23, 0.25, 0.34, 18)), hatMat);
+  hat.position.y = 2.16; hat.castShadow = true; g.add(hat);
+  const armMat = sharedMat('#6e4a2e', { roughness: 0.9 });
+  for (const side of [-1, 1]) {
+    const arm = new THREE.Mesh(
+      sharedGeo('seasonal-arm', () =>
+        new THREE.CylinderGeometry(0.025, 0.035, 0.78, 7)), armMat);
+    arm.position.set(side * 0.48, 1.28, 0);
+    arm.rotation.z = side * 1.05;
+    g.add(arm);
+  }
+  if (seasonalStats) seasonalStats.snowmen += 1;
+  return g;
+}
+function buildChristmasTree(parent) {
+  const g = new THREE.Group();
+  g.position.set(TOWN_PLAZA.x, 0, TOWN_PLAZA.z);
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.24, 0.38, 2.1, 12),
+    surfMat('wood', '#6e4a2e', 1, 2));
+  trunk.position.y = 1.35; trunk.castShadow = true; g.add(trunk);
+  const tiers = [
+    { y: 2.75, r: 3.05, h: 2.55 },
+    { y: 4.15, r: 2.62, h: 2.35 },
+    { y: 5.45, r: 2.14, h: 2.15 },
+    { y: 6.65, r: 1.62, h: 1.95 },
+    { y: 7.75, r: 1.08, h: 1.75 },
+  ];
+  const greenMats = ['#17603a', '#1d7042', '#155734', '#207a49', '#17603a']
+    .map((c) => sharedMat(c, { roughness: 0.82 }));
+  const ornaments = [], bulbs = [];
+  tiers.forEach((tier, ti) => {
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(tier.r, tier.h, 22, 1), greenMats[ti]);
+    cone.position.y = tier.y; cone.castShadow = true;
+    cone.receiveShadow = true; g.add(cone);
+    const snowCap = new THREE.Mesh(
+      new THREE.ConeGeometry(tier.r * 0.68, tier.h * 0.42, 22, 1),
+      sharedMat('#ffffff', {
+        roughness: 0.62, transparent: true, opacity: 0.88,
+      }));
+    snowCap.position.y = tier.y + tier.h * 0.30;
+    snowCap.castShadow = false; g.add(snowCap);
+    const count = 34 - ti * 4;
+    for (let i = 0; i < count; i++) {
+      const t = seasonalRnd(ti * 1000 + i * 37 + 11);
+      const a = i * 2.399963 + ti * 0.7 + t * 0.35;
+      const yy = tier.y - tier.h / 2 + 0.28 + t * (tier.h - 0.55);
+      const rr = tier.r * (1 - (yy - (tier.y - tier.h / 2)) / tier.h) + 0.055;
+      ornaments.push({
+        pos: new THREE.Vector3(Math.sin(a) * rr, yy, Math.cos(a) * rr),
+        sx: 0.17, sy: 0.17, sz: 0.17,
+        color: CHRISTMAS_COLORS[(i + ti * 2) % CHRISTMAS_COLORS.length],
+      });
+    }
+  });
+  for (let i = 0; i < 150; i++) {
+    const t = i / 149;
+    const y = 1.95 + t * 6.65;
+    const tier = tiers[Math.min(tiers.length - 1,
+      Math.floor(t * tiers.length))];
+    const local = Math.max(0, Math.min(1,
+      (y - (tier.y - tier.h / 2)) / tier.h));
+    const r = tier.r * (1 - local) + 0.10;
+    const a = t * Math.PI * 2 * 5.2;
+    bulbs.push({
+      pos: new THREE.Vector3(Math.sin(a) * r, y, Math.cos(a) * r),
+      sx: 0.115, sy: 0.115, sz: 0.115,
+      color: CHRISTMAS_COLORS[i % CHRISTMAS_COLORS.length],
+    });
+  }
+  addSeasonalOrnaments(g, ornaments);
+  addSeasonalBulbs(g, bulbs);
+  // 星は板を十字に組んで、どの向きからも星らしく見せる。
+  const starShape = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const a = Math.PI / 2 + i * Math.PI / 5;
+    const r = i % 2 === 0 ? 0.62 : 0.27;
+    const x = Math.cos(a) * r, y = Math.sin(a) * r;
+    if (i === 0) starShape.moveTo(x, y); else starShape.lineTo(x, y);
+  }
+  starShape.closePath();
+  const starGeo = new THREE.ShapeGeometry(starShape);
+  const starMat = new THREE.MeshBasicMaterial({
+    color: '#ffd94d', side: THREE.DoubleSide,
+  });
+  for (const ry of [0, Math.PI / 2]) {
+    const star = new THREE.Mesh(starGeo, starMat);
+    star.position.y = 9.25; star.rotation.y = ry; g.add(star);
+  }
+  // 噴水の外側へプレゼントを置く。歩行線と噴水の当たり判定は変えない。
+  const presentColors = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00',
+    '#6a1b9a', '#00838f'];
+  for (let i = 0; i < 10; i++) {
+    const a = i / 10 * Math.PI * 2 + 0.18;
+    const r = 4.35 + (i % 2) * 0.45;
+    const size = 0.52 + (i % 3) * 0.13;
+    const present = box(size, size * 0.72, size,
+      presentColors[i % presentColors.length],
+      Math.sin(a) * r, 0.08 + size * 0.36, Math.cos(a) * r);
+    present.rotation.y = a + 0.35; present.castShadow = true; g.add(present);
+    const ribbonA = box(size * 1.02, size * 0.76, 0.09, '#fff3c4',
+      present.position.x, present.position.y, present.position.z);
+    ribbonA.rotation.y = present.rotation.y; g.add(ribbonA);
+    const ribbonB = box(0.09, size * 0.76, size * 1.02, '#fff3c4',
+      present.position.x, present.position.y, present.position.z);
+    ribbonB.rotation.y = present.rotation.y; g.add(ribbonB);
+  }
+  parent.add(g);
+  if (seasonalStats) {
+    seasonalStats.centralTree = true;
+    seasonalStats.centralTreeHeight = 9.9;
+    seasonalStats.presents += 10;
+  }
+  return g;
+}
+function buildChristmasSnowGround(parent) {
+  const snowMat = seasonalSnowMat();
+  let pieces = 0;
+  const addPlane = (w, d, x, z, y = 0.038) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), snowMat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, y, z);
+    m.receiveShadow = true;
+    m.renderOrder = 1;
+    parent.add(m);
+    pieces++;
+    return m;
+  };
+  // 道路・歩道・市場レーン・中央公園・拡張予定地へ雪を積もらせる。
+  // 家の中へは入れない。前庭だけは家の飾り側で薄く重ねる。
+  for (const street of TOWN_STREETS) {
+    const isCentral = street.z === 0;
+    const roadW = street.roadWidth || (isCentral ? 9.4 : 6.4);
+    const walkW = street.sidewalkWidth || 1.4;
+    const segments = isCentral
+      ? [[TOWN_BOUNDS.minX, -TOWN_PLAZA.halfX],
+         [TOWN_PLAZA.halfX, TOWN_BOUNDS.maxX]]
+      : [[TOWN_BOUNDS.minX, TOWN_BOUNDS.maxX]];
+    for (const [minX, maxX] of segments) {
+      const len = maxX - minX, cx = (minX + maxX) / 2;
+      addPlane(len, roadW + 0.18, cx, street.z, 0.040);
+      for (const side of [-1, 1]) {
+        addPlane(len, walkW + 0.22, cx,
+          street.z + side * (roadW / 2 + walkW / 2), 0.044);
+      }
+    }
+  }
+  for (const lx of [-43.5, 43.5]) {
+    addPlane(5.3, TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ, lx, 0, 0.042);
+  }
+  addPlane(TOWN_PLAZA.halfX * 2 + 0.4, TOWN_PLAZA.halfZ * 2 + 0.4,
+    TOWN_PLAZA.x, TOWN_PLAZA.z, 0.046);
+  for (const area of TOWN_EXPANSION_AREAS) {
+    addPlane(area.w, area.d, area.x, area.z, 0.040);
+  }
+  // 雪の盛り上がりと吹きだまり。平らな白面だけにしない。
+  const drifts = [];
+  const pushDrift = (x, z, sx, sz, seed) => {
+    drifts.push({
+      pos: new THREE.Vector3(x, 0.055, z),
+      ry: seasonalRnd(seed) * Math.PI,
+      sx, sy: 0.16 + seasonalRnd(seed + 1) * 0.13, sz,
+      color: seasonalRnd(seed + 2) > 0.35 ? '#ffffff' : '#e8f2ff',
+    });
+  };
+  for (const street of TOWN_STREETS) {
+    const roadW = street.roadWidth || 6.4;
+    for (let x = TOWN_BOUNDS.minX + 2; x < TOWN_BOUNDS.maxX; x += 3.4) {
+      if (street.z === 0 && Math.abs(x) < TOWN_PLAZA.halfX + 1) continue;
+      for (const side of [-1, 1]) {
+        pushDrift(x + seasonalRnd(x * 3 + street.z) * 1.4,
+          street.z + side * (roadW / 2 + 0.55),
+          1.5 + seasonalRnd(x + side) * 1.8, 0.75,
+          x * 10 + street.z + side);
+      }
+      if (Math.trunc(x) % 7 === 0) {
+        pushDrift(x, street.z + (seasonalRnd(x) - 0.5) * roadW * 0.55,
+          2.4, 1.1, x * 17 + street.z);
+      }
+    }
+  }
+  for (let i = 0; i < 90; i++) {
+    const x = (seasonalRnd(i * 31 + 7) * 2 - 1) * (TOWN_PLAZA.halfX - 1);
+    const z = (seasonalRnd(i * 43 + 13) * 2 - 1) * (TOWN_PLAZA.halfZ - 1);
+    if (Math.hypot(x, z) < 4.2) continue;
+    pushDrift(x, z, 1.2 + seasonalRnd(i) * 2.2,
+      0.8 + seasonalRnd(i + 5) * 1.3, i * 19);
+  }
+  addInstanced(parent, seasonalSphereGeo(),
+    sharedMat('#ffffff', { roughness: 0.66 }), drifts,
+    { castShadow: false });
+  if (seasonalStats) {
+    seasonalStats.snowGroundPieces += pieces;
+    seasonalStats.snowDrifts += drifts.length;
+  }
+}
+function buildChristmasBase(parent) {
+  seasonalStats = {
+    stage: 'christmas', centralTree: false, centralTreeHeight: 0,
+    snowGroundPieces: 0, snowDrifts: 0, snowmen: 0, wreaths: 0,
+    bulbs: 0, ornaments: 0, garlands: 0, presents: 0,
+    houseDecor: 0, lampDecor: 0, stallDecor: 0, parkTreeDecor: 0,
+    builtCells: [], queuedCells: [],
+  };
+  const g = new THREE.Group();
+  g.name = 'christmas-stage';
+  parent.add(g);
+  seasonalGroup = g;
+  buildChristmasSnowGround(g);
+  buildChristmasTree(g);
+  g.add(buildSnowman(5.8, 5.4, -0.55, 1.0, '#c62828'));
+  g.add(buildSnowman(-5.8, 5.4, 0.55, 0.92, '#1565c0'));
+  g.add(buildSnowman(7.2, -5.6, 2.65, 0.86, '#2e7d32'));
+  seasonalCollisionCircles.push(
+    { x: 5.8, z: 5.4, r: 0.72 }, { x: -5.8, z: 5.4, r: 0.68 },
+    { x: 7.2, z: -5.6, r: 0.64 });
+  // 公園の入口と十字路へガーランドを渡す。
+  const bulbs = [];
+  const spans = [
+    [new THREE.Vector3(-5.2, 3.35, 10.5), new THREE.Vector3(5.2, 3.35, 10.5)],
+    [new THREE.Vector3(-5.2, 3.35, -10.5), new THREE.Vector3(5.2, 3.35, -10.5)],
+    [new THREE.Vector3(-14, 3.35, -5.2), new THREE.Vector3(-14, 3.35, 5.2)],
+    [new THREE.Vector3(14, 3.35, -5.2), new THREE.Vector3(14, 3.35, 5.2)],
+  ];
+  spans.forEach(([a, b], i) => {
+    const items = seasonalGarlandItems(a, b, 0.72, 24, i * 7, 0.13);
+    bulbs.push(...items);
+    const wireGeo = new THREE.BufferGeometry().setFromPoints(
+      items.map((item) => item.pos));
+    const wire = new THREE.Line(wireGeo, new THREE.LineBasicMaterial({
+      color: '#234d33', transparent: true, opacity: 0.85,
+    }));
+    wire.renderOrder = 2;
+    g.add(wire);
+    seasonalStats.garlands++;
+  });
+  addSeasonalBulbs(g, bulbs);
+  return g;
+}
+function* buildChristmasCellDecor(cell) {
+  if (!seasonalGroup || seasonalStage !== 'christmas') return;
+  const g = new THREE.Group();
+  g.name = 'christmas-cell:' + cell.key;
+  seasonalGroup.add(g);
+  if (cell.parkQuadrant) {
+    const qx = cell.parkQuadrant.x, qz = cell.parkQuadrant.z;
+    const spots = [
+      [qx * 12.5, qz * 11.5, Math.atan2(-qx, -qz), 0.92, '#c62828'],
+      [qx * 20.5, qz * 5.5, Math.atan2(-qx, 0), 0.78, '#1565c0'],
+    ];
+    for (const [x, z, ry, scale, color] of spots) {
+      g.add(buildSnowman(x, z, ry, scale, color));
+      seasonalCollisionCircles.push({ x, z, r: 0.68 * scale });
+    }
+  }
+  const bulbs = [], ornaments = [], wreaths = [], bows = [];
+  const snowRoofs = [], snowBoxes = [], frontSnow = [];
+  const snowmanBodies = [], snowmanHeads = [], carrots = [], scarves = [];
+  for (const plot of cell.plots) {
+    const data = state.rooms[plot.id];
+    const shape = houseShapeOf(data);
+    const floors = buildingFloors(data);
+    const wallH = shape.floorHeights.slice(0, floors)
+      .reduce((a, b) => a + b, 0);
+    const ext = normalizeExterior(data.exterior, plot.num);
+    const roofCenterZ = -4 + shape.depth / 2;
+    if (ext.roofStyle === 'flat') {
+      snowBoxes.push({
+        pos: plotWorld(plot, 0, roofCenterZ, wallH + 0.34),
+        ry: plot.rotY, sx: shape.width + 0.45, sy: 0.16,
+        sz: shape.depth + 0.45, color: '#ffffff',
+      });
+    } else {
+      snowRoofs.push({
+        pos: plotWorld(plot, 0, roofCenterZ, wallH + 0.045),
+        ry: plot.rotY, sx: shape.width + 0.62,
+        sy: shape.roofHeight + 0.10, sz: shape.depth + 0.62,
+        color: '#ffffff',
+      });
+    }
+    frontSnow.push({
+      pos: plotWorld(plot, 0, (-plot.lotFront - 4.02) / 2, 0.052),
+      ry: plot.rotY, sx: plot.lotWidth - 0.18, sy: 0.025,
+      sz: Math.max(0.4, plot.lotFront - 4.02), color: '#f7fbff',
+    });
+    // 玄関脇のリースとリボン。看板・ウィンドウ展示・入口は塞がない。
+    const wreathPos = plotWorld(plot, 1.52, -4.18, 1.82);
+    wreaths.push({
+      pos: wreathPos, ry: plot.rotY + Math.PI,
+      sx: 1, sy: 1, sz: 1, color: '#1d7042',
+    });
+    bows.push({
+      pos: plotWorld(plot, 1.52, -4.30, 1.42),
+      ry: plot.rotY, sx: 0.34, sy: 0.16, sz: 0.08, color: '#c62828',
+    });
+    seasonalStats.wreaths++;
+    seasonalStats.houseDecor++;
+    // 軒先と玄関回りのイルミネーション。
+    const eaveY = Math.min(shape.floorHeights[0] - 0.18, 3.05);
+    for (let i = 0; i <= 14; i++) {
+      const lx = -shape.width / 2 + 0.25 +
+        i / 14 * (shape.width - 0.5);
+      bulbs.push({
+        pos: plotWorld(plot, lx, -4.24,
+          eaveY - Math.sin(i / 14 * Math.PI * 4) * 0.07),
+        sx: 0.105, sy: 0.105, sz: 0.105,
+        color: CHRISTMAS_COLORS[(i + plot.num) %
+          CHRISTMAS_COLORS.length],
+      });
+    }
+    for (let i = 0; i < 7; i++) {
+      const y = 0.45 + i * 0.34;
+      for (const lx of [-1.08, 1.08]) {
+        bulbs.push({
+          pos: plotWorld(plot, lx, -4.22, y),
+          sx: 0.09, sy: 0.09, sz: 0.09,
+          color: CHRISTMAS_COLORS[(i + plot.num + (lx > 0 ? 2 : 0)) %
+            CHRISTMAS_COLORS.length],
+        });
+      }
+    }
+    if (plot.num % 5 === 0) {
+      const side = plot.num % 10 === 0 ? -1 : 1;
+      const base = plotWorld(plot, side * 3.25, -4.82, 0);
+      snowmanBodies.push({
+        pos: new THREE.Vector3(base.x, 0.42, base.z),
+        sx: 0.82, sy: 0.76, sz: 0.82, color: '#ffffff',
+      });
+      snowmanHeads.push({
+        pos: new THREE.Vector3(base.x, 1.08, base.z),
+        sx: 0.52, sy: 0.50, sz: 0.52, color: '#ffffff',
+      });
+      const face = plotWorld(plot, side * 3.25, -5.13, 1.08);
+      carrots.push({
+        pos: face, ry: plot.rotY + Math.PI, rx: Math.PI / 2,
+        order: 'YXZ', sx: 0.8, sy: 0.8, sz: 0.8, color: '#ef7d1a',
+      });
+      scarves.push({
+        pos: new THREE.Vector3(base.x, 0.86, base.z),
+        ry: plot.rotY, sx: 0.58, sy: 0.13, sz: 0.58,
+        color: CHRISTMAS_COLORS[plot.num % CHRISTMAS_COLORS.length],
+      });
+      seasonalStats.snowmen++;
+      seasonalCollisionCircles.push({ x: base.x, z: base.z, r: 0.55 });
+    }
+  }
+  yield;
+  for (const lamp of cell.lamps) {
+    const inPark = Math.abs(lamp.x) <= TOWN_PLAZA.halfX &&
+      Math.abs(lamp.z) <= TOWN_PLAZA.halfZ;
+    const ry = inPark ? Math.atan2(-lamp.x, -lamp.z) : 0;
+    wreaths.push({
+      pos: new THREE.Vector3(lamp.x, 2.48, lamp.z),
+      ry, sx: 0.92, sy: 0.92, sz: 0.92, color: '#1d7042',
+    });
+    bows.push({
+      pos: new THREE.Vector3(
+        lamp.x + Math.sin(ry) * 0.10, 2.10,
+        lamp.z + Math.cos(ry) * 0.10),
+      ry, sx: 0.30, sy: 0.14, sz: 0.08, color: '#c62828',
+    });
+    seasonalStats.wreaths++;
+    seasonalStats.lampDecor++;
+    for (let i = 0; i < 14; i++) {
+      const t = i / 13, a = t * Math.PI * 4;
+      bulbs.push({
+        pos: new THREE.Vector3(
+          lamp.x + Math.sin(a) * 0.17, 0.55 + t * 2.35,
+          lamp.z + Math.cos(a) * 0.17),
+        sx: 0.09, sy: 0.09, sz: 0.09,
+        color: CHRISTMAS_COLORS[(i + Math.trunc(lamp.x + lamp.z)) %
+          CHRISTMAS_COLORS.length],
+      });
+    }
+  }
+  for (const stall of cell.stalls || []) {
+    const c = Math.cos(stall.rotY), s = Math.sin(stall.rotY);
+    const local = (lx, ly, lz) => new THREE.Vector3(
+      stall.x + lx * c + lz * s, ly, stall.z - lx * s + lz * c);
+    snowBoxes.push({
+      pos: local(0, 2.42, 0), ry: stall.rotY, rx: 0.16, order: 'YXZ',
+      sx: 2.86, sy: 0.13, sz: 1.86, color: '#ffffff',
+    });
+    wreaths.push({
+      pos: local(-0.92, 1.55, 0.62), ry: stall.rotY,
+      sx: 0.78, sy: 0.78, sz: 0.78, color: '#1d7042',
+    });
+    bows.push({
+      pos: local(-0.92, 1.22, 0.70), ry: stall.rotY,
+      sx: 0.26, sy: 0.12, sz: 0.07, color: '#c62828',
+    });
+    seasonalStats.wreaths++;
+    seasonalStats.stallDecor++;
+    bulbs.push(...seasonalGarlandItems(
+      local(-1.32, 2.28, 0.88), local(1.32, 2.28, 0.88),
+      0.28, 16, stall.x + stall.z, 0.105));
+    seasonalStats.garlands++;
+  }
+  for (const tree of cell.trees) {
+    const inPark = Math.abs(tree.x) <= TOWN_PLAZA.halfX &&
+      Math.abs(tree.z) <= TOWN_PLAZA.halfZ;
+    const v = treeVariant(tree.x, tree.z, tree.streetId);
+    const crownY = (v.species.trunkH + v.species.crownLift) * v.scale;
+    const crownR = v.species.crown[0] * v.scale * 0.82;
+    const count = inPark ? 26 : 12;
+    for (let i = 0; i < count; i++) {
+      const a = i * 2.399963 + seasonalRnd(i + tree.x) * 0.5;
+      const yy = crownY - v.species.crown[1] * v.scale * 0.42 +
+        seasonalRnd(i * 7 + tree.z) * v.species.crown[1] * v.scale * 0.9;
+      const rr = crownR * (0.72 + seasonalRnd(i * 11 + tree.x) * 0.34);
+      const item = {
+        pos: new THREE.Vector3(
+          tree.x + Math.sin(a) * rr, yy, tree.z + Math.cos(a) * rr),
+        sx: inPark ? 0.13 : 0.10, sy: inPark ? 0.13 : 0.10,
+        sz: inPark ? 0.13 : 0.10,
+        color: CHRISTMAS_COLORS[(i + Math.trunc(tree.x)) %
+          CHRISTMAS_COLORS.length],
+      };
+      if (i % 2 === 0) bulbs.push(item); else ornaments.push(item);
+    }
+    snowBoxes.push({
+      pos: new THREE.Vector3(tree.x,
+        crownY + v.species.crown[1] * v.scale * 0.48, tree.z),
+      sx: crownR * 1.15, sy: 0.18, sz: crownR * 1.15,
+      color: '#ffffff',
+    });
+    if (inPark) seasonalStats.parkTreeDecor++;
+  }
+  yield;
+  addInstanced(g, gableRoofGeo(),
+    sharedMat('#ffffff', { side: THREE.DoubleSide, roughness: 0.66 }),
+    snowRoofs, { castShadow: false });
+  addInstanced(g, unitBoxGeo(),
+    sharedMat('#ffffff', { roughness: 0.66 }), snowBoxes,
+    { castShadow: false });
+  addInstanced(g, unitBoxGeo(), seasonalSnowMat(), frontSnow,
+    { castShadow: false });
+  addInstanced(g, seasonalWreathGeo(),
+    sharedMat('#ffffff', { roughness: 0.85 }), wreaths,
+    { castShadow: false });
+  addInstanced(g, unitBoxGeo(),
+    sharedMat('#ffffff', { roughness: 0.65 }), bows,
+    { castShadow: false });
+  addInstanced(g, seasonalSphereGeo(),
+    sharedMat('#ffffff', { roughness: 0.62 }), snowmanBodies,
+    { castShadow: false });
+  addInstanced(g, seasonalSphereGeo(),
+    sharedMat('#ffffff', { roughness: 0.62 }), snowmanHeads,
+    { castShadow: false });
+  addInstanced(g, sharedGeo('seasonal-carrot', () =>
+    new THREE.ConeGeometry(0.055, 0.34, 10)),
+  sharedMat('#ffffff', { roughness: 0.55 }), carrots,
+  { castShadow: false });
+  addInstanced(g, unitBoxGeo(),
+    sharedMat('#ffffff', { roughness: 0.8 }), scarves,
+    { castShadow: false });
+  addSeasonalOrnaments(g, ornaments);
+  addSeasonalBulbs(g, bulbs);
+  if (seasonalStats && !seasonalStats.builtCells.includes(cell.key)) {
+    seasonalStats.builtCells.push(cell.key);
+  }
+  return true;
+}
+function queueChristmasCellDecor(cell, distance) {
+  if (seasonalStage !== 'christmas' || cell.seasonalBuilt ||
+      cell.seasonalQueued) return;
+  cell.seasonalQueued = true;
+  if (seasonalStats && !seasonalStats.queuedCells.includes(cell.key)) {
+    seasonalStats.queuedCells.push(cell.key);
+  }
+  queueAsset({
+    id: 'town:seasonal:' + cell.key, manifestId: 'seasonal:christmas',
+    distance, loadRadius: QUALITY.detailRadius + 4, position: cell.center,
+    label: cell.streetName + 'のクリスマス飾り', cache: false,
+    meta: { kind: 'seasonal', cellKey: cell.key },
+    onCancel: () => { cell.seasonalQueued = false; },
+    load: function* () {
+      try {
+        yield* buildChristmasCellDecor(cell);
+        cell.seasonalBuilt = true;
+        return true;
+      } finally {
+        cell.seasonalQueued = false;
+      }
+    },
+  });
+}
+function seasonalStageSnapshot() {
+  const info = seasonalStageInfo(nowServerMs(), seasonalStageOverride);
+  return {
+    ...info,
+    activeStage: seasonalStage,
+    groupPresent: !!seasonalGroup,
+    stats: seasonalStats ? {
+      ...seasonalStats,
+      builtCells: [...seasonalStats.builtCells],
+      queuedCells: [...seasonalStats.queuedCells],
+    } : null,
+  };
+}
+function maybeRefreshSeasonalStage(reason) {
+  const next = seasonalStageAt(nowServerMs(), seasonalStageOverride);
+  if (next === seasonalStage) return false;
+  // キャラメイク・モーダル・ログイン切り替えの最中に街を作り替えない。
+  // 閉じた後／提示後の確認で切り替える。
+  if (!bootPlayable || avatarSettingsOpen || modalIsOpen() ||
+      loginLoadPaused()) return false;
+  seasonalStage = next;
+  showTown(player.pos);
+  syncLoadContextFromLocation('seasonal-stage-' + reason);
+  return true;
+}
+
 function mergeGeometries(parts) {
   let total = 0;
   const prepared = parts.map((geo) => {
@@ -6225,13 +7636,20 @@ function* buildTownFurniture(cell) {
 function showTown(focus) {
   assetQueue.cancelWhere((task) => task.id.startsWith('town:'));
   townInteriorQueued.clear();
+  // 旧い街の展示額縁を登録に残さない。残すと保存のたびに額縁が
+  // 増えたように見え、仮画像の再試行も重複する。
+  for (const frame of exhibitPreviewFrames) {
+    clearTimeout(frame.retryTimer);
+    clearTimeout(frame.watchdogTimer);
+  }
+  exhibitPreviewFrames.clear();
   if (townGroup) { scene.remove(townGroup); disposeGroup(townGroup); }
   clickables = [];
   townInteriors = new Map();
   townGroup = buildTown(focus || player.pos);
   scene.add(townGroup);
   // 空と霧は updateSky が時刻・天候で決める
-  updateTownInteriors(true);
+  syncLoadContextFromLocation('town-shown');
 }
 function refreshScene() {
   showTown();
@@ -6243,6 +7661,7 @@ function spawnTown() {
   player.yaw = Math.PI; camYaw = Math.PI; camPitch = 0.3;
   placeNpcs();
   locationInfo = detectLocation();
+  syncLoadContextFromLocation('spawn-town');
   renderRoomPanel();
   bgmMode = 'none'; bgmKey = '';
   updateBgmForLocation();
@@ -6257,7 +7676,7 @@ function teleportToBuilding(idOrNum, inside, floor) {
   const targetFloor = inside
     ? clamp(Math.trunc(floor) || 1, 1, buildingFloors(data)) : 1;
   if (inside) {
-    player.pos.copy(plotWorld(plot, 0, -2.4,
+    player.pos.copy(plotWorld(plot, 0, -1.2,
       floorBaseY(houseShapeOf(data), targetFloor)));
     player.yaw = Math.atan2(-plot.front.x, -plot.front.z);
   } else {
@@ -6269,8 +7688,19 @@ function teleportToBuilding(idOrNum, inside, floor) {
   player.stairBase = null;
   camYaw = player.yaw; camPitch = 0.28;
   placeNpcs();
+  // 移動先の家の中のものを、積む前からキューの先頭へ入れる。
+  refreshLoadContext(inside ? 'enter-house' : 'move-to-house-front', {
+    focusX: player.pos.x, focusZ: player.pos.z, floor: targetFloor,
+    insideKind: inside ? 'room' : '', insideId: inside ? plot.id : '',
+    destinationKind: 'room', destinationId: plot.id,
+    destinationFloor: targetFloor,
+    modalKind: '', modalSpaceKind: '', modalSpaceId: '',
+  });
   updateTownInteriors(true);
   locationInfo = detectLocation();
+  syncLoadContextFromLocation(inside ? 'entered-house' : 'at-house-front',
+    inside ? {} : { destinationKind: 'room', destinationId: plot.id,
+      destinationFloor: 1 });
   renderRoomPanel();
   bgmMode = 'none'; bgmKey = '';
   updateBgmForLocation();
@@ -6324,6 +7754,9 @@ function teleportToStall(def) {
   player.yaw = Math.atan2(-fx, -fz); camYaw = player.yaw; camPitch = 0.28;
   placeNpcs();
   locationInfo = detectLocation();
+  syncLoadContextFromLocation('move-to-stall', {
+    destinationKind: 'stall', destinationId: stall.id, destinationFloor: 1,
+  });
   renderRoomPanel();
   bgmMode = 'none'; bgmKey = '';
   updateBgmForLocation();
@@ -6340,6 +7773,7 @@ const player = {
   pos: new THREE.Vector3(0, 0, 12.5), yaw: Math.PI, phase: 0, moving: false,
   avatar: null, firstPerson: false,
   buildingFloor: 1, // 街の建物内で今いる階
+  outdoorArea: '', // ベランダ・屋上テラスにいる間だけ入る
   stairBase: null, // 階段を上り下り中、その下の階
 };
 let camYaw = Math.PI, camPitch = 0.32, camDist = 6.2;
@@ -6372,8 +7806,9 @@ function triggerEmote(id) {
   const def = emoteById(id);
   if (!def) return;
   // ポーズがポップアップに隠れないよう、押した直後に閉じる
-  const bar = document.getElementById('emoteBar');
-  if (bar) bar.classList.add('hidden');
+  const popup = document.getElementById('emotePopup');
+  if (popup) popup.classList.add('hidden');
+  emoteEditMode = false;
   const now = Date.now();
   if (now - playerEmote.lastAt < 900) return; // 連打防止
   playerEmote.lastAt = now;
@@ -6540,48 +7975,64 @@ const EMOTE_ICONS = {
   sit: '<path d="M7 4v9h9"/><path d="M7 13h10l1 7M7 20v-7"/>',
 };
 let emoteEditMode = false;
+function emoteButtonHtml(id, editMode) {
+  const def = emoteById(id);
+  return '<button type="button" class="emote-btn" data-emote="' + id +
+    '" title="' + def.label + '" aria-label="' + def.label + '">' +
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    (EMOTE_ICONS[id] || '') + '</svg><span>' + def.label + '</span>' +
+    (editMode
+      ? '<span class="emote-move"><i data-move="-1" aria-label="前へ">←</i>' +
+        '<i data-move="1" aria-label="後ろへ">→</i></span>' : '') +
+    '</button>';
+}
 function renderEmoteBar() {
   const bar = document.getElementById('emoteBar');
   if (!bar) return;
   const order = normalizeEmoteOrder(state.emoteOrder);
-  bar.innerHTML = order.map((id) => {
-    const def = emoteById(id);
-    return '<button type="button" class="emote-btn" data-emote="' + id +
-      '" title="' + def.label + '" aria-label="' + def.label + '">' +
-      '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" ' +
-      'stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      (EMOTE_ICONS[id] || '') + '</svg><span>' + def.label + '</span>' +
-      (emoteEditMode
-        ? '<span class="emote-move"><i data-move="-1">←</i><i data-move="1">→</i></span>' : '') +
-      '</button>';
-  }).join('') +
-    '<button type="button" class="emote-btn emote-edit" id="emoteEditBtn" title="並び替え">' +
-    (emoteEditMode ? '完了' : '並替') + '</button>';
+  bar.innerHTML = order.map((id) => emoteButtonHtml(id, false)).join('') +
+    '<button type="button" class="emote-btn emote-edit" id="emoteEditBtn" ' +
+    'title="並び替え" aria-label="エモーションの並び替え">並替</button>';
   bar.querySelectorAll('.emote-btn[data-emote]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      const move = e.target.closest('[data-move]');
-      if (emoteEditMode && move) {
-        moveEmote(btn.dataset.emote, Number(move.dataset.move));
-        return;
-      }
-      if (!emoteEditMode) triggerEmote(btn.dataset.emote);
-    });
+    btn.addEventListener('click', () => triggerEmote(btn.dataset.emote));
     let pressTimer = null;
     btn.addEventListener('pointerdown', () => {
-      pressTimer = setTimeout(() => {
-        emoteEditMode = true;
-        renderEmoteBar();
-        toast('並び替えモード: ←→で順番を変えられます');
-      }, 650);
+      pressTimer = setTimeout(openEmotePopup, 650);
     });
     ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
       btn.addEventListener(ev, () => clearTimeout(pressTimer)));
   });
   const editBtn = document.getElementById('emoteEditBtn');
-  if (editBtn) editBtn.addEventListener('click', () => {
-    emoteEditMode = !emoteEditMode;
-    renderEmoteBar();
+  if (editBtn) editBtn.addEventListener('click', openEmotePopup);
+  renderEmotePopup();
+}
+function renderEmotePopup() {
+  const grid = document.getElementById('emotePopupGrid');
+  if (!grid) return;
+  const order = normalizeEmoteOrder(state.emoteOrder);
+  grid.innerHTML = order.map((id) => emoteButtonHtml(id, true)).join('');
+  grid.querySelectorAll('.emote-btn[data-emote]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      const move = e.target.closest('[data-move]');
+      if (move) {
+        moveEmote(btn.dataset.emote, Number(move.dataset.move));
+        return;
+      }
+      triggerEmote(btn.dataset.emote);
+    });
   });
+}
+function openEmotePopup() {
+  emoteEditMode = true;
+  renderEmotePopup();
+  const popup = document.getElementById('emotePopup');
+  if (popup) popup.classList.remove('hidden');
+}
+function closeEmotePopup() {
+  emoteEditMode = false;
+  const popup = document.getElementById('emotePopup');
+  if (popup) popup.classList.add('hidden');
 }
 function moveEmote(id, dir) {
   const order = normalizeEmoteOrder(state.emoteOrder);
@@ -6596,16 +8047,24 @@ function moveEmote(id, dir) {
 function setupEmoteUi() {
   const wrap = document.createElement('div');
   wrap.id = 'emoteWrap';
-  wrap.innerHTML =
-    '<div id="emoteBar" class="hidden"></div>' +
-    '<button type="button" id="btnSeat" class="hidden"></button>' +
-    '<button type="button" id="btnEmoteToggle" title="エモーション" aria-label="エモーション">' +
-    '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2.2 4 2.2S16 14 16 14"/><path d="M9 9.5h.01M15 9.5h.01" stroke-width="3"/></svg></button>';
+  wrap.innerHTML = '<div id="emoteBar" aria-label="エモーション"></div>';
   document.body.appendChild(wrap);
-  document.getElementById('btnSeat').addEventListener('click', sitOnNearestSeat);
-  document.getElementById('btnEmoteToggle').addEventListener('click', () => {
-    document.getElementById('emoteBar').classList.toggle('hidden');
-  });
+  const popup = document.createElement('div');
+  popup.id = 'emotePopup';
+  popup.className = 'hidden';
+  popup.innerHTML =
+    '<div class="emote-popup-head"><span>エモーションの並び替え</span>' +
+    '<button type="button" id="emotePopupClose">完了</button></div>' +
+    '<div id="emotePopupGrid"></div>';
+  document.body.appendChild(popup);
+  const seat = document.createElement('button');
+  seat.type = 'button';
+  seat.id = 'btnSeat';
+  seat.className = 'hidden';
+  document.body.appendChild(seat);
+  seat.addEventListener('click', sitOnNearestSeat);
+  document.getElementById('emotePopupClose')
+    .addEventListener('click', closeEmotePopup);
   renderEmoteBar();
 }
 
@@ -6661,7 +8120,7 @@ const npcs = NPC_DEFS.map((def, i) => {
     target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, lineIndex: 0, bubbleUntil: 0 };
 });
 function queueNpcs() {
-  if (loginLoadPaused()) return;
+  if (loginLoadPaused() || townPlotInside(player.pos)) return;
   npcs.forEach((npc, i) => {
     if (npc.built || npc.queued) return;
     const dist = npc.pos.distanceTo(player.pos);
@@ -6672,6 +8131,7 @@ function queueNpcs() {
       distance: dist, loadRadius: QUALITY.walkerRadius + 6,
       position: { x: npc.pos.x, z: npc.pos.z },
       priority: PRIORITY.visible + i, label: npc.def.name, cache: false,
+      meta: { kind: 'avatar-npc' },
       onCancel: () => { npc.queued = false; },
       load: () => {
         npc.queued = false;
@@ -6891,12 +8351,16 @@ function buildWalker(kind, bodyColor) {
     arm.rotation.z = side * 0.28;
     arm.castShadow = true;
     arm.name = side < 0 ? 'armL' : 'armR';
+    arm.userData.basePos = arm.position.clone();
+    arm.userData.baseRotZ = arm.rotation.z;
     g.add(arm);
     const armOutline = new THREE.Mesh(arm.geometry, outline.material);
     armOutline.position.copy(arm.position);
     armOutline.rotation.copy(arm.rotation);
     armOutline.scale.setScalar(1.18);
     armOutline.name = arm.name + 'Outline';
+    armOutline.userData.basePos = armOutline.position.clone();
+    armOutline.userData.baseRotZ = armOutline.rotation.z;
     g.add(armOutline);
     // 足は腰の下、前後中心に置く短い突起。上部を体の底へ深く重ね、
     // 下部と輪郭が地面の上へ実際に見える。前に突き出さない。
@@ -6918,6 +8382,7 @@ function buildWalker(kind, bodyColor) {
     foot.castShadow = true;
     foot.name = side < 0 ? 'footL' : 'footR';
     foot.userData.baseY = footY;
+    foot.userData.basePos = foot.position.clone();
     g.add(foot);
     const footOutline = new THREE.Mesh(foot.geometry, outline.material);
     footOutline.position.copy(foot.position);
@@ -6926,6 +8391,7 @@ function buildWalker(kind, bodyColor) {
       kind === 'omochi' ? 1.32 : 0.96);
     footOutline.name = foot.name + 'Outline';
     footOutline.userData.baseY = footY;
+    footOutline.userData.basePos = footOutline.position.clone();
     g.add(footOutline);
   }
   // 小さな口。おもちさんは体の曲面に沿う曲線で、正面・斜めで見える。
@@ -6961,12 +8427,12 @@ const WALKER_DEFS = [
     reply: 'ね。' },
 ];
 const walkers = WALKER_DEFS.map((def) => ({
-  def, avatar: null, built: false,
+  def, avatar: null, built: false, tapStop: null, resumeFrom: null,
   pos: new THREE.Vector3(0, 0, 0), yaw: 0, bubbleUntil: 0, greetAt: 0,
   bubbleHeight: 1.35,
 }));
 function queueWalkers() {
-  if (loginLoadPaused()) return;
+  if (loginLoadPaused() || townPlotInside(player.pos)) return;
   walkers.forEach((walker, i) => {
     if (walker.built || walker.queued) return;
     const dist = walker.pos.distanceTo(player.pos);
@@ -6977,6 +8443,7 @@ function queueWalkers() {
       distance: dist, loadRadius: QUALITY.walkerRadius + 6,
       position: { x: walker.pos.x, z: walker.pos.z },
       priority: PRIORITY.visible + 4 + i, label: walker.def.name, cache: false,
+      meta: { kind: 'avatar-walker' },
       onCancel: () => { walker.queued = false; },
       load: () => {
         walker.queued = false;
@@ -6989,10 +8456,44 @@ function queueWalkers() {
     });
   });
 }
+let walkerFrozenSec = null;
+function tapWalker(walker) {
+  if (!walker || walker.def.id !== 'omochi' || !walker.avatar) return false;
+  const nowMs = performance.now();
+  walker.tapStop = {
+    start: nowMs, until: nowMs + 2800,
+    x: walker.pos.x, z: walker.pos.z,
+    yaw: Math.atan2(player.pos.x - walker.pos.x,
+      player.pos.z - walker.pos.z),
+  };
+  walker.resumeFrom = null;
+  showBubble(walker, 'ありがとう！', 2400);
+  return true;
+}
 function updateWalkers(dt, t) {
-  const tSec = nowServerMs() / 1000;
+  const tSec = walkerFrozenSec ?? (nowServerMs() / 1000);
   for (const walker of walkers) {
-    const at = walkerPositionAt(walker.def.route, tSec);
+    let at = walkerPositionAt(walker.def.route, tSec);
+    const nowMs = performance.now();
+    if (walker.tapStop && nowMs >= walker.tapStop.until) {
+      walker.resumeFrom = { x: walker.tapStop.x, z: walker.tapStop.z,
+        yaw: walker.tapStop.yaw, start: nowMs, until: nowMs + 1400 };
+      walker.tapStop = null;
+      if (walker.avatar) updateHearts(walker.avatar, false, 0);
+    }
+    if (walker.tapStop) {
+      at = { x: walker.tapStop.x, z: walker.tapStop.z,
+        yaw: walker.tapStop.yaw, moving: false, phase: 0 };
+    } else if (walker.resumeFrom && nowMs < walker.resumeFrom.until) {
+      const k = (nowMs - walker.resumeFrom.start) /
+        (walker.resumeFrom.until - walker.resumeFrom.start);
+      const ease = k * k * (3 - 2 * k);
+      at = { ...at,
+        x: walker.resumeFrom.x + (at.x - walker.resumeFrom.x) * ease,
+        z: walker.resumeFrom.z + (at.z - walker.resumeFrom.z) * ease,
+        moving: true, phase: k * 7 };
+    } else if (walker.resumeFrom) walker.resumeFrom = null;
+    walker.effectiveAt = at;
     walker.pos.set(at.x, 0, at.z);
     walker.yaw = at.yaw;
     if (!walker.avatar) { queueWalkers(); continue; }
@@ -7004,23 +8505,44 @@ function updateWalkers(dt, t) {
     const bob = at.moving ? Math.abs(Math.sin(at.phase)) * 0.045 : 0;
     const squash = at.moving ? Math.sin(at.phase * 2) * 0.02 : 0;
     walker.avatar.position.set(at.x, bob, at.z);
+    if (walker.tapStop) {
+      updateHearts(walker.avatar, true,
+        (nowMs - walker.tapStop.start) / 1000, { baseY: 1.12 });
+    }
     walker.avatar.rotation.y = at.yaw;
     walker.avatar.rotation.z = at.moving ? Math.sin(at.phase) * 0.045 : 0;
     walker.avatar.scale.set(1 + squash, 1 - squash, 1 + squash);
-    // 手と足を歩行に合わせて小さく振る
+    // 手足を歩行に合わせてはっきり振る。付け根は体へ重ねたまま、
+    // 前後の振りと小さな持ち上げだけを付け、止まると通常の姿へ戻す。
+    const swing = at.moving ? Math.sin(at.phase) : 0;
     for (const [name, sign] of [['armL', 1], ['armR', -1],
         ['armLOutline', 1], ['armROutline', -1]]) {
       const arm = walker.avatar.getObjectByName(name);
-      if (arm) arm.rotation.x = at.moving ? Math.sin(at.phase) * 0.35 * sign : 0;
+      if (!arm) continue;
+      const base = arm.userData.basePos;
+      arm.rotation.x = swing * 0.58 * sign;
+      arm.rotation.z = (arm.userData.baseRotZ || 0) +
+        (at.moving ? Math.abs(Math.cos(at.phase)) * 0.06 * -sign : 0);
+      if (base) {
+        arm.position.set(base.x,
+          base.y + (at.moving ? Math.abs(Math.cos(at.phase)) * 0.018 : 0),
+          base.z + swing * 0.052 * sign);
+      }
     }
     for (const [name, sign] of [['footL', 1], ['footR', -1],
         ['footLOutline', 1], ['footROutline', -1]]) {
       const foot = walker.avatar.getObjectByName(name);
-      if (foot) {
-        foot.position.z = at.moving
-          ? Math.sin(at.phase) * 0.012 * sign : 0;
-        foot.position.y = (foot.userData.baseY ?? 0.07) +
-          (at.moving ? Math.max(0, Math.sin(at.phase * sign)) * 0.012 : 0);
+      if (!foot) continue;
+      const base = foot.userData.basePos;
+      const lift = at.moving
+        ? Math.max(0, Math.sin(at.phase * sign)) * 0.038 : 0;
+      foot.rotation.x = -swing * 0.20 * sign;
+      if (base) {
+        foot.position.set(base.x, base.y + lift,
+          base.z + swing * 0.058 * sign);
+      } else {
+        foot.position.z = swing * 0.058 * sign;
+        foot.position.y = (foot.userData.baseY ?? 0.07) + lift;
       }
     }
     // 近づいたら挨拶 (会話前提の説明はしない)
@@ -7057,6 +8579,11 @@ function canMoveTown(to) {
   for (const stall of TOWN_STALLS) {
     if (Math.hypot(to.x - stall.x, to.z - stall.z) < 1.25) return false;
   }
+  if (seasonalStage === 'christmas') {
+    for (const c of seasonalCollisionCircles) {
+      if (Math.hypot(to.x - c.x, to.z - c.z) < c.r + PLAYER_R) return false;
+    }
+  }
   for (const plot of TOWN_PLOTS) {
     if (Math.abs(to.x - plot.x) > 7 || Math.abs(to.z - plot.z) > 8) continue;
     const l = plotLocal(plot, to);
@@ -7076,6 +8603,52 @@ function canMoveTown(to) {
     const data = state.rooms[plot.id];
     const shape = houseShapeOf(data);
     const half = shape.width / 2, back = -4 + shape.depth;
+    {
+      const curL = plotLocal(plot, player.pos);
+      const areas = outdoorAreasOf(data, plot);
+      const curArea = areas.find((area) =>
+        !(area.kind === 'terrace' && isTerraceStairOpening(data, curL)) &&
+        Math.abs(curL.x - area.cx) <= area.hw &&
+        Math.abs(curL.z - area.cz) <= area.hd &&
+        Math.abs(player.pos.y - area.y) < 1.25) || null;
+      const targetArea = areas.find((area) =>
+        !(area.kind === 'terrace' && isTerraceStairOpening(data, l)) &&
+        Math.abs(l.x - area.cx) <= area.hw - 0.16 &&
+        Math.abs(l.z - area.cz) <= area.hd - 0.16 &&
+        Math.abs(player.pos.y - area.y) < 1.6) || null;
+      const balconyDoorway = areas.find((area) => area.kind === 'balcony' &&
+        Math.abs(player.pos.y - area.y) < 1.6 &&
+        (area.out.z !== 0
+          ? Math.abs(l.x - area.cx) < 0.48 &&
+            Math.abs(l.z - (area.out.z < 0 ? -4 : back)) < 0.55
+          : Math.abs(l.z - area.cz) < 0.48 &&
+            Math.abs(l.x - area.out.x * half) < 0.55));
+      if (balconyDoorway) return true;
+      if (curArea || targetArea) {
+        const area = targetArea || curArea;
+        const stair = stairGeom(shape);
+        const inStairTop = (v) => v.x >= stair.xMin - 0.1 &&
+          v.z > stair.zTop - 0.7 && v.z < stair.zTop + 0.9;
+        let doorway = false;
+        if (area.kind === 'terrace') {
+          doorway = (inStairTop(curL) || curArea === area) &&
+            (targetArea === area || inStairTop(l));
+        } else if (area.out.z !== 0) {
+          const wallZ = area.out.z < 0 ? -4 : back;
+          doorway = Math.abs((curL.x + l.x) / 2) < 0.48 &&
+            ((curL.z - wallZ) * (l.z - wallZ) <= 0 ||
+              Math.abs(l.z - wallZ) < PLAYER_R);
+        } else {
+          const wallX = area.out.x * half;
+          doorway = Math.abs((curL.z + l.z) / 2 - area.cz) < 0.48 &&
+            ((curL.x - wallX) * (l.x - wallX) <= 0 ||
+              Math.abs(l.x - wallX) < PLAYER_R);
+        }
+        if (curArea && targetArea && curArea === targetArea) return true;
+        if (doorway && (targetArea || curArea)) return true;
+        return false; // 手すりの外へは出られない
+      }
+    }
     if (l.z > -4.6 && l.z < back + 0.6 && Math.abs(l.x) < half + 0.6) {
       const floors = buildingFloors(data);
       const stair = stairGeom(shape);
@@ -7099,7 +8672,7 @@ function canMoveTown(to) {
         }
       }
       // 階段帯へは下端・上端からだけ入れる (手すりを越えない)
-      if (floors > 1 && l.z > -4 && l.z < back) {
+      if ((floors > 1 || outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace')) && l.z > -4 && l.z < back) {
         const cur = plotLocal(plot, player.pos);
         const inStair = (v) => v.x >= stair.xMin && v.z > stair.zTop - 0.4 &&
           v.z < stair.zBottom + 0.4;
@@ -7116,7 +8689,10 @@ function townPlotInside(pos) {
   for (const plot of TOWN_PLOTS) {
     if (Math.abs(pos.x - plot.x) > 7 || Math.abs(pos.z - plot.z) > 8) continue;
     const l = plotLocal(plot, pos);
-    const shape = houseShapeOf(state.rooms[plot.id]);
+    const data = state.rooms[plot.id];
+    const shape = houseShapeOf(data);
+    const area = outdoorAreaAt(data, plot, l, pos.y);
+    if (area) return { plot, local: l, shape, area };
     if (Math.abs(l.x) < shape.width / 2 && l.z > -4 &&
         l.z < -4 + shape.depth) return { plot, local: l, shape };
   }
@@ -7127,29 +8703,55 @@ function updatePlayerHeight() {
   if (!inside) {
     player.buildingFloor = 1;
     player.stairBase = null;
+    player.outdoorArea = '';
     player.pos.y = 0;
     return;
   }
+  if (inside.area) {
+    player.outdoorArea = inside.area.kind;
+    player.buildingFloor = inside.area.floor;
+    player.stairBase = null;
+    player.pos.y = inside.area.y;
+    return;
+  }
+  player.outdoorArea = '';
   const data = state.rooms[inside.plot.id];
   const floors = buildingFloors(data);
   const shape = inside.shape;
   const stair = stairGeom(shape);
   const l = inside.local;
-  const inStair = floors > 1 && l.x >= stair.xMin &&
+  const terrace = outdoorAreasOf(data, inside.plot)
+    .find((area) => area.kind === 'terrace') || null;
+  const flights = Math.max(0, floors - 1) + (terrace ? 1 : 0);
+  const inStair = flights > 0 && l.x >= stair.xMin &&
     l.z > stair.zTop - 0.4 && l.z < stair.zBottom + 0.4;
   if (inStair) {
     if (player.stairBase === null) {
       player.stairBase = l.z > stair.zBottom - 1.2
-        ? clamp(player.buildingFloor, 1, floors - 1)
+        ? clamp(player.buildingFloor, 1, flights)
         : l.z < stair.zTop + 1.2
-          ? clamp(player.buildingFloor - 1, 1, floors - 1)
-          : clamp(player.buildingFloor, 1, floors - 1);
+          ? clamp(player.buildingFloor - 1, 1, flights)
+          : clamp(player.buildingFloor, 1, flights);
+      if (terrace && player.buildingFloor >= floors &&
+          l.z > stair.zBottom - 1.2) player.stairBase = floors;
+      // 屋上テラスから降り始めた場合も、テラスへの階段として扱う。
+      // 高さで見分ける (最上階の床から階段上端へ入った場合は通常の階段)。
+      if (terrace && Math.abs(player.pos.y - terrace.y) < 1.6 &&
+          l.z < stair.zTop + 1.2) player.stairBase = floors;
     }
     const progress = stairProgressOf(shape, l.z);
-    player.pos.y = floorBaseY(shape, player.stairBase) +
-      progress * floorHeightOf(shape, player.stairBase);
-    if (progress > 0.97) player.buildingFloor = player.stairBase + 1;
-    else if (progress < 0.03) player.buildingFloor = player.stairBase;
+    const rise = player.stairBase < floors
+      ? floorHeightOf(shape, player.stairBase)
+      : terrace.y - floorBaseY(shape, floors);
+    player.pos.y = floorBaseY(shape, player.stairBase) + progress * rise;
+    if (progress > 0.97) {
+      player.buildingFloor = Math.min(player.stairBase + 1, floors);
+      if (terrace && player.stairBase >= floors) {
+        player.outdoorArea = 'terrace';
+      }
+    } else if (progress < 0.03) {
+      player.buildingFloor = Math.min(player.stairBase, floors);
+    }
     return;
   }
   player.stairBase = null;
@@ -7186,8 +8788,10 @@ function detectLocation() {
       const floors = buildingFloors(state.rooms[plot.id]);
       const floor = clamp(player.buildingFloor, 1, floors);
       return { kind: 'room', id: plot.id, buildingId: plot.buildingId, floor,
+        area: inside.area ? inside.area.kind : '',
         label: plot.address + ' ' + houseNameOf(state.rooms[plot.id], plot.id) +
-          (floors > 1 ? ' ' + floor + 'F' : '') };
+          (inside.area ? ' ' + inside.area.label
+            : (floors > 1 ? ' ' + floor + 'F' : '')) };
     }
     // 屋台の前
     for (const stall of TOWN_STALLS) {
@@ -7224,6 +8828,79 @@ function spaceData(kind, id) {
   if (kind === 'stall') return state.booths[id];
   return null;
 }
+// 現在地・移動先・開いている画面からロード文脈を同期する。
+// 家の中では家の中のもの全部を先頭へ、屋外では近いものから。
+let syncingLoadContext = false;
+function queueLoadContextTargetAssets() {
+  const target = loadContextTarget();
+  if (!target || !target.kind || !target.id) return;
+  // 家の中・移動先・開いた画面の対象は、室内・展示本体・
+  // プレビュー・BGM本体取得を登録したうえで先頭へ置く。
+  // ログイン切り替えでキュー停止中でも登録だけ先に行い、
+  // 提示後にその順序で再開できるようにする。
+  if (target.kind === 'room' && townGroup) {
+    const plot = townPlotById(target.id);
+    if (plot) {
+      queueTownInterior(plot,
+        Math.hypot(player.pos.x - plot.x, player.pos.z - plot.z));
+    }
+  }
+  const data = spaceData(target.kind, target.id);
+  if (data && spaceHasHeavyClient(data)) {
+    ensureFullSpace(target.kind, target.id, PRIORITY.context);
+  }
+  refreshExhibitPreviewsForSpace(target.kind, target.id);
+  // 登録した対象素材も含めて、もう一度全体を並べ替える。
+  assetQueue.reorder((task) => contextScoreFor(task), loadContext.reason);
+}
+function syncLoadContextFromLocation(reason, patch = {}) {
+  if (syncingLoadContext) return lastLoadContextStats;
+  syncingLoadContext = true;
+  try {
+    const loc = detectLocation();
+    const inside = loc.kind === 'room' || loc.kind === 'stall' ? loc : null;
+    const tourPatch = tourLoadDestination &&
+      !Object.prototype.hasOwnProperty.call(patch, 'destinationKind')
+      ? tourLoadDestination : {};
+    const stats = refreshLoadContext(reason, {
+      focusX: player.pos.x, focusZ: player.pos.z,
+      floor: loc.floor || player.buildingFloor || 1,
+      insideKind: inside ? inside.kind : '',
+      insideId: inside ? inside.id : '',
+      destinationKind: '', destinationId: '', destinationFloor: 1,
+      ...tourPatch,
+      ...patch,
+    });
+    queueLoadContextTargetAssets();
+    if (!loginLoadPaused() && townGroup) updateTownInteriors(true);
+    // updateTownInteriors が近くの素材を積んだ後も、対象を先頭に保つ。
+    queueLoadContextTargetAssets();
+    if (lastLoadContextStats) {
+      lastLoadContextStats.after = queueOrderSnapshot(8);
+      lastLoadContextStats.reorders = assetQueue.stats.reorders;
+      lastLoadContextStats.preemptions = assetQueue.stats.preemptions;
+    }
+    return stats;
+  } finally {
+    syncingLoadContext = false;
+  }
+}
+
+function setModalLoadContext(kind, spaceKind = '', spaceId = '', floor) {
+  const stats = refreshLoadContext('modal-open:' + kind, {
+    modalKind: kind,
+    modalSpaceKind: spaceKind || '',
+    modalSpaceId: spaceId || '',
+    floor: floor || loadContext.floor || 1,
+  });
+  queueLoadContextTargetAssets();
+  if (lastLoadContextStats) {
+    lastLoadContextStats.after = queueOrderSnapshot(8);
+    lastLoadContextStats.reorders = assetQueue.stats.reorders;
+    lastLoadContextStats.preemptions = assetQueue.stats.preemptions;
+  }
+  return stats;
+}
 
 /* ---------------- BGM ----------------
    部屋の中だけ、その部屋に設定されている曲をループ再生する。
@@ -7244,6 +8921,7 @@ audioGainEl.preload = 'none';
 let audio = audioGainEl; // 現在再生に使う要素
 let bgmMode = 'none'; // 'room' | 'outdoor' | 'none'
 let bgmKey = '';
+let bgmMeta = { kind: '', id: '', floor: 1 };
 let outdoorPlaylist = [];
 let outdoorIndex = 0;
 let audioUnlocked = false;
@@ -7322,6 +9000,8 @@ function playSrc(src, loop) {
     queueAsset({
       id: 'bgm:deferred:' + src.slice(0, 80), manifestId: 'bgm:track',
       priority: PRIORITY.background, label: 'BGM', cache: false,
+      meta: { kind: 'bgm', spaceKind: bgmMeta.kind, spaceId: bgmMeta.id,
+        floor: bgmMeta.floor },
       // 待っている間に部屋を出たり別の部屋へ移ったら鳴らさない
       load: () => {
         if (bgmMode === queuedMode && bgmKey === queuedKey && bgmMode !== 'none') {
@@ -7347,6 +9027,7 @@ function setNowPlayingRefresh() { setNowPlaying(npCurrent.title, npCurrent.owner
 function playOutdoorItem(item) {
   if (!item) return;
   npCurrent = { title: item.title, owner: item.owner, roomId: item.roomId };
+  bgmMeta = { kind: item.kind || '', id: item.id || '', floor: 1 };
   if (item.src) {
     playSrc(item.src, false);
   } else if (item.kind && item.id) {
@@ -7384,6 +9065,7 @@ function updateBgmForLocation() {
     const key = loc.kind + ':' + loc.id + ':' + (loc.floor || 1) + ':' + src.slice(0, 64);
     if (bgmMode !== 'room' || bgmKey !== key) {
       bgmMode = 'room'; bgmKey = key;
+      bgmMeta = { kind: loc.kind, id: loc.id, floor: loc.floor || 1 };
       npCurrent = { title: data.bgm.title || data.name, owner: data.owner || data.name,
         roomId: loc.kind === 'room' ? loc.id : null };
       playSrc(src, true);
@@ -7479,6 +9161,27 @@ function updateCameraView() {
       Math.cos(camYaw) * Math.cos(camPitch));
     camera.position.copy(headPos).addScaledVector(back, -camDist);
     if (camera.position.y < 0.45) camera.position.y = 0.45;
+    // 家の中ではカメラを壁の外へ出さない。外壁に遮られて
+    // 展示が見えなくなるのを防ぐ。
+    const inside = townPlotInside(player.pos);
+    if (inside && !inside.area) {
+      const shape = inside.shape;
+      const local = plotLocal(inside.plot, camera.position);
+      const headLocal = plotLocal(inside.plot, headPos);
+      const shoulder = Math.abs(local.z - headLocal.z) < 3 &&
+        Math.abs(local.x - headLocal.x) < 1.2 ? 0.9 : 0;
+      const clamped = plotWorld(inside.plot,
+        clamp(local.x + shoulder, -shape.width / 2 + 0.35, shape.width / 2 - 0.35),
+        clamp(local.z, -3.65, -4 + shape.depth - 0.35),
+        camera.position.y);
+      camera.position.x = clamped.x;
+      camera.position.z = clamped.z;
+      const floor = clamp(player.buildingFloor || 1, 1,
+        buildingFloors(state.rooms[inside.plot.id]));
+      camera.position.y = clamp(camera.position.y,
+        floorBaseY(shape, floor) + 0.45,
+        floorBaseY(shape, floor) + floorHeightOf(shape, floor) - 0.25);
+    }
     camera.lookAt(headPos.clone().add(new THREE.Vector3(0, 0.15, 0)));
   }
 }
@@ -7493,6 +9196,7 @@ function tourStep(pos, opts) {
   return Object.assign({
     pos, lookAt: null, dwell: 0, firstPerson: null,
     arriveDist: 0.7, speedFactor: 0.75, label: '',
+    destinationKind: '', destinationId: '', destinationFloor: 1,
   }, opts || {});
 }
 function buildTownTourSteps() {
@@ -7507,10 +9211,14 @@ function buildTownTourSteps() {
         firstPerson: tour.prevFirstPerson,
       }));
     }
-    steps.push(tourStep(streetPoint(plot), { firstPerson: tour.prevFirstPerson }));
+    steps.push(tourStep(streetPoint(plot), {
+      firstPerson: tour.prevFirstPerson,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
+    }));
     steps.push(tourStep(plotFrontPos(plot, 6.6), {
       lookAt: plotWorld(plot, 0, 0, 1.6),
       firstPerson: tour.prevFirstPerson,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
   };
   steps.push(tourStep(new THREE.Vector3(0, 0, 12), {
@@ -7525,9 +9233,11 @@ function buildTownTourSteps() {
     prevPlot = plot;
     steps.push(tourStep(plotWorld(plot, 0, -4.7, 0), {
       firstPerson: tour.prevFirstPerson, arriveDist: 0.45, speedFactor: 0.5,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
     steps.push(tourStep(plotWorld(plot, 0, -3.1, 0), {
       firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
       label: plot.address + ' ' + houseNameOf(data, plot.id) + ' に入りました',
     }));
     const floors = buildingFloors(data);
@@ -7539,7 +9249,7 @@ function buildTownTourSteps() {
       const baseY = floorBaseY(shape, f);
       for (const idx of [6, 2, 3, 0, 1, 5, 4, 7]) {
         const ex = fd.exhibits[idx];
-        if (!ex || (!ex.title && !ex.imageUrl && !ex.dataUrl)) continue;
+        if (!exhibitHasContent(ex)) continue;
         const spot = spots[idx];
         const nx = Math.sin(spot.ry), nz = Math.cos(spot.ry);
         const vx = clamp(spot.x + nx * 2.3, -shape.width / 2 + 0.6,
@@ -7548,6 +9258,7 @@ function buildTownTourSteps() {
         steps.push(tourStep(plotWorld(plot, vx, vz, baseY), {
           lookAt: plotWorld(plot, spot.x, spot.z, baseY + 1.72),
           dwell: 2.8, firstPerson: true,
+          destinationKind: 'room', destinationId: plot.id, destinationFloor: f,
           arriveDist: 0.35, speedFactor: 0.45,
           label: plot.address + (f > 1 ? ' ' + f + 'F' : '') +
             '「' + (ex.title || '展示') + '」',
@@ -7559,17 +9270,17 @@ function buildTownTourSteps() {
       const topY = floorBaseY(shape, fromFloor + 1);
       const zB = stair.zBottom - 0.3, zT = stair.zTop + 0.1;
       steps.push(tourStep(plotWorld(plot, stair.xMin - 0.85, zB, baseY), {
-        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5,
+        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1), destinationKind: 'room', destinationId: plot.id, destinationFloor: fromFloor + 1,
       }));
       steps.push(tourStep(plotWorld(plot, stair.centerX, zB, baseY), {
-        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45,
+        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1), destinationKind: 'room', destinationId: plot.id, destinationFloor: fromFloor + 1, destinationKind: 'room', destinationId: plot.id, destinationFloor: fromFloor + 1,
         label: (fromFloor + 1) + 'Fへ上がります',
       }));
       steps.push(tourStep(plotWorld(plot, stair.centerX, zT, topY), {
-        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45,
+        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1),
       }));
       steps.push(tourStep(plotWorld(plot, stair.xMin - 0.85, zT, topY), {
-        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5,
+        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1), destinationKind: 'room', destinationId: plot.id, destinationFloor: fromFloor + 1,
       }));
     };
     const stairDown = (fromFloor) => {
@@ -7577,17 +9288,17 @@ function buildTownTourSteps() {
       const lowY = floorBaseY(shape, fromFloor - 1);
       const zB = stair.zBottom - 0.3, zT = stair.zTop + 0.1;
       steps.push(tourStep(plotWorld(plot, stair.xMin - 0.85, zT, baseY), {
-        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5,
+        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1),
       }));
       steps.push(tourStep(plotWorld(plot, stair.centerX, zT, baseY), {
-        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45,
+        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1), destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1),
         label: (fromFloor - 1) + 'Fへ下ります',
       }));
       steps.push(tourStep(plotWorld(plot, stair.centerX, zB, lowY), {
-        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45,
+        firstPerson: true, arriveDist: 0.3, speedFactor: 0.45, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1),
       }));
       steps.push(tourStep(plotWorld(plot, stair.xMin - 0.85, zB, lowY), {
-        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5,
+        firstPerson: true, arriveDist: 0.4, speedFactor: 0.5, destinationKind: 'room', destinationId: plot.id, destinationFloor: Math.max(1, fromFloor - 1),
       }));
     };
     let currentTourFloor = 1;
@@ -7599,9 +9310,11 @@ function buildTownTourSteps() {
     while (currentTourFloor > 1) { stairDown(currentTourFloor); currentTourFloor--; }
     steps.push(tourStep(plotWorld(plot, 0, -3.1, 0), {
       firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
     steps.push(tourStep(plotFrontPos(plot, 6.6), {
       firstPerson: tour.prevFirstPerson, arriveDist: 0.55, speedFactor: 0.55,
+      destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
   }
   for (const stall of TOWN_STALLS) {
@@ -7612,11 +9325,13 @@ function buildTownTourSteps() {
       new THREE.Vector3(stall.x + fx * 2.9, 0, stall.z + fz * 2.9), {
         lookAt: new THREE.Vector3(stall.x, 1.3, stall.z),
         dwell: 2.8, firstPerson: true, arriveDist: 0.4, speedFactor: 0.5,
+        destinationKind: 'stall', destinationId: stall.id, destinationFloor: 1,
         label: (data.name || stall.def.label) + '（屋台）',
       }));
     steps.push(tourStep(
       new THREE.Vector3(stall.x + fx * 4.2, 0, stall.z + fz * 4.2), {
         firstPerson: tour.prevFirstPerson,
+        destinationKind: 'stall', destinationId: stall.id, destinationFloor: 1,
       }));
   }
   if (steps.length === 1) {
@@ -7632,6 +9347,15 @@ function buildTownTourSteps() {
 }
 
 function buildTourSteps() { return buildTownTourSteps(); }
+function syncTourLoadDestination(reason) {
+  const step = tour.steps[tour.index];
+  tourLoadDestination = step && step.destinationKind ? {
+    destinationKind: step.destinationKind,
+    destinationId: step.destinationId,
+    destinationFloor: step.destinationFloor || 1,
+  } : null;
+  syncLoadContextFromLocation(reason);
+}
 function startTour() {
   tour.prevFirstPerson = player.firstPerson;
   tour.steps = buildTourSteps();
@@ -7641,6 +9365,7 @@ function startTour() {
   tour.index = best; tour.stuckFor = 0; tour.dwellRemaining = 0;
   tour.lastPos.copy(player.pos);
   tour.active = true;
+  syncTourLoadDestination('tour-start');
   $('btnTour').classList.add('active');
   $('btnTour').innerHTML = ICONS.stop;
   toast('自動巡回を開始しました (街を歩き、展示のある家に入って一人称で眺めます。手動操作で停止)');
@@ -7648,6 +9373,8 @@ function startTour() {
 function stopTour(msg) {
   if (!tour.active) return;
   tour.active = false;
+  tourLoadDestination = null;
+  syncLoadContextFromLocation('tour-stop');
   tour.dwellRemaining = 0;
   setFirstPerson(tour.prevFirstPerson); // 巡回前の視点に戻す
   $('btnTour').classList.remove('active');
@@ -7671,6 +9398,7 @@ function advanceTourStep() {
   tour.index = (tour.index + 1) % tour.steps.length;
   tour.stuckFor = 0;
   tour.dwellRemaining = 0;
+  syncTourLoadDestination('tour-destination-change');
 }
 function updateTour(dt) {
   if (!tour.active || tour.steps.length === 0) return null;
@@ -7724,6 +9452,7 @@ function openBuildingList() {
     '<input type="text" id="buildingSearch" placeholder="例: 中央通り、へろん、空き"></label></form>' +
     '<div id="buildingList" class="room-jump" style="margin-top:10px"></div>';
   openModal('家一覧', html);
+  setModalLoadContext('building-list');
   const render = () => {
     const q = String($('buildingSearch').value || '').trim().toLowerCase();
     const list = $('buildingList');
@@ -7791,6 +9520,14 @@ function openPlaceMenu() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   placeMenuOpen = true;
   openModal(locationInfo.label, '<div id="placeMenuBody"></div>');
+  {
+    const loc = locationInfo;
+    const spaceKind = loc.kind === 'building' ? 'room' : loc.kind;
+    setModalLoadContext('place-menu',
+      spaceKind === 'room' || spaceKind === 'stall' ? spaceKind : '',
+      spaceKind === 'room' || spaceKind === 'stall' ? loc.id : '',
+      loc.floor || player.buildingFloor || 1);
+  }
   const body = $('placeMenuBody');
   if (body) fillPlaceMenu(body);
 }
@@ -7819,7 +9556,7 @@ function fillPlaceMenu(body) {
       ? clamp(loc.floor || player.buildingFloor, 1, buildingFloors(data)) : 1;
     const panelData = loc.kind === 'room' ? floorDataOf(data, panelFloor) : data;
     const items = panelData.exhibits.map((ex, i) => ({ ex, i }))
-      .filter(({ ex }) => ex.title || ex.url);
+      .filter(({ ex }) => exhibitHasContent(ex));
     const editKind = loc.kind === 'building' ? 'room'
       : loc.kind;
     body.innerHTML = myHomeRow +
@@ -7954,6 +9691,10 @@ function closeModal() {
     reconcileBootStateLoad();
   }
   if (gate) return presentSwitchGate(gate);
+  // ダイアログ対象を後ろへ戻し、今いる場所・移動先の順序へ戻す。
+  syncLoadContextFromLocation('modal-close', {
+    modalKind: '', modalSpaceKind: '', modalSpaceId: '',
+  });
   return undefined;
 }
 $('modalClose').addEventListener('click', closeModal);
@@ -7982,6 +9723,7 @@ function openMoveMenu() {
   if (!any) html += '<p class="muted">入居中の家はまだありません。</p>';
   html += '</div>';
   openModal('移動', html);
+  setModalLoadContext('move-menu');
   bindMyHomeButton('moveMyHome');
   $('moveTown').addEventListener('click', () => { closeModal(); spawnTown(); toast('街の中央公園に移動しました'); });
   $('moveBuildings').addEventListener('click', openBuildingList);
@@ -7996,16 +9738,21 @@ function openExhibit(ref) {
   if (!baseData) return;
   const data = ref.kind === 'room' ? floorDataOf(baseData, ref.floor || 1) : baseData;
   const ex = data.exhibits[ref.index];
+  if (!ex || !exhibitHasContent(ex)) return;
+  setModalLoadContext('exhibit', ref.kind, ref.id, ref.floor || 1);
   const img = exhibitPreviewUrl(ex);
   const yt = youtubeId(ex.url);
-  openModal(ex.title || '(無題)',
+  const needsFull = !img && !yt && ex.hasDataUrl && !ref._fullTried;
+  const generation = openModal(ex.title || '(無題)',
     (yt
       ? '<div class="exhibit-video"><iframe src="https://www.youtube-nocookie.com/embed/' + yt +
         '" title="' + escapeHtml(ex.title || '動画') + '" allowfullscreen loading="lazy"></iframe></div>'
       : img
         ? '<img class="exhibit-hero" id="exhibitHero" src="' + escapeHtml(img) + '" alt="' +
           escapeHtml(ex.title || '') + '" title="クリックでさらに拡大">'
-        : '') +
+        : needsFull
+          ? '<p class="muted" id="exhibitPreviewLoading">展示プレビューを読み込んでいます…</p>'
+          : '') +
     '<p class="muted">' + escapeHtml(ref.kind === 'room'
       ? houseNameOf(data, ref.id) : data.name) +
     (ref.floor && ref.floor > 1 ? ' ' + ref.floor + 'F' : '') +
@@ -8017,9 +9764,24 @@ function openExhibit(ref) {
       : '<p class="muted">リンクは設定されていません。</p>'));
   const hero = $('exhibitHero');
   if (hero) hero.addEventListener('click', () => hero.classList.toggle('zoomed'));
+  if (needsFull) {
+    ensureFullSpace(ref.kind, ref.id, PRIORITY.context).then(() => {
+      if (!modalStillCurrent(generation)) return;
+      const fresh = currentExhibitForRef(ref);
+      if (fresh && exhibitPreviewUrl(fresh)) {
+        openExhibit({ ...ref, _fullTried: true });
+      } else {
+        const loading = $('exhibitPreviewLoading');
+        if (loading) {
+          loading.textContent = '展示プレビューを読み込めませんでした。閉じて開き直すと再試行します。';
+        }
+      }
+    });
+  }
 }
 
 function openHelp() {
+  setModalLoadContext('help');
   openModal('操作説明',
     '<p><b>移動</b>: WASD / 矢印キー。スマホは左スティック=移動、右スティック=視点。</p>' +
     '<p><b>視点</b>: ドラッグで回転、ホイール／ピンチで距離調整。目のボタンか V キーで一人称／三人称。</p>' +
@@ -8078,6 +9840,7 @@ async function openEdit(kind, id, editFloor) {
   placeMenuOpen = false;
   const generation = openModal(editTitle,
     '<p class="muted">展示や曲の内容を読み込んでいます…</p>');
+  setModalLoadContext('edit', kind, id, floor);
   // 編集前にアップロード素材の本体を取得する (本体なしで保存して消さない)
   const spaceKey = kind + ':' + id;
   const heavyBefore = spaceHasHeavyClient(spaceData(kind, id));
@@ -8164,10 +9927,15 @@ async function openEdit(kind, id, editFloor) {
           'F）</legend>' +
           '<div class="check-grid">' +
           Object.entries(FURNITURE_CATALOG).map(([fid, item]) =>
+            '<div class="furniture-pick"><label>' + item.label +
+            '<select data-variant-for="' + fid + '">' +
+            Object.entries(item.variants).map(([vid, v]) =>
+              '<option value="' + vid + '">' + v.label + '</option>').join('') +
+            '</select></label>' +
             '<button type="button" class="btn furniture-add" ' +
-            'data-add-furniture="' + fid + '">＋ ' + item.label +
-            '</button>').join('') +
-          '</div><div id="furnitureList" class="furniture-list"></div>' +
+            'data-add-furniture="' + fid + '">＋ 置く</button></div>').join('') +
+          '</div><p class="muted" id="furnitureStatus" aria-live="polite"></p>' +
+          '<div id="furnitureList" class="furniture-list"></div>' +
           '<input type="hidden" name="furnitureJson" id="furnitureJson" value="">' +
           '<p class="muted">テーブル・椅子・棚などは複数置けます。' +
           '家具を選んで移動・回転ボタンで位置と向きを調整してください。' +
@@ -8342,6 +10110,31 @@ async function openEdit(kind, id, editFloor) {
   if (form.elements.extRoofStyle) {
     form.elements.extRoofStyle.addEventListener('change', syncExteriorControls);
   }
+  if (form.elements.extPreset) {
+    form.elements.extPreset.addEventListener('change', () => {
+      // タイプ変更は外観部品だけを切り替える。展示・BGM・家具は
+      // そのまま残し、タイプらしいひさし・窓・柵などを合わせる。
+      const preset = form.elements.extPreset.value;
+      const defaults = {
+        gallery: { extAwning: 'standard', extWindow: 'standard',
+          extDoor: 'double', extFence: 'none', extChimney: 'none',
+          extLamp: 'gas' },
+        cafe: { extAwning: 'striped', extWindow: 'standard',
+          extDoor: 'double', extFence: 'wood', extChimney: 'standard',
+          extLamp: 'gas' },
+        house: { extAwning: 'standard', extWindow: 'standard',
+          extDoor: 'single', extFence: 'wood', extChimney: 'standard',
+          extLamp: 'none' },
+        shop: { extAwning: 'wide', extWindow: 'large',
+          extDoor: 'double', extFence: 'none', extChimney: 'none',
+          extLamp: 'gas' },
+      }[preset] || {};
+      for (const [name, value] of Object.entries(defaults)) {
+        if (form.elements[name]) form.elements[name].value = value;
+      }
+      toast('家のタイプを変えます。展示・BGM・家具はそのまま残ります');
+    });
+  }
   syncExteriorControls();
   // 家具配置: 追加・移動・回転・削除。位置は家ローカル座標で保存する。
   if (isRoom) {
@@ -8350,12 +10143,27 @@ async function openEdit(kind, id, editFloor) {
       .map((it) => ({ ...it }));
     const listEl = $('furnitureList');
     const jsonEl = $('furnitureJson');
+    const furnitureStatus = (msg) => {
+      const el = $('furnitureStatus');
+      if (el) {
+        el.textContent = msg;
+        el.scrollIntoView({ block: 'nearest' });
+      }
+      toast(msg);
+    };
     const syncFurniture = () => {
       jsonEl.value = JSON.stringify(furnitureItems);
       listEl.innerHTML = furnitureItems.length
         ? furnitureItems.map((it, i) =>
             '<div class="furniture-row"><span class="furniture-name">' +
-            escapeHtml(FURNITURE_CATALOG[it.id].label) + '</span>' +
+            escapeHtml(FURNITURE_CATALOG[it.id].label) +
+            ' <span class="muted">(' + Number(it.x).toFixed(1) + ', ' +
+            Number(it.z).toFixed(1) + ')</span></span>' +
+            '<select data-furn-variant="' + i + '" aria-label="バリエーション">' +
+            Object.entries(FURNITURE_CATALOG[it.id].variants)
+              .map(([vid, v]) => '<option value="' + vid + '"' +
+                (furnitureVariantOf(it) === vid ? ' selected' : '') + '>' +
+                v.label + '</option>').join('') + '</select>' +
             '<span class="furniture-btns">' +
             [['left', '←'], ['right', '→'], ['front', '↑'], ['back', '↓'],
              ['rotate', '回転'], ['remove', '外す']]
@@ -8390,32 +10198,50 @@ async function openEdit(kind, id, editFloor) {
           cand.z = Math.round(cand.z * 100) / 100;
           const others = furnitureItems.filter((o) => o.uid !== item.uid);
           if (!furniturePlacementOk(cand, others, shapeNow, floor)) {
-            toast('そこには置けません（展示・階段・入口・他の家具と重なります）');
+            furnitureStatus('そこには置けません（展示・階段・入口・他の家具と重なります）');
             return;
           }
           furnitureItems[i] = cand;
           syncFurniture();
         });
       });
+      listEl.querySelectorAll('[data-furn-variant]').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          const item = furnitureItems[Number(sel.dataset.furnVariant)];
+          if (!item) return;
+          item.variant = sel.value;
+          syncFurniture();
+          furnitureStatus(FURNITURE_CATALOG[item.id].label + 'を「' +
+            FURNITURE_CATALOG[item.id].variants[sel.value].label +
+            '」に変えます。保存すると反映されます');
+        });
+      });
     };
     form.querySelectorAll('[data-add-furniture]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (furnitureItems.length >= FURNITURE_MAX) {
-          toast('家具は' + FURNITURE_MAX + '点までです');
+          furnitureStatus('家具は' + FURNITURE_MAX + '点までです');
           return;
         }
         const fid = btn.dataset.addFurniture;
         const spot = findFurnitureSpot(fid, furnitureItems, shapeNow, floor);
         if (!spot) {
-          toast('置ける場所がありません。家具を動かすか外してください');
+          furnitureStatus('置ける場所がありません。家具を動かすか外してください');
           return;
         }
+        const variantSel = form.querySelector(
+          '[data-variant-for="' + fid + '"]');
+        const variant = variantSel ? variantSel.value
+          : Object.keys(FURNITURE_CATALOG[fid].variants)[0];
         furnitureItems.push({
           uid: 'f' + Date.now().toString(36) +
             Math.floor(Math.random() * 1e6).toString(36),
-          id: fid, x: spot.x, z: spot.z, ry: spot.ry, tier: 'free',
+          id: fid, variant, x: spot.x, z: spot.z, ry: spot.ry, tier: 'free',
         });
         syncFurniture();
+        furnitureStatus(FURNITURE_CATALOG[fid].label + '「' +
+          FURNITURE_CATALOG[fid].variants[variant].label +
+          '」を追加しました。保存すると部屋に置かれます');
       });
     });
     syncFurniture();
@@ -8461,8 +10287,16 @@ async function openEdit(kind, id, editFloor) {
     e.preventDefault();
     const formData = new FormData(form);
     draft.name = String(formData.get('name') || '').trim() || data.name;
-    draft.owner = String(formData.get('owner') || '').trim();
-    draft.occupied = formData.get('occupied') === 'on';
+    // オーナー名・入居中は一般入居者では無効欄。無効欄は送信されず
+    // 空になるため、保存で家が空き家になったり展示が消えたりしない
+    // よう、スーパーユーザー以外は元の値をそのまま残す。
+    if (authUser && authUser.superuser) {
+      draft.owner = String(formData.get('owner') || '').trim();
+      draft.occupied = formData.get('occupied') === 'on';
+    } else {
+      draft.owner = data.owner;
+      draft.occupied = data.occupied;
+    }
     draft.sign = String(formData.get('sign') || '').trim();
     target.wallColor = String(formData.get('wallColor') || '#efe6d8');
     target.interior = normalizeInterior({
@@ -8505,12 +10339,18 @@ async function openEdit(kind, id, editFloor) {
         tower: String(formData.get('shapeTower') || 'none'),
         tier: 'free',
       });
-      // 家の形が変わって置けなくなった家具は保存時に外す
+      // 家の形やタイプが変わっても家具を消さない。置けなくなった
+      // 家具だけ、展示・階段・入口を塞がない空き場所へ移す。
       if (target.interior && Array.isArray(target.interior.furniture)) {
         const kept = [];
         for (const it of furnitureOf(
             { interior: target.interior }, data, shape)) {
-          if (furniturePlacementOk(it, kept, shape, floor)) kept.push(it);
+          if (furniturePlacementOk(it, kept, shape, floor)) {
+            kept.push(it);
+          } else {
+            const spot = findFurnitureSpot(it.id, kept, shape, floor);
+            kept.push(spot ? { ...it, x: spot.x, z: spot.z, ry: spot.ry } : it);
+          }
         }
         target.interior.furniture = kept;
       }
@@ -8786,16 +10626,16 @@ function openAvatarSettings() {
       queueAsset({
         id: 'avatar-thumb:' + key, manifestId: 'avatar:thumbnail',
         priority: PRIORITY.bootstrap, label: 'アバターのサンプル', cache: false,
+        meta: { kind: 'avatar-thumb' },
         load: () => avatarThumb(sample, focus),
       }).promise.then(applyThumb);
     }
   };
   const applyCfg = () => {
-    if (!bootStateLoadDone) bootPersonalDirty = true;
+    // 下書きはプレビューだけに出す。保存するまで本人の自キャラ
+    // (state.avatar)・頭上表示・在室情報へ適用しない。
     Object.assign(cfg, normalizeAvatarCatalog(cfg));
     setPreviewAvatar(cfg);
-    state.avatar = Object.assign({}, cfg);
-    refreshPlayerAvatar();
   };
   const renderPickers = () => {
     const generation = ++pickerGeneration;
@@ -8896,6 +10736,8 @@ function openAvatarSettings() {
     cfg.name = String(cfg.name || '').trim().slice(0, 16);
     if (!cfg.name) { cfg.name = guestName(); cfg.nameCustom = false; }
     Object.assign(cfg, normalizeAvatarCatalog(cfg));
+    // 保存した時点で初めて自キャラへ適用し、保存内容として残す。
+    // ゲストは端末保存、ログイン中はアカウント用キャッシュとDB保存。
     state.avatar = Object.assign({}, cfg);
     refreshPlayerAvatar();
     saveState(true);
@@ -8910,6 +10752,7 @@ setupEmoteUi();
 // 出して設定を促す。ゲスト名のまま使うこともできるが、その場合は
 // 次に開いたときにもまた促す (設定済みにはしない)。
 function openNamePrompt() {
+  setModalLoadContext('name-prompt');
   openModal('名前を設定してください',
     '<p class="muted">頭上とチャットに表示される名前です。' +
     '設定していない間は「' + escapeHtml(guestName()) + '」と表示されます。</p>' +
@@ -9050,6 +10893,48 @@ function updateRemoteUsers(dt, t) {
   }
 }
 let multiFollowers = 0;
+let sharedStateRev = null;
+let sharedStateRefreshInFlight = false;
+let sharedStateRefreshPendingRev = null;
+async function refreshSharedState(rev) {
+  if (sharedStateRefreshInFlight) { sharedStateRefreshPendingRev = rev; return; }
+  // 編集・キャラメイク・ログイン切り替え中は壊さず、閉じた後の
+  // 次のポーリングで反映する。
+  if (modalIsOpen() || avatarSettingsOpen || loginLoadPaused()) {
+    sharedStateRefreshPendingRev = rev;
+    return;
+  }
+  sharedStateRefreshInFlight = true;
+  const startedAt = performance.now();
+  try {
+    const res = await fetch('/api/state?view=bootstrap', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.ok || !data.state) return;
+    const personal = personalFromState();
+    const normalized = normalizeState(data.state);
+    state.rooms = normalized.rooms;
+    state.booths = normalized.booths;
+    state.rev = normalized.rev;
+    applyPersonal(personal);
+    fullSpaceLoaded.clear();
+    fullSpaceRetryAt.clear();
+    sharedStateRev = Number(data.state.rev) || rev;
+    refreshScene();
+    syncLoadContextFromLocation('shared-state-refresh');
+    window.__galleryPerfLastSharedRefreshMs =
+      Math.round(performance.now() - startedAt);
+  } catch (e) { /* 次のポーリングで再試行 */ }
+  finally {
+    sharedStateRefreshInFlight = false;
+    if (sharedStateRefreshPendingRev != null &&
+        sharedStateRefreshPendingRev !== sharedStateRev) {
+      const pending = sharedStateRefreshPendingRev;
+      sharedStateRefreshPendingRev = null;
+      refreshSharedState(pending);
+    } else sharedStateRefreshPendingRev = null;
+  }
+}
 function pollMultiSoon() {
   if (multiTimer) { clearTimeout(multiTimer); multiTimer = null; }
   setTimeout(() => { pollMulti(); }, 30);
@@ -9113,6 +10998,13 @@ async function pollMulti() {
       followMode.waiting = data.follow.status === 'waiting';
       if (data.follow.target) applyFollowTarget(data.follow.target);
       updateFollowBar();
+    }
+    if (typeof data.stateRev === 'number') {
+      if (sharedStateRev === null) sharedStateRev = Number(state.rev) || data.stateRev;
+      else if (data.stateRev !== sharedStateRev) refreshSharedState(data.stateRev);
+      else if (sharedStateRefreshPendingRev != null) {
+        refreshSharedState(sharedStateRefreshPendingRev);
+      }
     }
     multiFollowers = data.followers || 0;
     multiOnline = data.online || 0;
@@ -9482,6 +11374,89 @@ $('btnChatFab').addEventListener('click', () => {
   }
 });
 $('chatPanelHead').addEventListener('click', () => $('chatPanel').classList.toggle('collapsed'));
+// 音声入力チャット。対応ブラウザでは話した内容を入力欄へ入れ、
+// 送信は通常どおり送信ボタン／Enterで行う。非対応環境では理由を
+// 表示し、文字入力はそのまま使える。
+let chatVoiceRecognition = null;
+let chatVoiceListening = false;
+let chatVoiceBaseText = '';
+const chatVoiceState = { supported: false, listening: false, error: '' };
+function setupChatVoice() {
+  const btn = $('chatVoice');
+  const status = $('chatVoiceStatus');
+  const input = $('chatInput');
+  if (!btn || !status || !input) return;
+  const Recognition = window.SpeechRecognition ||
+    window.webkitSpeechRecognition;
+  chatVoiceState.supported = !!Recognition;
+  if (!Recognition) {
+    btn.disabled = true;
+    btn.title = 'このブラウザでは音声入力を使えません';
+    btn.setAttribute('aria-label', '音声入力は使えません');
+    status.textContent =
+      'このブラウザでは音声入力を使えません。文字入力はそのまま使えます。';
+    return;
+  }
+  status.textContent = 'マイクボタンで音声入力できます。';
+  const recognition = new Recognition();
+  chatVoiceRecognition = recognition;
+  recognition.lang = 'ja-JP';
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.maxAlternatives = 1;
+  recognition.onstart = () => {
+    chatVoiceListening = true;
+    chatVoiceState.listening = true;
+    chatVoiceState.error = '';
+    btn.classList.add('listening');
+    btn.setAttribute('aria-pressed', 'true');
+    status.textContent = '聞き取り中… 話してください。';
+  };
+  recognition.onresult = (event) => {
+    let transcript = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    input.value = (chatVoiceBaseText + transcript).slice(0, 120);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    status.textContent = '音声を入力欄へ入れました。送信ボタンで送れます。';
+  };
+  recognition.onerror = (event) => {
+    chatVoiceState.error = event.error || 'error';
+    status.textContent = event.error === 'not-allowed' ||
+        event.error === 'service-not-allowed'
+      ? 'マイクの許可が必要です。文字入力はそのまま使えます。'
+      : event.error === 'no-speech'
+        ? '音声が聞き取れませんでした。もう一度お試しください。'
+        : '音声入力でエラーになりました。文字入力はそのまま使えます。';
+  };
+  recognition.onend = () => {
+    chatVoiceListening = false;
+    chatVoiceState.listening = false;
+    btn.classList.remove('listening');
+    btn.setAttribute('aria-pressed', 'false');
+    if (!chatVoiceState.error && input.value.trim()) {
+      status.textContent = '音声を入力欄へ入れました。送信ボタンで送れます。';
+    }
+  };
+  btn.addEventListener('click', () => {
+    if (followMode.active) { toast('追従中は操作できません'); return; }
+    if (chatVoiceListening) {
+      recognition.stop();
+      return;
+    }
+    chatVoiceBaseText = input.value ? input.value.replace(/\s+$/, '') + ' ' : '';
+    chatVoiceState.error = '';
+    try {
+      recognition.start();
+    } catch (e) {
+      status.textContent =
+        '音声入力を開始できませんでした。文字入力はそのまま使えます。';
+    }
+  });
+}
+setupChatVoice();
+
 
 /* ---------------- ポインタ操作 (視点ドラッグ/クリック/ジョイスティック) ---------------- */
 const raycaster = new THREE.Raycaster();
@@ -9505,6 +11480,16 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (followMode.active || !wasClick) return;
   const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
+  const omochi = walkers.find((w) => w.def.id === 'omochi');
+  if (omochi && omochi.avatar && omochi.avatar.visible) {
+    const walkerHits = raycaster.intersectObject(omochi.avatar, true)
+      .filter((hit) => !(hit.object.parent &&
+        hit.object.parent === omochi.avatar.userData.hearts));
+    if (walkerHits.length && walkerHits[0].distance < 16) {
+      tapWalker(omochi);
+      return;
+    }
+  }
   const hits = raycaster.intersectObjects(clickables, false);
   if (hits.length && hits[0].distance < 16) {
     const ud = hits[0].object.userData;
@@ -9826,6 +11811,8 @@ function animate() {
   const loc = detectLocation();
   if (loc.kind !== locationInfo.kind || loc.id !== locationInfo.id || loc.label !== locationInfo.label) {
     locationInfo = loc;
+    // 家に入った・出た・階が変わった時点で、その場のものを先頭へ。
+    syncLoadContextFromLocation('location-change');
     renderRoomPanel();
     updateBgmForLocation();
   }
@@ -9841,18 +11828,35 @@ function animate() {
   }
   if (!avatarSettingsOpen) renderer.render(scene, camera);
 
+  if (seasonalLightMat && seasonalStage === 'christmas') {
+    seasonalLightMat.opacity = 0.84 + Math.sin(nowMs / 420) * 0.14;
+  }
+  if (nowMs - seasonalStageCheckedAt >= 20000) {
+    seasonalStageCheckedAt = nowMs;
+    maybeRefreshSeasonalStage('date-boundary');
+  }
   // ロードのために動かない機能があっては本末転倒。入力・カメラ・
-  // 描画を終えてから裏側を少しだけ進める。起動直後は操作できる
-  // 時間を先に確保し、移動・視点・ボタン・メニュー操作中と
-  // モーダル表示中は裏側の読み込みを止める。
+  // 描画を終えてから少しだけ進める。背景素材は移動・視点・ボタン・
+  // メニュー操作中とモーダル表示中に止めるが、今の文脈で先頭へ
+  // 繰り上げたもの（入った家の中、開いた編集画面の本体など）は
+  // 移動中・モーダル中でも1単位だけ進める。
   if (avatarSettingsOpen && nowMs >= operationPriorityUntil) {
     // 設定画面のサンプルだけを1つずつ進める (裏側は集中モードで停止中)。
     // 部位ボタン等の操作直後はサンプル生成より入力を優先する。
     assetQueue.pump(IS_MOBILE ? 5 : 7, { maxSteps: 1, maxStarts: 1 });
-  } else if (bootPlayable && nowMs - bootPlayableAt >= 700 &&
-      !interacting && !modalIsOpen() &&
-      nowMs >= operationPriorityUntil) {
-    assetQueue.pump(IS_MOBILE ? 1.2 : 2, { maxSteps: 1, maxStarts: 1 });
+  } else if (bootPlayable &&
+      (assetQueue.hasContextWork() ||
+       (nowMs - bootPlayableAt >= 700 && !interacting && !modalIsOpen() &&
+        nowMs >= operationPriorityUntil))) {
+    const backgroundOnly = !interacting && !modalIsOpen() &&
+      nowMs >= operationPriorityUntil;
+    // 静止時は同じ時間予算の中で小さい生成単位をまとめて進める。
+    // 予算を超えたら pump 側で止まるため、操作中・モーダル中の
+    // 1単位制限とは分けて、必要な読み込みだけを早く終わらせる。
+    assetQueue.pump(IS_MOBILE ? 1.2 : 2, {
+      maxSteps: backgroundOnly ? 24 : 1,
+      maxStarts: backgroundOnly ? 4 : 1,
+    });
   }
 }
 
@@ -10243,15 +12247,36 @@ function accountHouseLabel(a) {
   return a.roomId
     ? '家' + a.roomId + (a.address ? ' ' + a.address : '') : '家なし';
 }
+
+function mcpConnectionUrl() {
+  return location.origin + '/api/mcp';
+}
+function mcpSetupText(token) {
+  return '接続URL: ' + mcpConnectionUrl() + '\n' +
+    'Authorization: Bearer ' + token + '\n' +
+    JSON.stringify({ mcpServers: { gallery: {
+      url: mcpConnectionUrl(),
+      headers: { Authorization: 'Bearer ' + token },
+    } } }, null, 2);
+}
+function mcpSetupHtml(token) {
+  return '接続URL: ' + escapeHtml(mcpConnectionUrl()) + '<br>' +
+    'AI側へは、接続URLとトークンの両方を設定してください。' +
+    '<pre class="mcp-setup">' + escapeHtml(mcpSetupText(token)) + '</pre>';
+}
 async function openAccountAdmin() {
   if (!authUser || !authUser.superuser) { toast('スーパーユーザーだけが使えます'); return; }
+  setModalLoadContext('account-admin');
   openModal('ユーザー管理',
     '<form class="edit" id="issueForm">' +
     '<label>表示名（誰のアカウントか分かる名前）<input type="text" name="displayName" required maxlength="40"></label>' +
     '<label>メモ（任意。note URLなど）<textarea name="memo" rows="2" maxlength="500"></textarea></label>' +
-    '<p class="muted">発行すると空いている家を自動で1つ割り当てます。IDと初期パスワードは発行時に1回だけ表示されます。</p>' +
-    '<div class="btn-row"><button type="submit" class="btn primary">ID・パスワードを発行して家を割り当てる</button></div>' +
-    '</form><div id="issueResult"></div>' +
+    '<p class="muted">新規の人へ発行すると、新しいアカウントと空いている家を1つ割り当てます。' +
+    'Google・Facebook連携済みなど既にアカウントや家がある人には使わないでください（家が2つになります）。' +
+    '既存の人へは、一覧の「ID・パスワード発行（同じ家）」を使ってください。</p>' +
+    '<label><input type="checkbox" name="confirmNewPerson" required> 既存アカウントではない、新規の人です</label>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">新規の人へID・パスワードを発行して家を割り当てる</button></div>' +
+    '<p class="muted" id="issueStatus" role="status"></p></form><div id="issueResult"></div>' +
     '<h3>ユーザー一覧</h3>' +
     '<div class="account-toolbar">' +
     '<label>検索<input type="search" id="acctSearch" placeholder="表示名・ID・メモ・家・住所" value="' +
@@ -10273,17 +12298,16 @@ async function openAccountAdmin() {
     '<div id="accountPager" class="btn-row"></div>' +
     '<div id="accountDetail"></div>' +
     '<h3>部屋設定MCPトークン</h3>' +
-    '<p class="muted">AIから家の設定を操作する専用トークンです。パスワードやメールは渡しません。' +
+    '<p class="muted">AIから家の設定を操作する専用トークンです。接続URLは ' +
+    escapeHtml(mcpConnectionUrl()) + ' です。AI側へ接続URLとトークンの両方を設定します。' +
+    '有効なトークンは対象ごとに常に1つだけで、再発行すると古いトークンは使えなくなります。' +
+    '全家対象はへろん（スーパーユーザー）だけです。' +
+    '一般の入居者は自分の家だけを対象にできます。パスワードやメールは渡しません。' +
     'トークンは発行時に1回だけ表示され、平文は保存されません。</p>' +
     '<form class="edit" id="mcpIssueForm">' +
     '<label>対象<select name="target" id="mcpTarget">' +
-    '<option value="superuser">スーパーユーザー（全家）</option></select></label>' +
-    '<div class="grid2">' +
-    '<label>権限範囲<select name="scope">' +
-    '<option value="read">読むだけ</option>' +
-    '<option value="write">設定変更可</option></select></label>' +
-    '<label>有効期限（日）<input type="number" name="days" min="1" max="365" value="30"></label>' +
-    '</div>' +
+    '<option value="superuser">へろん（スーパーユーザー・全家）</option></select></label>' +
+    '<p class="muted">みんな自分の家を変更できます。全家を変更できるのはへろんだけです。</p>' +
     '<label>ラベル（任意）<input type="text" name="label" maxlength="80" placeholder="例: note展示更新用"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">MCPトークンを発行</button></div>' +
     '</form><div id="mcpIssueResult"></div><div id="mcpTokenList">読み込み中…</div>' +
@@ -10314,12 +12338,19 @@ async function openAccountAdmin() {
     e.preventDefault();
     const fd = new FormData(e.target);
     const { data } = await authApi('/api/accounts', {
-      action: 'issue',
+      action: 'issue', confirmNewPerson: fd.get('confirmNewPerson') === 'on',
       displayName: String(fd.get('displayName') || '').trim(),
       memo: String(fd.get('memo') || '').trim(),
     });
     if (!data.ok) {
-      toast(data.reason === 'no-vacancy' ? '空き家がありません。発行できませんでした' : '発行に失敗しました');
+      const msg = data.reason === 'no-vacancy' ? '空き家がありません。発行できませんでした'
+        : data.reason === 'confirm-new-person-required'
+          ? '既存アカウントではない新規の人か確認してください。表示名とメモは残っています'
+          : data.reason === 'display-name-required' ? '表示名を入力してください'
+          : '発行に失敗しました。表示名とメモは残っています';
+      const status = $('issueStatus');
+      if (status) status.textContent = msg;
+      toast(msg);
       return;
     }
     showIssuedCredential(data);
@@ -10336,19 +12367,19 @@ async function openAccountAdmin() {
       action: 'mcp-issue',
       superuser: target === 'superuser',
       accountId: target === 'superuser' ? undefined : target,
-      scope: String(fd.get('scope') || 'read'),
-      days: Number(fd.get('days')) || 30,
+      scope: 'write',
       label: String(fd.get('label') || '').trim(),
     });
     if (!data.ok) { toast('MCPトークンの発行に失敗しました'); return; }
     const el = $('mcpIssueResult');
     el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
-      'トークン: ' + escapeHtml(data.token) + '<br>' +
+      'トークン: ' + escapeHtml(data.token) + '<br>' + mcpSetupHtml(data.token) +
       '権限: ' + (data.scope === 'write' ? '設定変更可' : '読むだけ') +
-      '／有効期限: ' + escapeHtml(formatAdminDate(data.expiresAt)) +
+      '／有効期限: なし（失効させるまで使えます）' +
       '<div class="btn-row"><button class="btn primary" id="btnCopyMcpToken">トークンをコピー</button></div></div>';
+    $('btnCopyMcpToken').textContent = '接続URLとトークンをコピー';
     $('btnCopyMcpToken').addEventListener('click',
-      () => copyText(data.token, 'コピーしました'));
+      () => copyText(mcpSetupText(data.token), 'コピーしました'));
     loadMcpTokens();
   });
   loadAccountList();
@@ -10362,7 +12393,7 @@ async function loadMcpTokens() {
   const target = $('mcpTarget');
   if (target && accountAdminState.accounts) {
     const current = target.value;
-    target.innerHTML = '<option value="superuser">スーパーユーザー（全家）</option>' +
+    target.innerHTML = '<option value="superuser">へろん（スーパーユーザー・全家）</option>' +
       accountAdminState.accounts.filter((a) => a.status === 'active').map((a) =>
         '<option value="' + escapeHtml(a.accountId) + '">' +
         escapeHtml(a.displayName) + '（' + escapeHtml(accountHouseLabel(a)) +
@@ -10374,16 +12405,16 @@ async function loadMcpTokens() {
     return;
   }
   el.innerHTML = '<div class="account-list">' + data.tokens.map((t) => {
-    const expired = new Date(t.expiresAt).getTime() <= Date.now();
+    const expired = false;
     const state = t.revokedAt ? '失効済み' : expired ? '期限切れ' : '有効';
     return '<div class="account-card"><div class="account-head"><b>' +
-      escapeHtml(t.superuser ? 'スーパーユーザー（全家）'
+      escapeHtml(t.superuser ? 'へろん（スーパーユーザー・全家）'
         : (t.displayName || '不明') + (t.loginId ? ' (' + t.loginId + ')' : '')) +
       '</b><span class="account-badge">' + state + '</span></div>' +
       '<div class="account-meta">' +
       '<span>' + (t.scope === 'write' ? '設定変更可' : '読むだけ') + '</span>' +
       (t.label ? '<span>' + escapeHtml(t.label) + '</span>' : '') +
-      '<span>期限: ' + escapeHtml(formatAdminDate(t.expiresAt)) + '</span>' +
+      '<span>期限: なし</span>' +
       '<span>最終使用: ' + escapeHtml(t.lastUsedAt ? formatAdminDate(t.lastUsedAt) : '未使用') + '</span>' +
       '</div>' +
       (!t.revokedAt && !expired
@@ -10421,7 +12452,7 @@ function accountActionButtons(a) {
     escapeHtml(a.accountId) + '">詳細</button>';
   if (a.status !== 'released') {
     html += '<button class="btn" data-acct="reissue" data-id="' +
-      escapeHtml(a.accountId) + '">パスワード再発行</button>';
+      escapeHtml(a.accountId) + '">ID・パスワード発行（同じ家）</button>';
     html += a.status === 'active'
       ? '<button class="btn danger" data-acct="suspend" data-id="' +
         escapeHtml(a.accountId) + '">権限停止</button>'
@@ -10472,6 +12503,7 @@ async function loadAccountList() {
       '<span>ID: ' + escapeHtml(a.loginId) + '</span>' +
       '<span>' + escapeHtml(accountHouseLabel(a)) + '</span>' +
       '<span>Google連携: ' + (a.googleLinked ? 'あり' : 'なし') + '</span>' +
+      '<span>Facebook連携: ' + (a.facebookLinked ? 'あり' : 'なし') + '</span>' +
       '<span>発行日: ' + escapeHtml(formatAdminDate(a.createdAt)) + '</span>' +
       '<span>最終ログイン: ' +
         escapeHtml(a.lastLoginAt ? formatAdminDate(a.lastLoginAt) : '未ログイン') + '</span>' +
@@ -10511,7 +12543,8 @@ async function handleAccountAction(action, accountId) {
   if (action === 'release' && !window.confirm(
     label + ' の家を解放しますか。展示・BGM・看板は消え、ID/passとGoogle連携も使えなくなります。')) return;
   if (action === 'reissue' && !window.confirm(
-    label + ' のパスワードを再発行しますか。旧パスワードと現在のログインは無効になります。')) return;
+    label + ' へID・パスワードを発行しますか。同じアカウント・同じ家のままです。' +
+    '旧パスワードと現在のログインは無効になります。')) return;
   if (action === 'resume' && !window.confirm(label + ' の権限を再開しますか。')) return;
   let reason = '';
   if (action === 'ban') {
@@ -10585,7 +12618,14 @@ async function openAccountDetail(accountId, focusReassign) {
       escapeHtml(a.lastLoginAt ? formatAdminDate(a.lastLoginAt) : '未ログイン') + '</span>' +
     '<span>パスワード変更: ' + escapeHtml(formatAdminDate(a.passwordChangedAt)) + '</span>' +
     '</div>' +
-    (a.memo ? '<div class="muted account-memo">メモ: ' + escapeHtml(a.memo) + '</div>' : '') +
+    '<form class="edit" id="accountProfileForm">' +
+    '<label>表示名<input type="text" name="displayName" required maxlength="40" value="' +
+      escapeHtml(a.displayName) + '"></label>' +
+    '<label>メモ<textarea name="memo" rows="2" maxlength="500">' +
+      escapeHtml(a.memo || '') + '</textarea></label>' +
+    '<p class="muted" id="accountProfileStatus" role="status"></p>' +
+    '<div class="btn-row"><button type="submit" class="btn primary">' +
+    '表示名とメモを保存</button></div></form>' +
     '<h5>プロフィール</h5><p>' +
     (profile
       ? '名前: ' + escapeHtml(profile.name || '未設定') + '<br>見た目: ' +
@@ -10614,6 +12654,29 @@ async function openAccountDetail(accountId, focusReassign) {
       : '<p class="muted">記録はまだありません。</p>') +
     '</div>';
   el.scrollIntoView({ block: 'nearest' });
+  const profileForm = $('accountProfileForm');
+  if (profileForm) profileForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(profileForm);
+    const status = $('accountProfileStatus');
+    if (status) status.textContent = '保存しています…';
+    const result = await authApi('/api/accounts', {
+      action: 'update-profile', accountId,
+      displayName: String(fd.get('displayName') || '').trim(),
+      memo: String(fd.get('memo') || '').trim(),
+    });
+    if (!result.data.ok) {
+      const msg = result.data.reason === 'display-name-required'
+        ? '表示名を入力してください' : '保存に失敗しました。入力内容は残っています';
+      if (status) status.textContent = msg;
+      toast(msg);
+      return;
+    }
+    if (status) status.textContent = '保存しました';
+    toast('表示名とメモを保存しました');
+    loadAccountList();
+    openAccountDetail(accountId, false);
+  });
   const btn = $('btnReassign');
   if (btn) {
     if (focusReassign) btn.focus();
@@ -10665,6 +12728,7 @@ async function openLogin() {
   // ログイン画面がキャラメイク等を置き換える場合は、古い開閉フラグを
   // 残さない。ログイン完了時に閉じる対象を取り違えないため。
   if (avatarSettingsOpen) setAvatarSettingsFocus(false);
+  setModalLoadContext('login');
   loginModalGeneration = 0;
   if (followMode.active) {
     openModal('追従中',
@@ -10710,7 +12774,14 @@ async function openLogin() {
         : '<button class="btn hidden" id="btnLinkFacebook">Facebookを連携</button>';
     }
     if (authSessionExpired) html += '<button class="btn primary" id="btnRelogin">再ログイン</button>';
-    html += '<button class="btn" id="btnLogout">ログアウト</button></div>';
+    if (isAccount || authUser.superuser) {
+      html += '<button class="btn" id="btnMcpReissue">MCPトークンを再発行</button>';
+    }
+    html += '<button class="btn" id="btnLogout">ログアウト</button></div>' +
+      '<div id="mcpOwnResult"></div>' +
+      '<p class="muted">MCP接続URL: ' + escapeHtml(mcpConnectionUrl()) +
+      '。AI側へ接続URLとトークンの両方を設定してください。' +
+      '有効なトークンは常に1つだけで、再発行すると古いトークンは使えなくなります。</p>';
     if (!isAccount && !authUser.superuser && authUser.sessionToken) {
       html += '<h3>ID・パスワードを連携</h3>' +
         '<form class="edit" id="linkPasswordForm">' +
@@ -10795,6 +12866,19 @@ async function openLogin() {
           ? 'そのGoogleアカウントは別のアカウントに連携済みです' : 'IDまたはパスワードが違います');
       }
     });
+    const mcpReissue = $('btnMcpReissue');
+    if (mcpReissue) mcpReissue.addEventListener('click', async () => {
+      if (!window.confirm('MCPトークンを再発行しますか。古いトークンは使えなくなります。')) return;
+      const { data } = await authApi('/api/profile', { action: 'mcp-reissue' });
+      const el = $('mcpOwnResult');
+      if (!data.ok || !el) { toast('再発行に失敗しました'); return; }
+      el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。</b><br>' +
+        'トークン: ' + escapeHtml(data.token) + '<br>' + mcpSetupHtml(data.token) +
+        '<div class="btn-row"><button class="btn primary" id="btnCopyOwnMcp">' +
+        '接続URLとトークンをコピー</button></div></div>';
+      $('btnCopyOwnMcp').addEventListener('click',
+        () => copyText(mcpSetupText(data.token), 'コピーしました'));
+    });
     $('btnLogout').addEventListener('click', async () => {
       await logout(); closeModal(); toast('ログアウトしました');
     });
@@ -10877,6 +12961,7 @@ async function openHouseMap() {
   placeMenuOpen = false;
   const generation = openModal('地図から空き家を選ぶ',
     '<p class="muted">空き家の情報を読み込んでいます…</p>');
+  setModalLoadContext('house-map');
   let data = { ok: false };
   try {
     data = (await authApi('/api/profile', { action: 'house-map' })).data;
@@ -10977,6 +13062,7 @@ async function openHouseMap() {
   });
 }
 function openChangePassword() {
+  setModalLoadContext('change-password');
   openModal('パスワード変更',
     '<form class="edit" id="changePasswordForm">' +
     '<label>現在のパスワード<input type="password" name="current" required autocomplete="current-password"></label>' +
@@ -11067,6 +13153,125 @@ window.__galleryPerf = {
     return { x: w.pos.x, z: w.pos.z, yaw: w.yaw, built: w.built };
   },
   queue: assetQueue,
+  loadContext: () => ({ ...loadContext, stats: lastLoadContextStats }),
+  queueOrder: (limit) => queueOrderSnapshot(limit || 12),
+  weather: () => weatherVisualStats,
+  chatVoice: () => ({ ...chatVoiceState }),
+  setView: ({ yaw, pitch, dist } = {}) => {
+    if (Number.isFinite(yaw)) camYaw = yaw;
+    if (Number.isFinite(pitch)) camPitch = pitch;
+    if (Number.isFinite(dist)) camDist = dist;
+    return { camYaw, camPitch, camDist };
+  },
+  tapWalker: (id) => tapWalker(walkers.find((x) => x.def.id === id)),
+  freezeWalkers: (on) => {
+    walkerFrozenSec = on ? nowServerMs() / 1000 : null;
+    return walkerFrozenSec;
+  },
+  setPlayer: ({ x, z, yaw, firstPerson } = {}) => {
+    if (Number.isFinite(x) && Number.isFinite(z)) player.pos.set(x, 0, z);
+    if (Number.isFinite(yaw)) { player.yaw = yaw; camYaw = yaw; }
+    if (typeof firstPerson === 'boolean') setFirstPerson(firstPerson);
+    return { pos: player.pos.toArray(), yaw: player.yaw, firstPerson: player.firstPerson };
+  },
+  walkerState: (id) => {
+    const w = walkers.find((x) => x.def.id === id) || walkers[0];
+    const part = (name) => {
+      const o = w.avatar && w.avatar.getObjectByName(name);
+      return o ? { pos: o.position.toArray(), rot: [o.rotation.x, o.rotation.y, o.rotation.z] } : null;
+    };
+    const at = walkerPositionAt(w.def.route, walkerFrozenSec ?? (nowServerMs() / 1000));
+    const eff = w.effectiveAt || at;
+    return { id: w.def.id, built: w.built, pos: w.pos.toArray(), yaw: w.yaw,
+      moving: eff.moving, phase: eff.phase,
+      swing: eff.moving ? Math.sin(eff.phase) : 0,
+      tapStopped: !!w.tapStop,
+      heartsVisible: w.avatar && w.avatar.userData.hearts
+        ? w.avatar.userData.hearts.children.filter((m) => m.visible).length : 0,
+      armL: part('armL'), armR: part('armR'),
+      footL: part('footL'), footR: part('footR') };
+  },
+  stage: () => seasonalStageSnapshot(),
+  exhibits: (kind, id) => exhibitPreviewStats(kind, id),
+  outdoorAreas: (id) => {
+    const plot = townPlotById(id);
+    return plot ? outdoorAreasOf(state.rooms[id], plot) : [];
+  },
+  setLocal: (id, x, z, floor) => {
+    const plot = townPlotById(id);
+    const data = state.rooms[id];
+    const shape = houseShapeOf(data);
+    const f = clamp(Math.trunc(floor) || 1, 1, buildingFloors(data));
+    player.buildingFloor = f;
+    player.stairBase = null;
+    player.outdoorArea = '';
+    player.pos.copy(plotWorld(plot, x, z, floorBaseY(shape, f)));
+    updatePlayerHeight();
+    return { pos: player.pos.toArray(), local: plotLocal(plot, player.pos),
+      area: player.outdoorArea, floor: player.buildingFloor,
+      location: detectLocation() };
+  },
+  moveLocal: (dx, dz) => {
+    const inside = townPlotInside(player.pos);
+    const plot = inside ? inside.plot : TOWN_PLOTS[0];
+    const a = plotWorld(plot, 0, 0, 0);
+    const b = plotWorld(plot, dx, dz, 0);
+    const moved = tryMove(new THREE.Vector3(b.x - a.x, 0, b.z - a.z));
+    updatePlayerHeight();
+    return { moved, pos: player.pos.toArray(),
+      local: plotLocal(plot, player.pos), area: player.outdoorArea,
+      floor: player.buildingFloor, location: detectLocation() };
+  },
+  roomState: (id) => {
+    const data = state.rooms[id];
+    if (!data) return null;
+    const shape = houseShapeOf(data);
+    return {
+      preset: data.exterior && data.exterior.preset,
+      floors: buildingFloors(data),
+      exhibits: (data.exhibits || []).map((ex) => ({
+        title: ex.title, url: ex.url, imageUrl: ex.imageUrl,
+        hasDataUrl: !!ex.hasDataUrl, dataUrl: !!ex.dataUrl,
+      })),
+      furniture: furnitureOf(floorDataOf(data, 1), data, shape),
+      interiorFurnitureRaw: data.interior && data.interior.furniture,
+    };
+  },
+  loadScope: () => {
+    const tasks = [...assetQueue.pending.values(), ...assetQueue.active.values()];
+    const byKind = {};
+    let maxDistance = 0;
+    for (const task of tasks) {
+      const kind = (task.meta && task.meta.kind) || task.kind || '';
+      byKind[kind] = (byKind[kind] || 0) + 1;
+      if (task.position) {
+        maxDistance = Math.max(maxDistance,
+          Math.hypot(player.pos.x - task.position.x,
+            player.pos.z - task.position.z));
+      }
+    }
+    return {
+      pending: assetQueue.pending.size, active: assetQueue.active.size,
+      deferred: assetQueue.deferredCount, busy: assetQueue.busy,
+      byKind, maxTaskDistance: Math.round(maxDistance * 10) / 10,
+      interiorsBuilt: [...townInteriors.keys()],
+      interiorsQueued: [...townInteriorQueued],
+      cellsBuilt: townCells.filter((c) => c.built).length,
+      furnitureBuilt: townCells.filter((c) => c.furnitureBuilt).length,
+      seasonalBuilt: seasonalStats ? seasonalStats.builtCells.length : 0,
+      pendingTownDetails: pendingTownDetails.length,
+      quality: { detailRadius: QUALITY.detailRadius,
+        furnitureRadius: QUALITY.furnitureRadius,
+        signRadius: QUALITY.signRadius, walkerRadius: QUALITY.walkerRadius },
+    };
+  },
+  avatar: () => ({ ...state.avatar }),
+  auth: () => authUser ? {
+    accountId: authUser.accountId || '', roomId: authUser.roomId || '',
+    needsHouse: !!authUser.needsHouse, superuser: !!authUser.superuser,
+    provider: authUser.provider || '',
+  } : null,
+  location: () => ({ ...locationInfo }),
   loginSwitch: () => lastLoginSwitchStats,
   switchGate: () => lastLoginSwitchStats,
   playerView: () => ({

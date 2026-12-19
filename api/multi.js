@@ -101,7 +101,7 @@ export default async function handler(req, res) {
         });
         return;
       }
-      send(res, 200, { serverNow: Date.now(), ...(await store.pollFollow(input, followToken)) });
+      send(res, 200, { serverNow: Date.now(), stateRev: await store.getStateRev(), ...(await store.pollFollow(input, followToken)) });
       return;
     }
 
@@ -132,7 +132,7 @@ export default async function handler(req, res) {
       }
       auth = { userKey: session.userKey, accountHash: accountHashOf(session.userKey) };
     }
-    send(res, 200, { serverNow: Date.now(), ...(await store.pollPresence(input, auth)) });
+    send(res, 200, { serverNow: Date.now(), stateRev: await store.getStateRev(), ...(await store.pollPresence(input, auth)) });
   } catch (err) {
     console.error('gallery multi error:', sanitizeDbError(err));
     const reason = err && err.message === 'payload-too-large' ? 'payload-too-large' : 'server-error';

@@ -94,9 +94,9 @@ function customizeChecks() {
     { id: 'sofa', slot: 'back-left', tier: 'paid' },
     { id: 'sofa' }, { id: 'jacuzzi-2099' }, 'rug', null,
   ]), [
-    { uid: 'f1-sofa', id: 'sofa', slot: 'back-left', tier: 'free' },
-    { uid: 'f2-sofa', id: 'sofa', slot: 'back-left', tier: 'free' },
-    { uid: 'f3-rug', id: 'rug', slot: 'center', tier: 'free' },
+    { uid: 'f1-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
+    { uid: 'f2-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
+    { uid: 'f3-rug', id: 'rug', slot: 'center', tier: 'free', variant: 'round-red' },
   ]);
 
   // 外観: 形・新しい部品選択・ポーチ/出窓/塔の部品列を保持する

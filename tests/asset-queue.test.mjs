@@ -278,8 +278,8 @@ assert.ok(ASSET_MANIFEST.length >= 10);
 // アプリ側も近いものだけを対象にしている
 {
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(app, /detailRadius: 28, furnitureRadius: 24/);
-  assert.match(app, /detailRadius: 36, furnitureRadius: 30/);
+  assert.match(app, /detailRadius: 24, furnitureRadius: 20/);
+  assert.match(app, /detailRadius: 30, furnitureRadius: 26/);
   assert.match(app, /start \+= 3, chunk\+\+/);
   assert.doesNotMatch(app, /dist <= 95/);
   assert.doesNotMatch(app, /queueSkyDetail\(PRIORITY\.background\);\s+queueNpcs\(\);\s+queueWalkers\(\);/);

@@ -81,13 +81,13 @@ assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.215 - chairSitAmt \* 
 assert.match(app, /bar\.classList\.add\('hidden'\);/);
 // ハートは単純な平面形を頭上から10個、ひとつずつ登場させて
 // 上へ上げながら消す。
-assert.match(app, /function updateHearts\(avatar, active, e\)/);
+assert.match(app, /function updateHearts\(avatar, active, e, opts\)/);
 assert.match(app, /new THREE\.ShapeGeometry\(sh, 12\)/);
 assert.match(app, /for \(let i = 0; i < 10; i\+\+\)/);
 assert.match(app, /m\.userData\.delay = i \* 0\.16;/);
 assert.match(app, /const life = \(e - m\.userData\.delay\) \/ 1\.0;/);
 assert.match(app, /if \(life <= 0 \|\| life >= 1\)/);
-assert.match(app, /2\.02 \+ life \* 0\.95/);
+assert.match(app, /heartBaseY \+ life \* 0\.95/);
 assert.match(app, /id !== 'heart'/);
 // おじぎは腰支点の上半身を折る。
 assert.match(app, /p\.upper\.rotation\.x/);

@@ -40,8 +40,22 @@ function weatherForSegment(segment) {
 
 // 天候: 区切りの終わり WEATHER_TRANSITION_MS の間で次の天候へ
 // なめらかに移る。weights は各天候の割合 (合計1)。
-export function weatherAt(nowMs) {
+export function weatherAt(nowMs, forcedId = '') {
   const now = Number(nowMs) || 0;
+  // クリスマスステージでは常に雪。表示・雲・降雪量・霧・濡れ具合を
+  // すべて雪の定義に揃え、通常天候の移り変わりを持ち込まない。
+  if (WEATHER_DEFS[forcedId]) {
+    const def = WEATHER_DEFS[forcedId];
+    const weights = {};
+    for (const id of WEATHER_IDS) weights[id] = id === forcedId ? 1 : 0;
+    return {
+      id: forcedId, dominant: forcedId, label: def.label,
+      from: forcedId, to: forcedId, blend: 0, transitioning: false,
+      forced: true, weights,
+      cloud: def.cloud, rain: def.rain, snow: def.snow,
+      fog: def.fog, wet: def.wet, wind: def.wind,
+    };
+  }
   const segment = Math.floor(now / WEATHER_SEGMENT_MS);
   const inSegment = mod(now, WEATHER_SEGMENT_MS);
   const current = weatherForSegment(segment);
@@ -56,13 +70,20 @@ export function weatherAt(nowMs) {
   const mix = (key) => WEATHER_IDS.reduce(
     (sum, id) => sum + weights[id] * WEATHER_DEFS[id][key], 0);
   const dominant = blend < 0.5 ? current : next;
+  // 移り変わりの途中は、表示も「雪→晴れ」のように両方を出す。
+  // dominant だけを表示すると、まだ雪が降っているのに晴れ表示、
+  // 逆に雪表示なのに降り始めが見えない、という食い違いになる。
+  const transitioning = current !== next && blend > 0.02 && blend < 0.98;
   return {
     id: dominant,
     dominant,
-    label: WEATHER_DEFS[dominant].label,
+    label: transitioning
+      ? WEATHER_DEFS[current].label + '→' + WEATHER_DEFS[next].label
+      : WEATHER_DEFS[dominant].label,
     from: current,
     to: next,
     blend,
+    transitioning,
     weights,
     cloud: mix('cloud'),
     rain: mix('rain'),
@@ -91,9 +112,9 @@ export function appTimeAt(nowMs) {
 
 // 空と光の状態。太陽は6時に東から昇り18時に西へ沈む想定で、
 // 高度・明るさ・夕焼け・夜・街灯の点灯量を連続量で返す。
-export function skyStateAt(nowMs) {
+export function skyStateAt(nowMs, forcedWeatherId = '') {
   const time = appTimeAt(nowMs);
-  const weather = weatherAt(nowMs);
+  const weather = weatherAt(nowMs, forcedWeatherId);
   const h = time.hour;
   // 太陽の角度: 6時=地平線(東), 12時=天頂寄り, 18時=地平線(西)
   const sunAngle = ((h - 6) / 12) * Math.PI;
@@ -131,5 +152,35 @@ export function skyStateAt(nowMs) {
       (1 - weather.fog * 0.9)),
     starVisibility: clamp01(night * (1 - weather.cloud * 0.92) *
       (1 - weather.fog * 0.9)),
+  };
+}
+
+
+// 表示と見た目を一致させるための天候表現の要否。
+// 雨・雪・雲は星空詳細の後回し生成に含めず、この要否が出た
+// フレームで用意する。霧は場面の霧そのもので即時に効く。
+export function weatherVisualState(weather) {
+  const w = weather || {};
+  const weights = w.weights || {};
+  const weight = (id) => Number(weights[id]) || 0;
+  return {
+    dominant: w.dominant || w.id || 'clear',
+    label: w.label || '',
+    from: w.from || w.dominant || 'clear',
+    to: w.to || w.dominant || 'clear',
+    blend: Number(w.blend) || 0,
+    transitioning: !!w.transitioning,
+    forced: !!w.forced,
+    cloud: Number(w.cloud) || 0,
+    rain: Number(w.rain) || 0,
+    snow: Number(w.snow) || 0,
+    fog: Number(w.fog) || 0,
+    wet: Number(w.wet) || 0,
+    wind: Number(w.wind) || 0,
+    needsClouds: (Number(w.cloud) || 0) > 0.12 ||
+      weight('cloudy') > 0.01 || weight('rain') > 0.01 ||
+      weight('snow') > 0.01 || weight('fog') > 0.01,
+    needsRain: (Number(w.rain) || 0) > 0.005 || weight('rain') > 0.005,
+    needsSnow: (Number(w.snow) || 0) > 0.005 || weight('snow') > 0.005,
   };
 }
