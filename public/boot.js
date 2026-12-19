@@ -5,7 +5,7 @@
 // まだ来ていなくても、移動・視点・一人称切り替え・キャラメイク・
 // メニューなどの操作はここで受け付け、見た目にも反応させて、
 // 本体が使えるようになった時点でそのまま引き継ぐ。
-const VERSION = '20261219-start1';
+const VERSION = '20261219-login1';
 const bar = document.getElementById('bootBarFill');
 const label = document.getElementById('bootLabel');
 const percent = document.getElementById('bootPercent');
