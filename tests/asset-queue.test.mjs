@@ -354,4 +354,78 @@ assert.ok(ASSET_MANIFEST.length >= 10);
     '閉じたら裏側の読み込みが再開する');
 }
 
+// 全体の一時停止: ログイン切り替え中は開始・継続・非同期完了の
+// 反映を止め、再開後は近いものから進める。重なった停止は数だけ再開する。
+{
+  const loaded = [];
+  const q = new AssetQueue({ concurrency: 2, budgetMs: 100 });
+  let resolveAsync;
+  const asyncHandle = q.register({
+    id: 'login-pause-async', priority: PRIORITY.near,
+    load: () => new Promise((resolve) => { resolveAsync = resolve; }),
+  });
+  q.pump(100, { maxSteps: 1, maxStarts: 1 });
+  const generator = q.register({
+    id: 'login-pause-generator', priority: PRIORITY.near,
+    load: function* () {
+      loaded.push('generator-1'); yield;
+      loaded.push('generator-2'); yield;
+      loaded.push('generator-3'); return 'generator';
+    },
+  });
+  q.pump(100, { maxSteps: 1, maxStarts: 1 });
+  assert.deepEqual(loaded, ['generator-1']);
+  assert.equal(q.activeCount, 2, '生成と非同期が実行中');
+
+  q.pause();
+  q.pause();
+  const far = q.register({
+    id: 'login-pause-far', priority: PRIORITY.near, distance: 30,
+    loadRadius: 44, position: { x: 30, z: 0 },
+    load: () => { loaded.push('far'); return 'far'; },
+  });
+  const near = q.register({
+    id: 'login-pause-near', priority: PRIORITY.near, distance: 30,
+    loadRadius: 44, position: { x: 3, z: 0 },
+    load: () => { loaded.push('near'); return 'near'; },
+  });
+  let asyncApplied = false;
+  asyncHandle.promise.then(() => { asyncApplied = true; });
+  resolveAsync('async');
+  await new Promise((r) => setTimeout(r, 0));
+  const pausedTurn = q.pump(100);
+  assert.equal(pausedTurn.paused, true);
+  assert.equal(pausedTurn.steps, 0, '停止中は生成を継続しない');
+  assert.equal(pausedTurn.starts, 0, '停止中は新規開始しない');
+  assert.deepEqual(loaded, ['generator-1']);
+  assert.equal(asyncApplied, false, '非同期完了の反映も再開まで止める');
+  assert.equal(q.busy, false, '停止中は読み込み中表示にしない');
+  assert.equal(q.summary().deferredFinishes, 1);
+
+  q.resume();
+  assert.equal(q.paused, true, '重なった停止は1回の再開では解けない');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asyncApplied, false);
+  q.reprioritize((task) => task.position
+    ? Math.hypot(task.position.x, task.position.z) : Infinity);
+  q.resume();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(asyncApplied, true, '再開後に非同期完了を反映する');
+  assert.equal(await asyncHandle.promise, 'async');
+
+  q.pump(100, { maxSteps: 1, maxStarts: 1 });
+  assert.deepEqual(loaded, ['generator-1', 'generator-2'],
+    '再開後は開始済み生成から進める');
+  for (let i = 0; i < 10 && q.busy; i++) {
+    q.pump(100, { maxSteps: 1, maxStarts: 1 });
+  }
+  assert.equal(await generator.promise, 'generator');
+  assert.equal(await near.promise, 'near');
+  assert.equal(await far.promise, 'far');
+  assert.ok(loaded.indexOf('near') < loaded.indexOf('far'),
+    '再開後は近いものを先に読む');
+  assert.ok(q.stats.pausedTurns >= 1);
+  assert.equal(q.stats.deferredFinishes, 1);
+}
+
 console.log('asset-queue tests passed');

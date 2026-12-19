@@ -228,9 +228,12 @@ export class AssetQueue {
       registered: 0, completed: 0, failed: 0, cancelled: 0, timedOut: 0,
       deduped: 0, cacheHits: 0, turns: 0, maxTurnMs: 0,
       lastTurnMs: 0, maxChunkMs: 0, progressEmits: 0,
+      pauses: 0, resumes: 0, pausedTurns: 0, deferredFinishes: 0,
     };
     this.currentLabel = '';
     this.focusPredicate = null; // 設定画面表示中は対象以外を進めない
+    this.pauseDepth = 0; // ログイン切り替え等、最優先処理の間だけ全体を止める
+    this._deferredFinishes = [];
     this.invalidatePendingCache();
     this._progressQueued = false;
   }
@@ -250,6 +253,32 @@ export class AssetQueue {
   }
   isFocused(task) {
     return !this.focusPredicate || this.focusPredicate(task);
+  }
+  get paused() { return this.pauseDepth > 0; }
+  // 全体の一時停止。重なって止めても、止めた数だけ再開するまで
+  // 新規開始・ジェネレータ継続・非同期完了の反映を行わない。
+  // 通信そのものは止められないため、完了結果は再開まで保持する。
+  pause() {
+    this.pauseDepth++;
+    this.stats.pauses++;
+    this.currentLabel = '';
+    this.emitProgress();
+    return this.pauseDepth;
+  }
+  resume() {
+    if (this.pauseDepth <= 0) return 0;
+    this.pauseDepth--;
+    this.stats.resumes++;
+    if (!this.paused) {
+      const deferred = this._deferredFinishes.splice(0);
+      for (const item of deferred) {
+        item.task.deferredFinish = false;
+        this.finishNow(item.task, item.value, item.failed, item.timedOut);
+      }
+      this.invalidatePendingCache();
+    }
+    this.emitProgress();
+    return this.pauseDepth;
   }
   cacheFor(kind) {
     if (!this.caches.has(kind)) {
@@ -323,6 +352,7 @@ export class AssetQueue {
       generator: null,
       started: false,
       finished: false,
+      deferredFinish: false,
       timer: null,
       resolve: null,
       handle: null,
@@ -390,6 +420,9 @@ export class AssetQueue {
     task.finished = true;
     if (task.timer) clearTimeout(task.timer);
     const wasDeferred = this.pending.has(id) && this.isDeferred(task);
+    this._deferredFinishes = this._deferredFinishes
+      .filter((item) => item.task !== task);
+    task.deferredFinish = false;
     this.pending.delete(id);
     this.active.delete(id);
     if (wasDeferred && this._deferredCache !== null) this._deferredCache--;
@@ -414,6 +447,7 @@ export class AssetQueue {
   get pendingCount() { return this.pending.size; }
   get activeCount() { return this.active.size; }
   get busy() {
+    if (this.paused) return false;
     return [...this.active.values()].some((task) => this.isFocused(task)) ||
       !!this.nextEligible();
   }
@@ -430,9 +464,9 @@ export class AssetQueue {
     this._progressQueued = true;
     const run = () => {
       this._progressQueued = false;
-      const active = [...this.active.values()]
+      const active = this.paused ? null : [...this.active.values()]
         .find((task) => this.isFocused(task));
-      const next = active ? null : this.nextEligible();
+      const next = active || this.paused ? null : this.nextEligible();
       this.currentLabel = (active && active.label) ||
         (next && next.label) || '';
       this.stats.progressEmits++;
@@ -443,6 +477,8 @@ export class AssetQueue {
           active: this.active.size,
           completed: this.stats.completed,
           failed: this.stats.failed,
+          paused: this.paused,
+          deferredFinishes: this._deferredFinishes.length,
           currentLabel: this.currentLabel,
         });
       } catch { /* 表示側の失敗で読み込みを止めない */ }
@@ -453,8 +489,23 @@ export class AssetQueue {
     else run();
   }
   finish(task, value, failed, timedOut = false) {
+    if (task.finished || task.deferredFinish) return;
+    if (this.paused && !task.cancelled) {
+      // 非同期素材の通信が終わっても、画面への反映や後続処理は
+      // 最優先処理が終わって再開するまで行わない。
+      task.deferredFinish = true;
+      if (task.timer) clearTimeout(task.timer);
+      this._deferredFinishes.push({ task, value, failed, timedOut });
+      this.stats.deferredFinishes++;
+      this.emitProgress();
+      return;
+    }
+    this.finishNow(task, value, failed, timedOut);
+  }
+  finishNow(task, value, failed, timedOut = false) {
     if (task.finished) return;
     task.finished = true;
+    task.deferredFinish = false;
     if (task.timer) clearTimeout(task.timer);
     this.active.delete(task.id);
     this.pending.delete(task.id);
@@ -478,6 +529,13 @@ export class AssetQueue {
   pump(budgetMs, { maxSteps = Infinity, maxStarts = Infinity } = {}) {
     const budget = budgetMs !== undefined ? budgetMs : this.budgetMs;
     const start = this.now();
+    if (this.paused) {
+      this.stats.pausedTurns++;
+      this.stats.lastTurnMs = 0;
+      return { progressed: false, paused: true, turnMs: 0, steps: 0,
+               starts: 0, pending: this.pending.size,
+               deferred: this.deferredCount, active: this.active.size };
+    }
     this.stats.turns++;
     let progressed = false;
     let steps = 0;
@@ -511,7 +569,8 @@ export class AssetQueue {
     const turnMs = this.now() - start;
     this.stats.lastTurnMs = turnMs;
     if (turnMs > this.stats.maxTurnMs) this.stats.maxTurnMs = turnMs;
-    return { progressed, turnMs, steps, starts, pending: this.pending.size,
+    return { progressed, paused: false, turnMs, steps, starts,
+             pending: this.pending.size,
              deferred: this.deferredCount, active: this.active.size };
   }
   startTask(task, deadline, maxSteps = Infinity) {
@@ -589,6 +648,9 @@ export class AssetQueue {
       pending: this.pending.size,
       deferred: this.deferredCount,
       active: this.active.size,
+      paused: this.paused,
+      pauseDepth: this.pauseDepth,
+      deferredFinishes: this._deferredFinishes.length,
       currentLabel: this.currentLabel,
       stats: { ...this.stats },
       caches,
