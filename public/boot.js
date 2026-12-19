@@ -7,7 +7,7 @@
 // 本体がまだ来ていなくてもここで受け付け、本体が使えるように
 // なった時点でそのまま引き継ぐ。ロードが終わった直後から上部の
 // ボタンも含めて全て効く。
-const VERSION = '20261219-login2';
+const VERSION = '20261220-xmas1';
 const bar = document.getElementById('bootBarFill');
 const label = document.getElementById('bootLabel');
 const percent = document.getElementById('bootPercent');

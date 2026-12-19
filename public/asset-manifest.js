@@ -19,6 +19,7 @@ export const ASSET_MANIFEST_VERSION = 5;
 
 // 優先順位の帯。数字が小さいほど先に読む。
 export const PRIORITY = {
+  context: -100,  // 今の文脈で必要なもの (入った家の中・開いた画面)
   bootstrap: 0,   // 骨組み・ロード表示・基本の空・プレイヤー
   near: 10,       // プレイヤーの近くにある素材 (家・街灯・木・看板)
   visible: 20,    // 画面に出るもの
@@ -45,6 +46,7 @@ export const ASSET_KINDS = {
   thumbnail:  { cacheLimit: 140,  concurrency: 1, distance: false },
   furniture:  { cacheLimit: 64,   concurrency: 1, distance: true },
   catalog:    { cacheLimit: 32,   concurrency: 1, distance: false },
+  seasonal:   { cacheLimit: 48,   concurrency: 1, distance: true },
   generic:    { cacheLimit: 128,  concurrency: 2, distance: false },
 };
 
@@ -57,24 +59,24 @@ export const ASSET_MANIFEST = [
   { id: 'sky:basic', kind: 'sky', version: 1, priority: PRIORITY.bootstrap,
     label: '空の状態', placeholder: 'color' },
   { id: 'sky:detail', kind: 'sky', version: 1, priority: PRIORITY.background,
-    label: '星空・雲・天候の粒子', placeholder: 'none' },
+    label: '星空', placeholder: 'none' },
   { id: 'town:core', kind: 'district', version: 1, priority: PRIORITY.bootstrap,
     label: '広場と地面', placeholder: 'color' },
   { id: 'town:cell', kind: 'house', version: 1, priority: PRIORITY.near,
-    label: '近くの家', placeholder: 'simple-house', distance: true, loadRadius: 44 },
+    label: '近くの家', placeholder: 'simple-house', distance: true, loadRadius: 30 },
   { id: 'town:street-furniture', kind: 'street', version: 1,
     priority: PRIORITY.near, label: '街灯と木', placeholder: 'simple-tree',
-    distance: true, loadRadius: 36 },
+    distance: true, loadRadius: 26 },
   { id: 'town:sign', kind: 'sign', version: 1, priority: PRIORITY.near,
-    label: '看板', placeholder: 'blank-board', distance: true, loadRadius: 48 },
+    label: '看板', placeholder: 'blank-board', distance: true, loadRadius: 32 },
   { id: 'town:interior', kind: 'interior', version: 1,
     priority: PRIORITY.operation, label: '室内', placeholder: 'closed-door',
-    distance: true, loadRadius: 30 },
+    distance: true, loadRadius: 12 },
   { id: 'surface:procedural', kind: 'surface', version: 2,
     priority: PRIORITY.near, label: '質感', placeholder: 'flat-color' },
   { id: 'exhibit:image', kind: 'exhibit', version: 1,
     priority: PRIORITY.visible, label: '展示画像', placeholder: 'color-panel',
-    distance: true, loadRadius: 48 },
+    distance: true, loadRadius: 32 },
   { id: 'bgm:track', kind: 'bgm', version: 1, priority: PRIORITY.background,
     label: 'BGM', placeholder: 'silent' },
   { id: 'avatar:body', kind: 'avatar', version: 1, priority: PRIORITY.near,
@@ -82,6 +84,9 @@ export const ASSET_MANIFEST = [
   { id: 'avatar:thumbnail', kind: 'thumbnail', version: 1,
     priority: PRIORITY.sample, label: 'アバターのサンプル',
     placeholder: 'label-button' },
+  { id: 'seasonal:christmas', kind: 'seasonal', version: 1,
+    priority: PRIORITY.visible, label: 'クリスマス飾り',
+    placeholder: 'normal-stage', distance: true, loadRadius: 34 },
   { id: 'catalog:avatar', kind: 'catalog', version: 1,
     priority: PRIORITY.background, label: '衣服・アクセサリー一覧',
     module: './avatar-catalog.js' },
@@ -229,7 +234,9 @@ export class AssetQueue {
       deduped: 0, cacheHits: 0, turns: 0, maxTurnMs: 0,
       lastTurnMs: 0, maxChunkMs: 0, progressEmits: 0,
       pauses: 0, resumes: 0, pausedTurns: 0, deferredFinishes: 0,
+      reorders: 0, preemptions: 0,
     };
+    this.lastContext = '';
     this.currentLabel = '';
     this.focusPredicate = null; // 設定画面表示中は対象以外を進めない
     this.pauseDepth = 0; // ログイン切り替え等、最優先処理の間だけ全体を止める
@@ -270,7 +277,9 @@ export class AssetQueue {
     this.pauseDepth--;
     this.stats.resumes++;
     if (!this.paused) {
-      const deferred = this._deferredFinishes.splice(0);
+      const deferred = this._deferredFinishes.splice(0)
+        .sort((a, b) => (a.task.priority - b.task.priority) ||
+          (a.task.seq - b.task.seq));
       for (const item of deferred) {
         item.task.deferredFinish = false;
         this.finishNow(item.task, item.value, item.failed, item.timedOut);
@@ -315,26 +324,43 @@ export class AssetQueue {
     const existing = this.pending.get(id) || this.active.get(id);
     if (existing && existing.version === version && !existing.cancelled) {
       this.stats.deduped++;
-      if (entry.priority !== undefined) {
-        existing.priority = Math.min(existing.priority, entry.priority);
+      if (entry.meta) existing.meta = { ...existing.meta, ...entry.meta };
+      if (entry.basePriority !== undefined) {
+        existing.basePriority = Math.min(
+          existing.basePriority, entry.basePriority);
       }
       if (entry.distance !== undefined) existing.distance = entry.distance;
       if (entry.loadRadius !== undefined) existing.loadRadius = entry.loadRadius;
       if (entry.position !== undefined) existing.position = entry.position;
       if (entry.timeoutMs !== undefined) existing.timeoutMs = entry.timeoutMs;
-      existing.priority = existing.distance !== undefined
-        ? priorityForDistance(existing.basePriority, existing.distance)
-        : existing.basePriority;
+      // 同じ素材が今の文脈で必要になったら、登録し直しで先頭へ
+      // 繰り上げる。距離換算でその繰り上げを消さない。
+      if (entry.priority !== undefined) {
+        existing.priority = Math.min(existing.priority, entry.priority);
+      } else if (existing.priority >= 0) {
+        existing.priority = existing.distance !== undefined
+          ? priorityForDistance(existing.basePriority, existing.distance)
+          : existing.basePriority;
+      }
       this.invalidatePendingCache();
       return existing.handle;
     }
-    const basePriority = entry.priority !== undefined
-      ? entry.priority : (manifest ? manifest.priority : PRIORITY.background);
+    const basePriority = entry.basePriority !== undefined
+      ? entry.basePriority
+      : (manifest ? manifest.priority
+        : (entry.priority !== undefined && entry.priority >= 0
+          ? entry.priority : PRIORITY.background));
     const task = {
       id, kind, version,
-      priority: entry.distance !== undefined
-        ? priorityForDistance(basePriority, entry.distance) : basePriority,
+      // entry.priority は登録時点の文脈順。負の値は「今必要」として
+      // 距離換算より先に置く。文脈が変われば reorder で付け替える。
+      priority: entry.priority !== undefined && entry.priority < 0
+        ? entry.priority
+        : (entry.distance !== undefined
+          ? priorityForDistance(basePriority, entry.distance)
+          : (entry.priority !== undefined ? entry.priority : basePriority)),
       basePriority,
+      meta: entry.meta || {},
       distance: entry.distance,
       position: entry.position || null,
       loadRadius: entry.loadRadius !== undefined
@@ -385,7 +411,36 @@ export class AssetQueue {
     }
     return cancelled;
   }
+  // 文脈が変わるたびに全体を並べ替える。scoreOf(task) が小さいほど
+  // 先。有限でない値は元の優先順位と距離へ戻す。開始済みの生成も
+  // 対象にし、不要になった生成は後ろへ回して今必要なものを割り込ませる。
+  reorder(scoreOf, context = '') {
+    this.lastContext = context || this.lastContext;
+    this.stats.reorders++;
+    for (const task of [...this.pending.values(), ...this.active.values()]) {
+      const score = scoreOf(task);
+      task.priority = Number.isFinite(score) ? score
+        : (task.distance !== undefined
+          ? priorityForDistance(task.basePriority, task.distance)
+          : task.basePriority);
+    }
+    this.invalidatePendingCache();
+    this.emitProgress();
+    return this.sortedPending();
+  }
+  // 今の文脈で先頭に置かれた未開始素材があるか。移動中・モーダル中
+  // でも、これだけは進めてよいかの判定に使う。
+  hasContextPending() {
+    return !!this.nextEligible() && this.nextEligible().priority < 0;
+  }
+  hasContextWork() {
+    if (this.hasContextPending()) return true;
+    return [...this.active.values()].some((task) =>
+      this.isFocused(task) && task.priority < 0 && task.generator);
+  }
   isDeferred(task) {
+    // 今の文脈で必要なものは、距離上限で待機させない。
+    if (task.priority < 0) return false;
     return Number.isFinite(task.loadRadius) &&
       Number.isFinite(task.distance) && task.distance > task.loadRadius;
   }
@@ -465,7 +520,8 @@ export class AssetQueue {
     const run = () => {
       this._progressQueued = false;
       const active = this.paused ? null : [...this.active.values()]
-        .find((task) => this.isFocused(task));
+        .filter((task) => this.isFocused(task))
+        .sort((a, b) => (a.priority - b.priority) || (a.seq - b.seq))[0] || null;
       const next = active || this.paused ? null : this.nextEligible();
       this.currentLabel = (active && active.label) ||
         (next && next.label) || '';
@@ -540,31 +596,59 @@ export class AssetQueue {
     let progressed = false;
     let steps = 0;
     let starts = 0;
-    // 実行中のジェネレータを先に進める (開始済みを終わらせる)。
-    // 移動中は maxSteps=1 で、大きな生成単位を1フレームに1つだけにする。
-    for (const task of [...this.active.values()]) {
-      if (steps >= maxSteps || this.now() - start >= budget) break;
-      if (!this.isFocused(task)) continue; // 裏側の生成は止めたまま
-      if (task.generator) {
+    // 固定順にしない。開始済み生成と未開始素材を同じ物差しで比べ、
+    // 今の文脈で必要なものが後ろにあれば、背景生成を一旦置いて
+    // 割り込ませる。移動中は maxSteps=1 で、大きな生成単位を
+    // 1フレームに1つだけにする点は変えない。
+    while (steps < maxSteps) {
+      if (progressed && this.now() - start >= budget) break;
+      const contextWork = [...this.pending.values(), ...this.active.values()]
+        .some((task) => this.isFocused(task) && task.priority < 0);
+      const activeGenerators = [...this.active.values()]
+        .filter((task) => this.isFocused(task) && task.generator &&
+          (!contextWork || task.priority < 0))
+        .sort((a, b) => (a.priority - b.priority) || (a.seq - b.seq));
+      const candidate = this.nextEligible();
+      const startCandidate = () => {
+        this._eligibleIndex++;
+        this.pending.delete(candidate.id);
+        this.active.set(candidate.id, candidate);
         progressed = true;
-        steps += this.stepGenerator(task, start + budget, maxSteps - steps);
+        starts++;
+        const anyActiveGenerator = [...this.active.values()]
+          .some((task) => task !== candidate && task.generator &&
+            candidate.priority < task.priority);
+        if (anyActiveGenerator) {
+          this.stats.preemptions++;
+        }
+        steps += this.startTask(candidate, start + budget, maxSteps - steps);
+      };
+      if (candidate && starts < maxStarts &&
+          (!activeGenerators.length ||
+           candidate.priority < activeGenerators[0].priority)) {
+        const focusedActive = [...this.active.values()]
+          .filter((task) => this.isFocused(task));
+        const canPreemptSlot = candidate.priority < 0 ||
+          (focusedActive.length &&
+           candidate.priority < Math.min(
+             ...focusedActive.map((task) => task.priority)));
+        if (focusedActive.length < this.concurrency || canPreemptSlot) {
+          startCandidate();
+          continue;
+        }
       }
-    }
-    while (starts < maxStarts && steps < maxSteps &&
-           [...this.active.values()]
-             .filter((task) => this.isFocused(task)).length <
-             this.concurrency) {
-      if (this.now() - start >= budget && progressed) break;
-      const task = this.nextEligible();
-      if (!task) break;
-      this._eligibleIndex++;
-      this.pending.delete(task.id);
-      this.active.set(task.id, task);
-      progressed = true;
-      starts++;
-      steps += this.startTask(task, start + budget, maxSteps - steps);
-      // 同期で終わっても、移動中は次の素材を同じフレームで始めない。
-      if (this.now() - start >= budget) break;
+      if (activeGenerators.length) {
+        progressed = true;
+        steps += this.stepGenerator(
+          activeGenerators[0], start + budget, maxSteps - steps);
+        continue;
+      }
+      if (!candidate || starts >= maxStarts) break;
+      const focusedActiveCount = [...this.active.values()]
+        .filter((task) => this.isFocused(task)).length;
+      if (focusedActiveCount >= this.concurrency &&
+          candidate.priority >= 0) break;
+      startCandidate();
     }
     const turnMs = this.now() - start;
     this.stats.lastTurnMs = turnMs;
@@ -652,6 +736,7 @@ export class AssetQueue {
       pauseDepth: this.pauseDepth,
       deferredFinishes: this._deferredFinishes.length,
       currentLabel: this.currentLabel,
+      lastContext: this.lastContext,
       stats: { ...this.stats },
       caches,
       manifestVersion: ASSET_MANIFEST_VERSION,

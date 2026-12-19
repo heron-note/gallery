@@ -25,6 +25,7 @@ function publicAccount(a) {
     address: addressOfRoom(a.roomId),
     releasedAddress: addressOfRoom(a.releasedRoomId),
     status: a.status, googleLinked: a.googleLinked,
+    facebookLinked: a.facebookLinked === true,
     banReason: a.banReason || '', bannedAt: a.bannedAt || null,
     bannedBy: a.bannedBy || '',
     createdAt: a.createdAt, lastLoginAt: a.lastLoginAt,
@@ -192,6 +193,35 @@ export default async function handler(req, res) {
     const action = String((body && body.action) || '');
 
     if (action === 'issue') {
+      // 既存アカウントへの発行は、同じアカウント・同じ家へ
+      // ID・パスワードを付ける。空き家は新たに割り当てない。
+      const existingAccountId = String(body.existingAccountId || '');
+      if (existingAccountId) {
+        const existing = await store.getAccountById(existingAccountId);
+        if (!existing) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
+        if (existing.status === 'released') {
+          send(res, 409, { ok: false, reason: 'account-released' }); return;
+        }
+        const password = generatePassword();
+        await store.updateAccountPassword(existingAccountId,
+          await hashPassword(password));
+        await store.revokeUserSessions(accountUserKey(existingAccountId), {
+          reason: 'credentials-changed',
+        });
+        const updated = await store.getAccountById(existingAccountId);
+        await audit('reissue', updated, { existingAccount: true,
+          roomId: updated.roomId });
+        send(res, 200, { ok: true, existingAccount: true,
+          account: publicAccount(updated),
+          loginId: updated.loginId, password });
+        return;
+      }
+      // 新規発行は新しいアカウントと空き家を作る。Google/Facebook連携済み
+      // など既存の人へ使うと家が2つになるため、新規の人である確認を必須にする。
+      if (body.confirmNewPerson !== true) {
+        send(res, 409, { ok: false, reason: 'confirm-new-person-required' });
+        return;
+      }
       const displayName = String(body.displayName || '').trim().slice(0, 40);
       const memo = String(body.memo || '').trim().slice(0, 500);
       if (!displayName) { send(res, 400, { ok: false, reason: 'display-name-required' }); return; }
@@ -234,14 +264,15 @@ export default async function handler(req, res) {
     }
     if (action === 'mcp-issue') {
       // 部屋設定MCPトークン発行。平文はこの応答で一度だけ返す。
-      const scope = body.scope === 'write' ? 'write' : 'read';
-      const days = Math.min(365, Math.max(1, Math.trunc(Number(body.days)) || 30));
+      const scope = 'write'; // 権限範囲の選択はなし。自分の家は変更可能
       const label = String(body.label || '').trim().slice(0, 80);
+      // 全家対象トークンはスーパーユーザー（へろん）のセッションでだけ
+      // 発行できる。一般入居者はこのAPI自体を使えない (上の403)。
       if (body.superuser === true) {
         const issued = await store.createMcpToken({
-          accountId: null, superuser: true, label, scope, days });
+          accountId: null, superuser: true, label, scope });
         await audit('mcp-issue', null, {
-          tokenId: issued.tokenId, scope, days, superuser: true });
+          tokenId: issued.tokenId, scope, superuser: true });
         send(res, 200, { ok: true, ...issued, superuser: true });
         return;
       }
@@ -252,9 +283,9 @@ export default async function handler(req, res) {
         send(res, 409, { ok: false, reason: 'account-not-active' }); return;
       }
       const issued = await store.createMcpToken({
-        accountId: target.accountId, superuser: false, label, scope, days });
+        accountId: target.accountId, superuser: false, label, scope });
       await audit('mcp-issue', target, {
-        tokenId: issued.tokenId, scope, days });
+        tokenId: issued.tokenId, scope });
       send(res, 200, { ok: true, ...issued, account: publicAccount(target) });
       return;
     }
@@ -262,6 +293,18 @@ export default async function handler(req, res) {
     const account = accountId ? await store.getAccountById(accountId) : null;
     if (!account) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
 
+    if (action === 'update-profile') {
+      const displayName = String(body.displayName || '').trim().slice(0, 40);
+      const memo = String(body.memo || '').trim().slice(0, 500);
+      if (!displayName) {
+        send(res, 400, { ok: false, reason: 'display-name-required' }); return;
+      }
+      const updated = await store.updateAccountProfile(
+        accountId, displayName, memo);
+      if (!updated) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
+      send(res, 200, { ok: true, account: publicAccount(updated) });
+      return;
+    }
     if (action === 'reissue') {
       if (account.status === 'released') {
         send(res, 409, { ok: false, reason: 'account-released' });

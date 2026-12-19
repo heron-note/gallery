@@ -71,13 +71,13 @@ async function httpChecks() {
   assert.equal(r.status, 401);
   r = await api('/api/accounts?audit=1');
   assert.equal(r.status, 401);
-  r = await api('/api/accounts', { body: { action: 'issue', displayName: 'X' } });
+  r = await api('/api/accounts', { body: { action: 'issue', confirmNewPerson: true, displayName: 'X' } });
   assert.equal(r.status, 401);
 
   // スーパーユーザーが発行
   r = await api('/api/accounts', {
     token: SUPER,
-    body: { action: 'issue', displayName: '花子', memo: 'note: hanako' },
+    body: { action: 'issue', confirmNewPerson: true, displayName: '花子', memo: 'note: updated' },
   });
   assert.equal(r.data.ok, true, JSON.stringify(r.data));
   const hanako = r.data;
@@ -85,10 +85,44 @@ async function httpChecks() {
   assert.ok(hanako.account.address.includes('番地'));
   assert.ok(hanako.password, '初期パスワードは発行時に1回だけ返る');
   r = await api('/api/accounts', {
-    token: SUPER, body: { action: 'issue', displayName: '太郎', memo: '' },
+    token: SUPER, body: { action: 'issue', confirmNewPerson: true, displayName: '太郎', memo: '' },
   });
   const taro = r.data;
   assert.equal(taro.account.roomId, '03');
+
+  // 新規確認なしでは発行できない (既存の人へ使うと家が2つになるため)
+  r = await api('/api/accounts', {
+    token: SUPER, body: { action: 'issue', displayName: '花子' },
+  });
+  assert.equal(r.status, 409);
+  assert.equal(r.data.reason, 'confirm-new-person-required');
+  // 既存アカウントへの発行は同じ家・同じIDで、空き家を増やさない
+  r = await api('/api/accounts', {
+    token: SUPER,
+    body: { action: 'issue', existingAccountId: hanako.account.accountId },
+  });
+  assert.equal(r.data.ok, true, JSON.stringify(r.data));
+  assert.equal(r.data.existingAccount, true);
+  assert.equal(r.data.account.accountId, hanako.account.accountId);
+  assert.equal(r.data.account.roomId, '02');
+  assert.equal(r.data.loginId, hanako.loginId);
+  hanako.password = r.data.password;
+  r = await api('/api/accounts', { token: SUPER });
+  assert.equal(r.data.total, 2, '既存発行でアカウントは増えない');
+
+  // 表示名とメモは後から保存でき、開き直しても残る
+  r = await api('/api/accounts', {
+    token: SUPER,
+    body: { action: 'update-profile', accountId: hanako.account.accountId,
+      displayName: '花子2', memo: 'note: updated' },
+  });
+  assert.equal(r.data.ok, true);
+  assert.equal(r.data.account.displayName, '花子2');
+  assert.equal(r.data.account.memo, 'note: updated');
+  r = await api('/api/accounts?detail=' + hanako.account.accountId,
+    { token: SUPER });
+  assert.equal(r.data.account.displayName, '花子2');
+  assert.equal(r.data.account.memo, 'note: updated');
 
   // 一般ユーザーは管理APIを使えない (一覧・詳細・記録・操作すべて)
   r = await api('/api/profile', {
@@ -137,7 +171,7 @@ async function httpChecks() {
   // 検索・絞り込み (HTTP)
   r = await api('/api/accounts?q=' + encodeURIComponent('花子'), { token: SUPER });
   assert.equal(r.data.total, 1);
-  r = await api('/api/accounts?q=' + encodeURIComponent('note: hanako'), { token: SUPER });
+  r = await api('/api/accounts?q=' + encodeURIComponent('note: updated'), { token: SUPER });
   assert.equal(r.data.total, 1);
   r = await api('/api/accounts?status=active&pageSize=1&page=2', { token: SUPER });
   assert.equal(r.data.accounts.length, 1);

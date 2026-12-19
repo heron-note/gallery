@@ -74,16 +74,16 @@ async function httpChecks() {
   assert.equal(r.data.state.rooms['01'].occupied, true);
 
   // 発行はスーパーユーザーだけ
-  r = await api('/api/accounts', { body: { action: 'issue', displayName: 'Alice' } });
+  r = await api('/api/accounts', { body: { action: 'issue', confirmNewPerson: true, displayName: 'Alice' } });
   assert.equal(r.status, 401);
   r = await api('/api/accounts', {
-    token: SUPER, body: { action: 'issue', displayName: 'Alice', memo: 'note URL memo' },
+    token: SUPER, body: { action: 'issue', confirmNewPerson: true, displayName: 'Alice', memo: 'note URL memo' },
   });
   assert.equal(r.data.ok, true, JSON.stringify(r.data));
   const alice = r.data;
   assert.equal(alice.account.roomId, '02');
   r = await api('/api/accounts', {
-    token: SUPER, body: { action: 'issue', displayName: 'Bob', memo: '' },
+    token: SUPER, body: { action: 'issue', confirmNewPerson: true, displayName: 'Bob', memo: '' },
   });
   const bob = r.data;
   assert.equal(bob.account.roomId, '03');
@@ -254,7 +254,7 @@ async function httpChecks() {
   let st = (await api('/api/state')).data.state;
   assert.equal(st.rooms['03'].occupied, false);
   r = await api('/api/accounts', {
-    token: SUPER, body: { action: 'issue', displayName: 'Carol', memo: '' },
+    token: SUPER, body: { action: 'issue', confirmNewPerson: true, displayName: 'Carol', memo: '' },
   });
   assert.equal(r.data.account.roomId, '03');
   // 一覧に表示名・メモ・部屋・連携有無が出る

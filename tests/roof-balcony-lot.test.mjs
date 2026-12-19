@@ -167,6 +167,33 @@ assert.ok(!app.includes('FURNITURE_CATALOG.map'));
 assert.ok(!app.includes('FURNITURE_CATALOG\n            .filter'));
 // 全素材無料の表示
 assert.ok(app.includes('素材・部品・家具は選んで使えます'));
+// 屋上テラスから室内へ降りられる: 階段開口の判定が定義され、
+// 現在地・移動先の両方でテラス判定から外れていること。
+// (未定義のまま呼ぶと屋上テラスの家で移動が止まる)
+assert.equal(app.split('function isTerraceStairOpening').length - 1, 1);
+assert.ok(app.includes(
+  "!(area.kind === 'terrace' && isTerraceStairOpening(data, local))"));
+assert.ok(app.includes(
+  "!(area.kind === 'terrace' && isTerraceStairOpening(data, curL))"));
+assert.ok(app.includes(
+  "!(area.kind === 'terrace' && isTerraceStairOpening(data, l))"));
+// テラスから降り始めたらテラスへの階段として高さを下げる
+assert.ok(app.includes('Math.abs(player.pos.y - terrace.y) < 1.6'));
+// 開口の形そのもの: 階段帯 (右壁沿い・上端より奥) だけが開口で、
+// テラスの床 (上端より手前・階段帯の外) は開口ではない
+{
+  const src = app.match(
+    /function isTerraceStairOpening[\s\S]*?\n\}/)[0];
+  const stairGeom = () => ({ xMin: 2.45, xMax: 3.4, zTop: -1.2, zBottom: 3.6 });
+  const houseShapeOf = () => ({ width: 7, depth: 8 });
+  const isOpening = new Function('stairGeom', 'houseShapeOf',
+    src + '\nreturn isTerraceStairOpening;')(stairGeom, houseShapeOf);
+  assert.equal(isOpening({}, { x: 2.9, z: 0 }), true, '階段帯の途中は開口');
+  assert.equal(isOpening({}, { x: 2.9, z: 3.1 }), true, '階段下端も開口');
+  assert.equal(isOpening({}, { x: 2.9, z: -1.25 }), false, '上端より手前はテラス床');
+  assert.equal(isOpening({}, { x: 0, z: 0 }), false, '階段帯の外はテラス床');
+  assert.equal(isOpening(null, { x: 2.9, z: 0 }), false);
+}
 
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');

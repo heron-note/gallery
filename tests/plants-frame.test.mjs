@@ -53,8 +53,9 @@ test('おもちさんの顔部品は体の表面へ埋めて付ける', () => {
   assert.doesNotMatch(app, /kind === 'omochi' \? 0\.43 : 0\.42/);
 });
 
-test('移動中は順次ロードを止め、フレーム計測を持つ', () => {
-  assert.match(app, /移動・視点・ボタン・メニュー操作中と\n  \/\/ モーダル表示中は裏側の読み込みを止める/);
+test('移動中は背景ロードを止め、今必要なものだけ進め、フレーム計測を持つ', () => {
+  assert.match(app, /背景素材は移動・視点・ボタン・/);
+  assert.match(app, /assetQueue\.hasContextWork\(\)/);
   assert.match(app, /!interacting && !modalIsOpen\(\)/);
   assert.match(app, /maxSteps: 1, maxStarts: 1/);
   assert.match(app, /frameStats/);
@@ -126,5 +127,5 @@ test('ロード完了と操作可能を合わせ裏側読み込みで止めな�
   assert.match(app, /operationPriorityUntil = performance\.now\(\) \+ 350/);
   assert.match(app, /!interacting && !modalIsOpen\(\)/);
   assert.match(app, /nowMs >= operationPriorityUntil/);
-  assert.match(app, /assetQueue\.pump\(IS_MOBILE \? 1\.2 : 2, \{ maxSteps: 1, maxStarts: 1 \}\)/);
+  assert.match(app, /assetQueue\.pump\(IS_MOBILE \? 1\.2 : 2, \{\s+maxSteps: backgroundOnly \? 24 : 1,\s+maxStarts: backgroundOnly \? 4 : 1,/);
 });

@@ -87,8 +87,10 @@ function segment(source, start, end) {
   assert.ok(load.indexOf('applyLocalPersonalForBoot(local)') <
     load.indexOf("fetch('/api/state?view=bootstrap'"),
     '通信前に端末側の名前・姿を適用する');
-  assert.ok(load.includes('bootPersonalDirty || avatarSettingsOpen'),
-    '取得中に変えた設定を上書きしない');
+  assert.ok(load.includes('const preservePersonal = () => bootPersonalDirty;'),
+    '取得中に保存した設定だけを上書きしない');
+  assert.ok(load.includes('avatarSettingsOpen && !bootPersonalDirty'),
+    '未保存のキャラメイク下書きは保存済みの姿へ差し替える');
   assert.ok(load.includes('bootEditedSpaces'),
     '取得中に編集した家・屋台を上書きしない');
 }

@@ -280,6 +280,23 @@ export default async function handler(req, res) {
       return;
     }
 
+    if (action === 'mcp-reissue') {
+      const session = await requireSession(store, req).then((r) => r.session)
+        .catch(() => null);
+      if (!session || session.status !== 'valid' ||
+          (!session.superuser && !session.account)) {
+        send(res, 401, { ok: false, reason: 'login-required' }); return;
+      }
+      const issued = await store.createMcpToken({
+        accountId: session.superuser ? null : session.account.accountId,
+        superuser: session.superuser === true,
+        label: '自分で再発行', scope: 'write',
+      });
+      send(res, 200, { ok: true, ...issued,
+        superuser: session.superuser === true,
+        roomId: session.account ? session.account.roomId : null });
+      return;
+    }
     if (action === 'change-password') {
       if (!session.account) { send(res, 403, { ok: false, reason: 'no-account' }); return; }
       const current = String(body.currentPassword || '');

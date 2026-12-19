@@ -131,8 +131,8 @@ function segment(start, end) {
   assert.ok(gate.includes('assetQueue.resume();'));
   assert.ok(gate.includes('nextFrame().then(nextFrame)'),
     '自キャラ提示まで2フレーム待つ');
-  assert.ok(gate.includes('assetQueue.reprioritize((task) => task.position'),
-    '再開時は現在位置から近いものを先にする');
+  assert.ok(gate.includes("syncLoadContextFromLocation('switch-presented:' + gate.reason)"),
+    '再開時は現在文脈で必要なものを先にする');
   assert.ok(gate.includes('operationPriorityUntil = Math.max('),
     '再開直後も操作を優先する');
   assert.ok(gate.includes('responseToPresentedMs'),

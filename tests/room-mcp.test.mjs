@@ -12,16 +12,22 @@ const a = await store.issueAccount({
 const b = await store.issueAccount({
   displayName: '太郎', memo: '', loginId: 'g-test-b', passwordHash: 'x' });
 const roomA = a.account.roomId, roomB = b.account.roomId;
+const oldTok = await store.createMcpToken({
+  accountId: a.account.accountId, scope: 'write', label: 'old' });
 const writeTok = await store.createMcpToken({
-  accountId: a.account.accountId, scope: 'write', days: 30, label: 'test' });
-const readTok = await store.createMcpToken({
-  accountId: a.account.accountId, scope: 'read', days: 30 });
+  accountId: a.account.accountId, scope: 'write', label: 'test' });
+assert.equal(writeTok.expiresAt, null, '有効期限なし');
+assert.equal(await store.verifyMcpToken(oldTok.token), null,
+  '再発行で古いトークンは使えない');
+const activeForA = (await store.listMcpTokens())
+  .filter((t) => t.accountId === a.account.accountId && !t.revokedAt);
+assert.equal(activeForA.length, 1, '有効なトークンは常に1つ');
 const superTok = await store.createMcpToken({
-  accountId: null, superuser: true, scope: 'write', days: 30 });
+  accountId: null, superuser: true, scope: 'write' });
 const authW = await store.verifyMcpToken(writeTok.token);
-const authR = await store.verifyMcpToken(readTok.token);
+const authR = { ...authW, scope: 'read' };
 const authS = await store.verifyMcpToken(superTok.token);
-assert.ok(authW && authR && authS);
+assert.ok(authW && authS);
 assert.equal(await store.verifyMcpToken('mcp_wrong'), null);
 assert.equal(await store.verifyMcpToken(''), null);
 // 平文が保存されていない

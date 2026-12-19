@@ -42,18 +42,23 @@ assert.ok(css.includes('body.recording-hide #btnSeat'));
 // 座る/立つは右側エモーション上の小さな姿アイコンで、中央のキャラに被らない
 assert.ok(!/#btnSeat\{[^}]*left:50%/.test(css), '中央に置かない');
 assert.ok(/#btnSeat\{[^}]*width:44px[^}]*height:44px/.test(css));
-assert.ok(css.includes('#emoteWrap{position:fixed;right:'));
+assert.ok(css.includes('#emoteWrap{position:fixed;left:132px;right:8px;'));
 assert.ok(app.includes("sit: '<circle"), '座る姿アイコン');
 assert.ok(app.includes("stand: '<circle"), '立つ姿アイコン');
 assert.ok(app.includes("setSeatButton(btn, 'stand', '立つ'"));
 assert.ok(!app.includes("btn.textContent = '立つ'"), '大きな文字ボタンにしない');
-assert.ok(css.includes('#btnSeat{position:fixed;right:140px'), '横向きはミニマップとVercelツールバーを避ける');
+assert.ok(css.includes('#btnSeat{left:auto;right:140px;'), '横向きはミニマップとVercelツールバーを避ける');
 // スマホ縦向きは右下のVercelツールバーと被らないよう左側へ置く
-assert.ok(css.includes('#emoteWrap{bottom:calc(184px + env(safe-area-inset-bottom));left:10px;right:auto'),
-  'スマホ縦向きのエモーションは左側');
-// 開いてもエモーションボタン自体が動かないよう、バーはボタンの上に開く
-assert.ok(app.indexOf('id="emoteBar"') < app.indexOf('id="btnSeat"'));
-assert.ok(app.indexOf('id="btnSeat"') < app.indexOf('id="btnEmoteToggle"'));
+assert.ok(css.includes('#emoteWrap{left:60px;right:8px}'),
+  'スマホ縦向きは固定チャットの横');
+assert.ok(css.includes('#emoteBar{display:flex;gap:6px;min-width:0;max-width:100%;'));
+assert.ok(css.includes('overflow-x:auto;overflow-y:hidden'));
+assert.ok(css.includes('touch-action:pan-x'));
+assert.ok(app.includes("popup.id = 'emotePopup'"), '並べ替えポップアップ');
+assert.ok(app.includes('openEmotePopup'), '並べ替えを開く');
+assert.ok(html.includes('id="chatVoice"'), '音声入力ボタン');
+assert.ok(app.includes('webkitSpeechRecognition'), '音声入力対応');
+assert.ok(app.includes('このブラウザでは音声入力を使えません'), '非対応表示');
 
 // ブランド表記を不自然な文字行で出さない
 assert.ok(html.includes('<title>展示室</title>'));
