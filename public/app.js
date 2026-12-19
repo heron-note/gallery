@@ -163,6 +163,16 @@ const followMode = {
   targetCamDist: 6.2, touring: false, waiting: false,
 };
 let pendingFollowToken = '';
+let pendingFollowAuthToken = '';
+// ログインが切り替わったら世代を進める。旧セッションで始めた取得の
+// 応答が後から届いても、新しいログインの姿・操作を上書きしない。
+let authGeneration = 0;
+function currentAuthToken() {
+  return authUser && authUser.sessionToken ? authUser.sessionToken : '';
+}
+function isCurrentAuthToken(token) {
+  return (token || '') === currentAuthToken();
+}
 // 未ログイン・名前未設定の訪問者は全員同じ名前にせず、端末ごとに
 // 固有のゲスト名 (ゲスト1234) を割り当てる。名前はアバター設定で
 // 各自が変更でき、変更した名前は nameCustom=true として区別する。
@@ -760,6 +770,14 @@ const bootEditedSpaces = new Set();
 let bootTownRefreshPending = false;
 function applyLocalPersonalForBoot(local) {
   if (bootGuestProfile) return bootGuestProfile;
+  if (authUser && authUser.sessionToken) {
+    const cache = readAccountCache(authUser);
+    if (cache) {
+      bootGuestProfile = normalizePersonal(cache).profile;
+      applyPersonal(bootGuestProfile);
+      return bootGuestProfile;
+    }
+  }
   const localPersonal = readLocalPersonal(local);
   const guest = normalizePersonal(localPersonal.raw);
   if (!localPersonal.exists || guest.filled) saveLocalPersonal(guest.profile);
@@ -771,40 +789,45 @@ function applyLocalPersonalForBoot(local) {
 // ログイン中の個人設定を DB から読む。戻り値:
 // {status:'ok', profile|null} / {status:'unauthorized'} / {status:'unavailable'}
 async function fetchDbProfile() {
-  if (!authUser || !authUser.sessionToken) return { status: 'unavailable', profile: null };
+  const requestToken = currentAuthToken();
+  if (!requestToken) return { status: 'unavailable', profile: null };
   try {
     const res = await fetch('/api/profile', {
       cache: 'no-store',
       headers: {
-        Authorization: 'Bearer ' + authUser.sessionToken,
+        Authorization: 'Bearer ' + requestToken,
         'x-gallery-presence-session': multiSessionId,
       },
     });
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) {
-      return { status: 'unauthorized', reason: data.reason || '', followToken: data.followToken || null, profile: null };
+    if (!isCurrentAuthToken(requestToken)) {
+      return { status: 'stale', profile: null, requestToken };
     }
-    if (!data.ok) return { status: 'unavailable', profile: null };
-    return { status: 'ok', profile: data.profile || null, user: data.user || null };
+    if (res.status === 401) {
+      return { status: 'unauthorized', reason: data.reason || '', followToken: data.followToken || null, profile: null, requestToken };
+    }
+    if (!data.ok) return { status: 'unavailable', profile: null, requestToken };
+    return { status: 'ok', profile: data.profile || null, user: data.user || null, requestToken };
   } catch (e) {
-    return { status: 'unavailable', profile: null };
+    return { status: isCurrentAuthToken(requestToken) ? 'unavailable' : 'stale', profile: null, requestToken };
   }
 }
-async function putDbProfile(profile) {
-  if (!authUser || !authUser.sessionToken) return false;
+async function putDbProfile(profile, requestToken) {
+  const token = requestToken === undefined ? currentAuthToken() : requestToken;
+  if (!token) return false;
   try {
     const res = await fetch('/api/profile', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + authUser.sessionToken,
+        Authorization: 'Bearer ' + token,
         'x-gallery-presence-session': multiSessionId,
       },
       body: JSON.stringify({ profile }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
-      handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+      handleAuthInvalid(data.reason || 'login-required', data.followToken || null, token);
       return false;
     }
     return !!data.ok;
@@ -817,15 +840,18 @@ async function putDbProfile(profile) {
 async function savePersonalSettings() {
   if (!bootStateLoadDone) bootPersonalDirty = true;
   const profile = personalFromState();
-  if (authUser) {
-    saveAccountCache(authUser, profile);
-    if (authUser.sessionToken) await putDbProfile(profile);
+  const user = authUser;
+  const requestToken = currentAuthToken();
+  if (user) {
+    saveAccountCache(user, profile);
+    if (requestToken) await putDbProfile(profile, requestToken);
     return;
   }
   saveLocalPersonal(profile);
 }
 
 async function loadState() {
+  const bootAuthGeneration = authGeneration;
   const local = readJsonKey(LS_KEY);
   // 通信を待つ前に端末側の名前・姿・音量を適用する。初期取得が
   // 遅れても、キャラと街を先に出して操作できるようにするため。
@@ -878,28 +904,33 @@ async function loadState() {
   }
 
   const preservePersonal = () => bootPersonalDirty || avatarSettingsOpen;
+  // 起動取得の間にログイン／ログアウトが起きたら、その完了処理が
+  // 名前・姿の正本。古い取得で上書きしたり追従へ落としたりしない。
+  if (bootAuthGeneration !== authGeneration) return;
   if (authUser && authUser.sessionToken) {
     // ログイン中は DB 優先。DB に無ければ今の姿を初回として DB へ移す。
     const db = await fetchDbProfile();
+    if (db.status === 'stale' || bootAuthGeneration !== authGeneration) return;
     if (db.status === 'ok' && db.profile) {
       if (!preservePersonal()) {
         const fromDb = normalizePersonal(db.profile);
         applyPersonal(fromDb.profile);
         saveAccountCache(authUser, fromDb.profile);
-        if (fromDb.filled) await putDbProfile(fromDb.profile);
+        if (fromDb.filled) putDbProfile(fromDb.profile, db.requestToken);
       } else {
         // 読み込み中にキャラメイク等で変えた設定を優先し、DBへ保存する。
         saveAccountCache(authUser, personalFromState());
-        await putDbProfile(personalFromState());
+        putDbProfile(personalFromState(), db.requestToken);
       }
     } else if (db.status === 'ok') {
       const profile = preservePersonal() ? personalFromState() : guestProfile;
       saveAccountCache(authUser, profile);
-      await putDbProfile(profile);
+      putDbProfile(profile, db.requestToken);
     } else if (db.status === 'unauthorized') {
       if (db.reason === 'session-replaced' && db.followToken) {
         // 後勝ちで置き換えられた: 初期化後に追従・録画モードへ入る
         pendingFollowToken = db.followToken;
+        pendingFollowAuthToken = db.requestToken || '';
         const cache = readAccountCache(authUser);
         if (cache && !preservePersonal()) {
           applyPersonal(normalizePersonal(cache).profile);
@@ -933,9 +964,13 @@ function reconcileBootStateLoad() {
   if (!bootPlayable) return;
   if (pendingFollowToken && !followMode.active) {
     const token = pendingFollowToken;
+    const requestToken = pendingFollowAuthToken;
     pendingFollowToken = '';
-    enterFollowMode(token);
-    return;
+    pendingFollowAuthToken = '';
+    if (isCurrentAuthToken(requestToken)) {
+      enterFollowMode(token, requestToken);
+      return;
+    }
   }
   if (avatarSettingsOpen) {
     bootTownRefreshPending = true;
@@ -1055,19 +1090,20 @@ async function saveSharedSpace(kind, id, draft) {
       building: normalizeBuilding(state.rooms[id] && state.rooms[id].building),
     });
   }
+  const requestToken = currentAuthToken();
   try {
     const res = await fetch('/api/state', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + authUser.sessionToken,
+        Authorization: 'Bearer ' + requestToken,
         'x-gallery-presence-session': multiSessionId,
       },
       body: JSON.stringify({ edit: { kind, id, space: draft } }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) {
-      handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+      handleAuthInvalid(data.reason || 'login-required', data.followToken || null, requestToken);
       return false;
     }
     if (!data.ok) {
@@ -8773,11 +8809,15 @@ function pollMultiSoon() {
 async function pollMulti() {
   if (multiInFlight) return;
   multiInFlight = true;
+  const requestAuthToken = followMode.active ? '' : currentAuthToken();
+  const requestFollowToken = followMode.active ? followMode.token : '';
+  const requestAuthGeneration = authGeneration;
+  let staleResponse = false;
   const chatText = followMode.active ? '' : (multiChatQueue.length ? multiChatQueue.shift() : '');
   try {
     const headers = { 'Content-Type': 'application/json' };
-    if (!followMode.active && authUser && authUser.sessionToken) {
-      headers.Authorization = 'Bearer ' + authUser.sessionToken;
+    if (requestAuthToken) {
+      headers.Authorization = 'Bearer ' + requestAuthToken;
     }
     const reqStart = Date.now();
     const resp = await fetch('/api/multi', {
@@ -8785,15 +8825,24 @@ async function pollMulti() {
       headers,
       body: JSON.stringify(multiPayload(Object.assign(
         chatText ? { chatText } : {},
-        followMode.active ? { followToken: followMode.token } : {}))),
+        requestFollowToken ? { followToken: requestFollowToken } : {}))),
     });
     const data = await resp.json().catch(() => null);
+    // ログイン／追従が切り替わっていたら、旧セッションの応答は捨てる。
+    // 特に session-replaced で新しいログインを追従へ落とさない。
+    if (requestAuthGeneration !== authGeneration ||
+        requestFollowToken !== (followMode.active ? followMode.token : '') ||
+        !isCurrentAuthToken(requestAuthToken)) {
+      staleResponse = true;
+      if (chatText && !followMode.active) multiChatQueue.unshift(chatText);
+      return;
+    }
     if (data) updateServerClock(data.serverNow, reqStart);
     if (!resp.ok || !data || !data.ok) throw new Error((data && data.reason) || ('http-' + resp.status));
     multiFailures = 0;
     if (data.auth && data.auth.status) {
       // 後勝ちで置き換えられた等。追従トークンがあれば追従へ移る。
-      handleAuthInvalid(data.auth.status, data.followToken || null);
+      handleAuthInvalid(data.auth.status, data.followToken || null, requestAuthToken);
       return;
     }
     if (followMode.active && data.follow) {
@@ -8823,17 +8872,23 @@ async function pollMulti() {
       chatLog('', '連投制限のため送信できませんでした。少し待ってから送ってください。');
     }
   } catch (e) {
+    if (requestAuthGeneration !== authGeneration) {
+      staleResponse = true;
+      if (chatText && !followMode.active) multiChatQueue.unshift(chatText);
+    } else {
     multiFailures++;
     if (chatText) multiChatQueue.unshift(chatText);
     if (multiFailures === 3) {
       chatLog('', 'マルチユーザー接続が不安定です。再接続を試みています。');
+    }
     }
   } finally {
     multiInFlight = false;
     // 追従中・追従者がいる間だけ約250msへ上げる。通常時は約1秒。
     const fast = followMode.active || multiFollowers > 0;
     const base = document.hidden && !fast ? 5000 : fast ? 250 : 1000;
-    const delay = multiChatQueue.length && !followMode.active ? 300
+    const delay = staleResponse ? 30
+      : multiChatQueue.length && !followMode.active ? 300
       : Math.min(base * Math.pow(1.6, multiFailures), 10000);
     clearTimeout(multiTimer);
     multiTimer = setTimeout(pollMulti, delay);
@@ -8878,8 +8933,9 @@ function updateFollowBar() {
   const toggle = $('btnFollowUi');
   if (toggle) toggle.textContent = followMode.hideUi ? 'UI表示' : 'UIを隠す';
 }
-function enterFollowMode(token) {
+function enterFollowMode(token, requestAuthToken) {
   if (!token) return;
+  if (requestAuthToken !== undefined && !isCurrentAuthToken(requestAuthToken)) return;
   followMode.active = true;
   followMode.token = token;
   followMode.hideUi = false;
@@ -8904,6 +8960,7 @@ function enterFollowMode(token) {
 }
 async function exitFollowMode(message) {
   const token = followMode.token;
+  const exitAuthGeneration = authGeneration;
   followMode.active = false;
   followMode.token = '';
   followMode.hideUi = false;
@@ -8917,7 +8974,10 @@ async function exitFollowMode(message) {
       });
     } catch (e) { /* 期限切れでも失効する */ }
   }
-  applyLocalGuestProfile();
+  // 終了取得の間にログインしていたら、その姿をゲストへ戻さない。
+  if (exitAuthGeneration === authGeneration && !currentAuthToken()) {
+    applyLocalGuestProfile();
+  }
   renderRoomPanel();
   if (message) toast(message, 5200);
   clearTimeout(multiTimer);
@@ -8978,9 +9038,10 @@ function updateFollowInterpolation(dt) {
   camDist += (followMode.targetCamDist - camDist) * t;
   if (player.moving) player.phase += dt * 9;
 }
-function handleAuthInvalid(reason, followToken) {
+function handleAuthInvalid(reason, followToken, requestAuthToken) {
+  if (requestAuthToken !== undefined && !isCurrentAuthToken(requestAuthToken)) return;
   if (reason === 'session-replaced' && followToken) {
-    enterFollowMode(followToken);
+    enterFollowMode(followToken, requestAuthToken);
     return;
   }
   if (reason === 'session-replaced' || reason === 'credentials-changed' ||
@@ -9507,6 +9568,13 @@ let authSessionExpired = false;
 if (authUser) setAuthUser(authUser);
 let pendingAppleCredential = '';
 function setAuthUser(u) {
+  const previousToken = authUser && authUser.sessionToken ? authUser.sessionToken : '';
+  const nextToken = u && u.sessionToken ? u.sessionToken : '';
+  if (previousToken !== nextToken) {
+    authGeneration += 1;
+    pendingFollowToken = '';
+    pendingFollowAuthToken = '';
+  }
   authUser = u;
   writeJsonKey(AUTH_KEY, u);
   $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
@@ -9535,32 +9603,52 @@ function applyLocalGuestProfile() {
   applyVolume();
   refreshPlayerAvatar();
 }
-async function handleAuthSuccess(data) {
-  setAuthUser(Object.assign({}, data.user, { sessionToken: data.sessionToken }));
+function handleAuthSuccess(data) {
+  const user = Object.assign({}, data.user, { sessionToken: data.sessionToken });
+  setAuthUser(user);
   authSessionExpired = false;
+  let profileToSave = null;
   if (data.profile) {
     const fromDb = normalizePersonal(data.profile);
     applyPersonal(fromDb.profile);
-    saveAccountCache(authUser, fromDb.profile);
-    if (fromDb.filled) await putDbProfile(fromDb.profile);
+    saveAccountCache(user, fromDb.profile);
+    if (fromDb.filled) profileToSave = fromDb.profile;
   } else {
     const current = personalFromState();
-    if (authUser.displayName && !current.avatar.nameCustom) {
-      current.avatar.name = authUser.displayName.slice(0, 16);
+    if (user.displayName && !current.avatar.nameCustom) {
+      current.avatar.name = user.displayName.slice(0, 16);
       current.avatar.nameCustom = true;
       applyPersonal(current);
     }
-    saveAccountCache(authUser, current);
-    await putDbProfile(current);
+    saveAccountCache(user, current);
+    profileToSave = current;
   }
+  // 保存済みの名前・姿はこの場で画面へ出す。不足分の補完や初回移行の
+  // 保存完了を待ってから表示・操作可能にしない。
   applyVolume();
   refreshPlayerAvatar();
+  if (avatarSettingsOpen) openAvatarSettings();
   renderRoomPanel();
   clearTimeout(multiTimer);
   pollMulti();
-  if (authUser && authUser.needsHouse) openHouseMap();
+  if (profileToSave) putDbProfile(profileToSave, data.sessionToken);
+  if (user.needsHouse) {
+    const token = data.sessionToken;
+    setTimeout(() => {
+      if (isCurrentAuthToken(token) && authUser && authUser.needsHouse &&
+          !modalIsOpen() && !followMode.active) openHouseMap();
+    }, 0);
+  }
+  return user;
 }
-async function completeLogin(provider, credential) {
+let loginInFlight = null;
+function completeLogin(provider, credential) {
+  if (loginInFlight) return loginInFlight;
+  loginInFlight = completeLoginOnce(provider, credential)
+    .finally(() => { loginInFlight = null; });
+  return loginInFlight;
+}
+async function completeLoginOnce(provider, credential) {
   const claims = decodeJwtPayload(credential);
   if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
   let data = {};
@@ -9573,7 +9661,7 @@ async function completeLogin(provider, credential) {
     data = await res.json().catch(() => ({}));
   } catch (e) { data = {}; }
   if (data.ok && data.sessionToken) {
-    await handleAuthSuccess(data);
+    handleAuthSuccess(data);
   } else if (data.reason === 'no-database') {
     setAuthUser({ provider, name: claims.name || (provider + 'ユーザー'), sub: claims.sub });
     authSessionExpired = true;
@@ -9586,7 +9674,13 @@ async function completeLogin(provider, credential) {
   }
   return true;
 }
-async function completePasswordLogin(loginId, password) {
+function completePasswordLogin(loginId, password) {
+  if (loginInFlight) return loginInFlight;
+  loginInFlight = completePasswordLoginOnce(loginId, password)
+    .finally(() => { loginInFlight = null; });
+  return loginInFlight;
+}
+async function completePasswordLoginOnce(loginId, password) {
   let data = {};
   let status = 0;
   try {
@@ -9599,7 +9693,7 @@ async function completePasswordLogin(loginId, password) {
     data = await res.json().catch(() => ({}));
   } catch (e) { data = {}; }
   if (data.ok && data.sessionToken) {
-    await handleAuthSuccess(data);
+    handleAuthSuccess(data);
     return true;
   }
   toast(status === 429 ? 'ログイン試行が多すぎます。しばらく待ってください'
@@ -9619,6 +9713,7 @@ function disableGoogleAutoSelect() {
 async function logout() {
   const provider = authUser && authUser.provider;
   const token = authUser && authUser.sessionToken;
+  const logoutAuthGeneration = authGeneration;
   if (token) {
     try {
       await fetch('/api/profile', {
@@ -9628,6 +9723,7 @@ async function logout() {
       });
     } catch (e) { /* 届かなくても端末側はログアウトする */ }
   }
+  if (logoutAuthGeneration !== authGeneration) return;
   setAuthUser(null);
   if (provider === 'Google') disableGoogleAutoSelect();
   authSessionExpired = false;
@@ -9653,15 +9749,21 @@ function renderGoogleButton(el, callback) {
   }
 }
 async function authApi(path, body) {
+  const requestToken = currentAuthToken();
   const res = await fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: Object.assign(
-      { Authorization: 'Bearer ' + (authUser && authUser.sessionToken || '') },
+      { Authorization: 'Bearer ' + requestToken },
       body ? { 'Content-Type': 'application/json' } : {}),
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401) handleAuthInvalid(data.reason || 'login-required', data.followToken || null);
+  if (!isCurrentAuthToken(requestToken)) {
+    return { status: 0, data: { ok: false, reason: 'stale-auth', stale: true } };
+  }
+  if (res.status === 401) {
+    handleAuthInvalid(data.reason || 'login-required', data.followToken || null, requestToken);
+  }
   return { status: res.status, data };
 }
 
@@ -10240,7 +10342,7 @@ async function openLogin() {
         password: String(fd.get('password') || ''),
       });
       if (data.ok && data.sessionToken) {
-        await handleAuthSuccess(data);
+        handleAuthSuccess(data);
         closeModal();
         toast('ID・パスワードを連携しました');
       } else {
@@ -10329,6 +10431,7 @@ async function openHouseMap() {
   try {
     data = (await authApi('/api/profile', { action: 'house-map' })).data;
   } catch (e) { data = { ok: false }; }
+  if (data.stale) return;
   if (data.ok && data.myRoomId) {
     setAuthUser(Object.assign({}, authUser,
       { roomId: data.myRoomId, needsHouse: false }));
@@ -10407,6 +10510,7 @@ async function openHouseMap() {
     const result = await authApi('/api/profile', {
       action: 'claim-house', roomId: selected.roomId,
     });
+    if (result.data.stale) return;
     if (result.data.ok) {
       setAuthUser(Object.assign({}, authUser, result.data.user,
         { sessionToken: authUser.sessionToken }));
@@ -10490,7 +10594,7 @@ if (pendingFacebookLogin && pendingFacebookLogin.sessionToken) {
   const fbData = pendingFacebookLogin;
   pendingFacebookLogin = null;
   setTimeout(async () => {
-    await handleAuthSuccess({
+    handleAuthSuccess({
       sessionToken: fbData.sessionToken, user: fbData.user,
       profile: fbData.profile,
     });
@@ -10612,8 +10716,10 @@ window.__galleryPerf = {
   }
   if (pendingFollowToken) {
     const token = pendingFollowToken;
+    const requestToken = pendingFollowAuthToken;
     pendingFollowToken = '';
-    enterFollowMode(token);
+    pendingFollowAuthToken = '';
+    if (isCurrentAuthToken(requestToken)) enterFollowMode(token, requestToken);
   } else if (!bootStateLoadDone && authUser && authUser.sessionToken) {
     // DB側の名前がまだ分からない間は、名前入力で操作を塞がない。
     // 取得後に未設定なら reconcileBootStateLoad が促す。
