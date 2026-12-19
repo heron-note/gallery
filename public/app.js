@@ -69,6 +69,13 @@ function finishBoot() {
   // 透明な覆いを残さない。タイマー待ちの間に重いフレームが入ると
   // 入力を塞ぐため、最初の画面が出た時点で即座に取り除く。
   if (overlay) overlay.remove();
+  // ロード中画面が出ている間は上部のボタンを操作できなくしてある。
+  // 終わったこの時点で外し、その直後から効くようにする。
+  document.body.classList.remove('booting');
+  for (const id of ['topbar', 'placeActions']) {
+    const el = document.getElementById(id);
+    if (el) el.removeAttribute('inert');
+  }
   // 本体が来る前に押された一人称切り替え・キャラメイク・メニューや、
   // 倒したままのスティック・キーをここで引き継ぐ。
   if (typeof applyEarlyInput === 'function') applyEarlyInput();
@@ -174,6 +181,7 @@ function loginSwitchStatsOf(gate) {
     startedToResponseMs: duration(gate.startedAt, gate.responseAt),
     responseToAppliedMs: duration(gate.responseAt, gate.appliedAt),
     responseToAvatarBuiltMs: duration(gate.responseAt, gate.avatarBuiltAt),
+    responseToDialogClosedMs: duration(gate.responseAt, gate.dialogClosedAt),
     responseToPresentedMs: duration(gate.responseAt, gate.presentedAt),
     startedToPresentedMs: duration(gate.startedAt, gate.presentedAt),
     pausedMs: Math.round(gate.totalPausedMs * 10) / 10,
@@ -216,6 +224,7 @@ function beginLoginSwitch(reason) {
     responseAt: 0,
     appliedAt: 0,
     avatarBuiltAt: 0,
+    dialogClosedAt: 0,
     presentedAt: 0,
     presentedBy: '',
     resumedAt: 0,
@@ -463,20 +472,38 @@ function readLocalPersonal(legacyState) {
   return { raw: null, exists: false };
 }
 function saveLocalPersonal(profile) { writeJsonKey(PERSONAL_KEY, profile); }
+function accountCacheKeysOf(user) {
+  const keys = [];
+  if (user && user.accountId) keys.push('account:' + user.accountId);
+  if (user && user.provider && user.sub) {
+    const key = user.provider + ':' + user.sub;
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
 function accountCacheKeyOf(user) {
-  if (user && user.accountId) return 'account:' + user.accountId;
-  return user && user.provider && user.sub ? user.provider + ':' + user.sub : '';
+  return accountCacheKeysOf(user)[0] || '';
+}
+function readAccountCacheByKey(key) {
+  if (!key) return null;
+  const cache = readJsonKey(ACCOUNT_CACHE_KEY);
+  if (!cache || !cache.profile) return null;
+  const keys = Array.isArray(cache.userKeys) && cache.userKeys.length
+    ? cache.userKeys : [cache.userKey];
+  return keys.includes(key) ? cache.profile : null;
 }
 function readAccountCache(user) {
-  const cache = readJsonKey(ACCOUNT_CACHE_KEY);
-  if (cache && cache.userKey && cache.userKey === accountCacheKeyOf(user) && cache.profile) {
-    return cache.profile;
+  for (const key of accountCacheKeysOf(user)) {
+    const profile = readAccountCacheByKey(key);
+    if (profile) return profile;
   }
   return null;
 }
 function saveAccountCache(user, profile) {
-  const userKey = accountCacheKeyOf(user);
-  if (userKey) writeJsonKey(ACCOUNT_CACHE_KEY, { userKey, profile });
+  const userKeys = accountCacheKeysOf(user);
+  if (userKeys.length) {
+    writeJsonKey(ACCOUNT_CACHE_KEY, { userKey: userKeys[0], userKeys, profile });
+  }
 }
 
 const $ = (id) => document.getElementById(id);
@@ -7888,6 +7915,25 @@ function openModal(title, html) {
 function modalStillCurrent(generation) {
   return generation === modalGeneration && modalIsOpen();
 }
+// ログイン用ダイアログの世代。ログインができた時点で、提示待ちや
+// 呼び出し側の後処理を待たずにこのダイアログだけを閉じるために使う。
+// キャラメイクやメニューが開いている場合はそちらを閉じない。
+let loginModalGeneration = 0;
+function closeLoginModalIfCurrent() {
+  if (!loginModalGeneration || !modalStillCurrent(loginModalGeneration)) {
+    return false;
+  }
+  loginModalGeneration = 0;
+  closeModal();
+  return true;
+}
+function showLoginProgress(text) {
+  if (!loginModalGeneration || !modalStillCurrent(loginModalGeneration)) return;
+  const el = $('loginProgress');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('hidden');
+}
 function closeModal() {
   // キャラメイクを閉じる時は、変わった自キャラが街で見えるまで
   // 背景ロードを止める。保存・×・Esc・外側クリックの全経路が
@@ -9863,11 +9909,14 @@ async function handleAuthSuccess(data, gate) {
   setAuthUser(user);
   authSessionExpired = false;
   let profileToSave = null;
-  if (data.profile) {
-    const fromDb = normalizePersonal(data.profile);
+  // DBの保存済みプロフィールが正本。応答に無い場合は、同じ端末の
+  // アカウント用キャッシュがあればゲストの姿よりそちらを使う。
+  const savedProfile = data.profile || readAccountCache(user);
+  if (savedProfile) {
+    const fromDb = normalizePersonal(savedProfile);
     applyPersonal(fromDb.profile);
     saveAccountCache(user, fromDb.profile);
-    if (fromDb.filled) profileToSave = fromDb.profile;
+    if (!data.profile || fromDb.filled) profileToSave = fromDb.profile;
   } else {
     const current = personalFromState();
     if (user.displayName && !current.avatar.nameCustom) {
@@ -9881,13 +9930,36 @@ async function handleAuthSuccess(data, gate) {
   switchGate.appliedAt = performance.now();
   // 保存済みの名前・姿を最優先で画面へ出す。背景ロードは止めたまま、
   // 自キャラの再生成と提示が終わるまで在室確認・補完保存・
-  // 空き家地図を割り込ませない。
+  // 空き家地図を割り込ませない。ただしログイン用ダイアログの終了は
+  // 提示待ちにぶら下げない。ログインできた時点で閉じる。
   applyVolume();
-  refreshPlayerAvatar();
+  try {
+    refreshPlayerAvatar();
+  } catch (e) {
+    // 再生成で失敗しても名前・姿の切り替えとダイアログ終了を
+    // 止めない。次のフレームでもう一度作り直す。
+    console.error('avatar refresh after login failed', e);
+    switchGate.avatarError = String(e && e.message || e);
+    setTimeout(() => { try { refreshPlayerAvatar(); } catch (err) { /* 次の操作で再生成される */ } }, 0);
+  }
   switchGate.avatarBuiltAt = performance.now();
-  if (avatarSettingsOpen) openAvatarSettings();
-  renderRoomPanel();
+  const loginModalCurrent = !!loginModalGeneration &&
+    modalStillCurrent(loginModalGeneration);
+  if (avatarSettingsOpen && !loginModalCurrent) {
+    // キャラメイク中にログインが終わった場合は、開いたまま
+    // 保存済みの名前・姿へ切り替える。
+    try { openAvatarSettings(); } catch (e) { console.error('avatar settings refresh failed', e); }
+  }
+  try { renderRoomPanel(); } catch (e) { console.error('room panel refresh failed', e); }
   restorePlayerView(view);
+  if (loginModalCurrent) {
+    // ログイン用ダイアログがキャラメイク等を置き換えていた場合、
+    // 古い開閉フラグで閉じ方を誤らない。
+    if (avatarSettingsOpen) setAvatarSettingsFocus(false);
+    placeMenuOpen = false;
+    closeLoginModalIfCurrent();
+    switchGate.dialogClosedAt = performance.now();
+  }
   await presentLoginSwitch(switchGate);
   if (isCurrentAuthToken(data.sessionToken)) {
     clearTimeout(multiTimer);
@@ -9910,21 +9982,84 @@ function completeLogin(provider, credential) {
     .finally(() => { loginInFlight = null; });
   return loginInFlight;
 }
-async function completeLoginOnce(provider, credential) {
-  const claims = decodeJwtPayload(credential);
-  if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
-  const gate = beginLoginSwitch(provider + '-login');
-  let data = {};
+// ログイン応答を無期限に待たない。返らない場合はダイアログに
+// 理由を出して再試行できる形にし、姿もログイン前へ戻す。
+async function fetchLogin(body) {
+  const controller = typeof AbortController !== 'undefined'
+    ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), 15000) : 0;
   try {
     const res = await fetch('/api/profile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'login', provider, credential }),
+      body: JSON.stringify(body),
+      ...(controller ? { signal: controller.signal } : {}),
     });
-    data = await res.json().catch(() => ({}));
-  } catch (e) { data = {}; }
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  } catch (e) {
+    return { status: 0, data: { ok: false,
+      reason: e && e.name === 'AbortError' ? 'timeout' : 'network' } };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+async function completeLoginOnce(provider, credential) {
+  const claims = decodeJwtPayload(credential);
+  if (!claims) {
+    showLoginProgress(provider + 'ログインに失敗しました。もう一度お試しください。');
+    toast(provider + 'ログインに失敗しました');
+    return false;
+  }
+  const gate = beginLoginSwitch(provider + '-login');
+  showLoginProgress(provider + 'でログインしています…');
+  // 同じ端末で前にログインした姿がキャッシュにあれば、サーバー応答を
+  // 待たずに自キャラへ切り替える。認証自体はサーバー応答で確定し、
+  // 失敗したらログイン前の姿へ戻す。
+  const profileBefore = personalFromState();
+  const viewBefore = snapshotPlayerView();
+  const cached = claims.sub
+    ? readAccountCacheByKey(provider + ':' + claims.sub) : null;
+  let optimistic = false;
+  if (cached) {
+    try {
+      applyPersonal(normalizePersonal(cached).profile);
+      applyVolume();
+      refreshPlayerAvatar();
+      restorePlayerView(viewBefore);
+      optimistic = true;
+      gate.optimisticAt = performance.now();
+    } catch (e) { console.error('cached avatar apply failed', e); }
+  }
+  const revertOptimistic = () => {
+    if (!optimistic) return;
+    try {
+      applyPersonal(profileBefore);
+      applyVolume();
+      refreshPlayerAvatar();
+      restorePlayerView(viewBefore);
+    } catch (e) { console.error('avatar revert failed', e); }
+    optimistic = false;
+  };
+  const { data } = await fetchLogin({ action: 'login', provider, credential });
   if (data.ok && data.sessionToken) {
-    await handleAuthSuccess(data, gate);
+    try {
+      await handleAuthSuccess(data, gate);
+    } catch (e) {
+      // セッションが発行できているのに画面側の後処理で失敗しても、
+      // ダイアログを残さない。
+      console.error('login success handling failed', e);
+      if (authUser && authUser.sessionToken) {
+        closeLoginModalIfCurrent();
+        cancelLoginSwitch(gate, 'presented');
+        return true;
+      }
+      revertOptimistic();
+      cancelLoginSwitch(gate, 'failed');
+      showLoginProgress(provider + 'ログインに失敗しました。もう一度お試しください。');
+      toast(provider + 'ログインに失敗しました');
+      return false;
+    }
   } else if (data.reason === 'no-database') {
     ensureLoginSwitchPaused(gate);
     const view = snapshotPlayerView();
@@ -9932,14 +10067,22 @@ async function completeLoginOnce(provider, credential) {
     authSessionExpired = true;
     gate.appliedAt = performance.now();
     applyVolume();
-    refreshPlayerAvatar();
+    try { refreshPlayerAvatar(); } catch (e) { console.error('avatar refresh failed', e); }
     gate.avatarBuiltAt = performance.now();
     restorePlayerView(view);
+    closeLoginModalIfCurrent();
+    gate.dialogClosedAt = performance.now();
     await presentLoginSwitch(gate);
   } else {
+    revertOptimistic();
     cancelLoginSwitch(gate, 'failed');
-    toast(data.reason === 'account-banned'
-      ? 'このアカウントはBANされています' : provider + 'ログインに失敗しました');
+    const message = data.reason === 'account-banned'
+      ? 'このアカウントはBANされています'
+      : data.reason === 'timeout'
+        ? provider + 'ログインの応答が返りませんでした。もう一度お試しください。'
+        : provider + 'ログインに失敗しました。もう一度お試しください。';
+    showLoginProgress(message);
+    toast(message);
     return false;
   }
   return true;
@@ -9952,24 +10095,30 @@ function completePasswordLogin(loginId, password) {
 }
 async function completePasswordLoginOnce(loginId, password) {
   const gate = beginLoginSwitch('password-login');
-  let data = {};
-  let status = 0;
-  try {
-    const res = await fetch('/api/profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'login-password', loginId, password }),
-    });
-    status = res.status;
-    data = await res.json().catch(() => ({}));
-  } catch (e) { data = {}; }
+  showLoginProgress('ログインしています…');
+  const { status, data } = await fetchLogin(
+    { action: 'login-password', loginId, password });
   if (data.ok && data.sessionToken) {
-    await handleAuthSuccess(data, gate);
-    return true;
+    try {
+      await handleAuthSuccess(data, gate);
+      return true;
+    } catch (e) {
+      console.error('login success handling failed', e);
+      if (authUser && authUser.sessionToken) {
+        closeLoginModalIfCurrent();
+        cancelLoginSwitch(gate, 'presented');
+        return true;
+      }
+    }
   }
   cancelLoginSwitch(gate, 'failed');
-  toast(status === 429 ? 'ログイン試行が多すぎます。しばらく待ってください'
-    : 'IDまたはパスワードが違います');
+  const message = status === 429
+    ? 'ログイン試行が多すぎます。しばらく待ってください'
+    : data.reason === 'timeout'
+      ? 'ログインの応答が返りませんでした。もう一度お試しください。'
+      : 'IDまたはパスワードが違います';
+  showLoginProgress(message);
+  toast(message);
   return false;
 }
 function disableGoogleAutoSelect() {
@@ -10513,6 +10662,10 @@ async function loadAuditLog(page) {
 /* ---- ログイン画面 ---- */
 async function openLogin() {
   placeMenuOpen = false;
+  // ログイン画面がキャラメイク等を置き換える場合は、古い開閉フラグを
+  // 残さない。ログイン完了時に閉じる対象を取り違えないため。
+  if (avatarSettingsOpen) setAvatarSettingsFocus(false);
+  loginModalGeneration = 0;
   if (followMode.active) {
     openModal('追従中',
       '<p>別の端末でログインしたため、この端末は追従・録画モードです。</p>' +
@@ -10565,7 +10718,9 @@ async function openLogin() {
         '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
         '<div class="btn-row"><button type="submit" class="btn primary">連携して家の権限を使う</button></div></form>';
     }
+    html += '<p class="muted hidden" id="loginProgress" role="status"></p>';
     const generation = openModal('ログイン中', html);
+    loginModalGeneration = generation;
     const admin = $('btnAccountAdmin');
     if (admin) admin.addEventListener('click', openAccountAdmin);
     const pick = $('btnPickHouse');
@@ -10630,8 +10785,9 @@ async function openLogin() {
         password: String(fd.get('password') || ''),
       });
       if (data.ok && data.sessionToken) {
+        showLoginProgress('連携しています…');
         await handleAuthSuccess(data, gate);
-        if (modalStillCurrent(generation)) closeModal();
+        closeLoginModalIfCurrent();
         toast('ID・パスワードを連携しました');
       } else {
         cancelLoginSwitch(gate, 'failed');
@@ -10661,14 +10817,16 @@ async function openLogin() {
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
     '<div id="loginOtherMethods">' +
     '<p class="muted">ほかのログイン方法を読み込んでいます…</p></div>' +
+    '<p class="muted hidden" id="loginProgress" role="status"></p>' +
     '<p class="muted"><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
     '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>');
+  loginModalGeneration = generation;
   $('passwordLoginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     if (await completePasswordLogin(
       String(fd.get('loginId') || '').trim(), String(fd.get('password') || ''))) {
-      if (modalStillCurrent(generation)) closeModal();
+      closeLoginModalIfCurrent();
       toast('ログインしました');
       if (!modalIsOpen() && !state.avatar.nameCustom &&
           !(authUser && authUser.needsHouse)) openNamePrompt();
@@ -10693,7 +10851,7 @@ async function openLogin() {
   if (cfg.googleClientId) {
     renderGoogleButton($('googleBtn'), async (resp) => {
       if (await completeLogin('Google', resp.credential)) {
-        if (modalStillCurrent(generation)) closeModal();
+        closeLoginModalIfCurrent();
         toast('Googleでログインしました');
         if (!modalIsOpen() && !state.avatar.nameCustom &&
             !(authUser && authUser.needsHouse)) openNamePrompt();

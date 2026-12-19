@@ -6,7 +6,7 @@
 <title>展示室</title>
 <meta name="description" content="歩き回れる3D展示室。中央公園と通りに家が並び、家の中が展示室になります。">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23e07856'/%3E%3Crect x='24' y='24' width='52' height='52' rx='8' fill='none' stroke='white' stroke-width='8'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/style.css?v=20261219-switch1">
+<link rel="stylesheet" href="/style.css?v=20261219-login2">
 <script type="importmap">
 {"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
 </script>
@@ -28,9 +28,12 @@ transition:width .3s ease}
 #bootRetry{margin-top:12px;padding:10px 22px;border:0;border-radius:999px;background:#e07856;color:#fff;
 font:inherit;font-weight:800;cursor:pointer;pointer-events:auto}
 #bootRetry.hidden{display:none}
+/* ロード中画面が出ている間、上部のボタンは操作できない。
+   終わった時点で finishBoot が外し、その直後から効く。 */
+body.booting #topbar,body.booting #placeActions{pointer-events:none;opacity:.55}
 </style>
 </head>
-<body>
+<body class="booting">
 <div id="scene" aria-label="3D展示室"></div>
 <div id="bootOverlay" role="status" aria-live="polite">
   <div class="boot-card">
@@ -45,7 +48,7 @@ font:inherit;font-weight:800;cursor:pointer;pointer-events:auto}
 <div id="loadChip" class="hidden" role="status" aria-live="polite"></div>
 <div id="bubbles"></div>
 
-<header id="topbar">
+<header id="topbar" inert>
   <div class="brand"><span class="brand-text">展示室</span></div>
   <div class="spacer"></div>
   <button class="icon-btn" id="btnMyHome" title="自分の家へ" aria-label="自分の家へ移動"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 9-8 9 8"/><path d="M5 10v11h14V10"/><path d="M10 21v-6h4v6"/></svg></button>
@@ -72,7 +75,7 @@ font:inherit;font-weight:800;cursor:pointer;pointer-events:auto}
   <div id="placeTitle">中央公園</div>
   <div id="placeSub"></div>
 </div>
-<div id="placeActions">
+<div id="placeActions" inert>
   <button id="btnPlaceMenu" type="button" title="家一覧・移動・展示などのメニュー">メニュー</button>
   <button id="btnPlaceSettings" type="button" class="hidden" title="展示・BGM・看板・家具などの設定">設定</button>
 </div>
@@ -109,6 +112,6 @@ font:inherit;font-weight:800;cursor:pointer;pointer-events:auto}
 </div>
 
 <audio id="bgmAudio" preload="none"></audio>
-<script type="module" src="/boot.js?v=20261219-switch1"></script>
+<script type="module" src="/boot.js?v=20261219-login2"></script>
 </body>
 </html>

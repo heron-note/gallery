@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const profileApi = readFileSync(new URL('../api/profile.js', import.meta.url), 'utf8');
 
 function segment(start, end) {
   const from = app.indexOf(start);
@@ -92,11 +93,21 @@ function segment(start, end) {
     '保存済みの姿を表示してから裏側で保存する');
   assert.ok(!success.includes('await putDbProfile'),
     'ログイン完了を保存取得で待たせない');
-  assert.ok(success.includes('if (avatarSettingsOpen) openAvatarSettings();'),
+  assert.ok(success.includes('avatarSettingsOpen && !loginModalCurrent'),
     'キャラメイク中でも保存済みの姿へ切り替える');
   assert.ok(success.includes('setTimeout(() => {') &&
     success.includes('!modalIsOpen()') && success.includes('openHouseMap();'),
     '空き家地図はログイン画面を閉じた後に開く');
+  // ログインできた時点でログイン用ダイアログを閉じる。提示待ち
+  // (2フレーム) に終了をぶら下げない。
+  const closeDialog = success.indexOf('closeLoginModalIfCurrent();');
+  const present = success.indexOf('await presentLoginSwitch(switchGate);');
+  assert.ok(closeDialog >= 0 && present > closeDialog,
+    'ダイアログ終了は提示待ちより前');
+  assert.ok(success.includes('readAccountCache(user)'),
+    '応答にプロフィールが無ければアカウント用キャッシュを使う');
+  assert.ok(success.includes('avatarSettingsOpen && !loginModalCurrent'),
+    'キャラメイク中は閉じずに切り替え、ログイン画面は閉じる');
 }
 
 // 同じログイン操作の重複コールバックでセッションを二重発行しない。
@@ -147,17 +158,31 @@ function segment(start, end) {
   const google = segment('async function completeLoginOnce(provider, credential) {',
     'function completePasswordLogin');
   assert.ok(google.indexOf("beginLoginSwitch(provider + '-login')") <
-    google.indexOf("fetch('/api/profile'"),
+    google.indexOf('await fetchLogin('),
     'Googleログイン応答前から背景ロードを止める');
   assert.ok(google.includes('await handleAuthSuccess(data, gate);'));
   assert.ok(google.includes("cancelLoginSwitch(gate, 'failed');"),
     'ログイン失敗時は背景ロードを再開する');
+  // 応答待ちの間、ダイアログに進捗を出し、同じ端末のキャッシュが
+  // あれば自キャラへ先に切り替える。失敗したら戻す。
+  assert.ok(google.includes("showLoginProgress(provider + 'でログインしています…')"));
+  assert.ok(google.includes("readAccountCacheByKey(provider + ':' + claims.sub)"),
+    'キャッシュは provider:sub でも引ける');
+  assert.ok(google.includes('revertOptimistic();'),
+    'ログイン失敗時は先行切り替えを戻す');
+  assert.ok(app.includes("setTimeout(() => controller.abort(), 15000)"),
+    'ログイン応答を無期限に待たない');
+  assert.ok(app.includes('loginModalGeneration = generation;'),
+    'ログイン用ダイアログの世代を記録する');
+  assert.ok(profileApi.includes('await Promise.all([') &&
+    profileApi.includes('store.getProfile(userKey)'),
+    'サーバー側もセッション発行とプロフィール取得を直列に待たない');
 
   const password = segment(
     'async function completePasswordLoginOnce(loginId, password) {',
     'function disableGoogleAutoSelect');
   assert.ok(password.indexOf("beginLoginSwitch('password-login')") <
-    password.indexOf("fetch('/api/profile'"));
+    password.indexOf('await fetchLogin('));
   assert.ok(password.includes('await handleAuthSuccess(data, gate);'));
   assert.ok(password.includes("cancelLoginSwitch(gate, 'failed');"));
 

@@ -15,27 +15,38 @@ function segment(source, start, end) {
   return source.slice(from, to);
 }
 
-// ロード表示は入力を塞ぐ覆いにしない。再読み込みだけ押せる。
+// ロード中画面が出ている間、上部のボタンは操作できない。
+// 終わった時点で外し、その直後から効く。再読み込みだけ押せる。
 {
   const overlay = segment(index, '#bootOverlay{', '.boot-card{');
   assert.ok(overlay.includes('background:transparent'));
   assert.ok(overlay.includes('pointer-events:none'));
   assert.ok(index.includes('#bootRetry{') &&
     index.includes('pointer-events:auto'));
+  assert.ok(index.includes('<body class="booting">'));
+  assert.ok(index.includes('<header id="topbar" inert>'),
+    'ロード中は上部ボタンを inert にする');
+  assert.ok(index.includes('<div id="placeActions" inert>'));
+  assert.ok(index.includes(
+    'body.booting #topbar,body.booting #placeActions{pointer-events:none'),
+    'ロード中は上部ボタンへポインタが届かない');
+  const finish = segment(app, 'function finishBoot() {', 'let loadChipTimer');
+  assert.ok(finish.includes("document.body.classList.remove('booting')"));
+  assert.ok(finish.includes("el.removeAttribute('inert')"),
+    'ロード終了時点で上部ボタンを有効に戻す');
+  assert.ok(finish.indexOf("removeAttribute('inert')") <
+    finish.indexOf('applyEarlyInput()'));
 }
 
-// 本体が来る前の操作を boot.js で受け付ける。
+// 本体が来る前の移動・視点・キーは boot.js で受け付ける。
+// 上部ボタンはロード中画面の間は受け付けない。
 {
-  for (const id of [
-    'btnCamera', 'btnAvatar', 'btnPlaceMenu', 'btnMove', 'btnMyHome',
-  ]) {
-    assert.ok(boot.includes("'" + id + "'"), id + ' を起動前に受け付ける');
-  }
+  assert.ok(!boot.includes('EARLY_ACTION_IDS'),
+    '上部ボタンはロード中に受け付けない');
   assert.ok(boot.includes("bindEarlyJoystick('joystick', 'stick')"));
   assert.ok(boot.includes("bindEarlyJoystick('viewJoystick', 'viewStick')"));
   assert.ok(boot.includes("earlyInput.actions.push('btnCamera')"),
     'Vキーも起動前に受け付ける');
-  assert.ok(boot.includes('early-pressed'), '押したことが見た目にも分かる');
 }
 
 // 最初の画面が出たら覆いを即座に外し、起動前の操作を引き継ぐ。
