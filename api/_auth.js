@@ -111,7 +111,16 @@ const jwksCache = new Map();
 async function fetchJwks(url, force) {
   const cached = jwksCache.get(url);
   if (!force && cached && Date.now() - cached.fetchedAt < 3600 * 1000) return cached.keys;
-  const res = await fetch(url);
+  const controller = typeof AbortController !== 'undefined'
+    ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), 5000) : 0;
+  let res;
+  try {
+    res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   if (!res.ok) throw new Error('jwks-fetch-failed');
   const data = await res.json();
   const keys = Array.isArray(data.keys) ? data.keys : [];

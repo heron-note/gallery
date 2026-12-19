@@ -23,14 +23,20 @@ import {
 } from './_auth.js';
 
 async function loginSuccess(store, res, { userKey, superuser, account, provider, name, sub }) {
-  const sessionToken = await issueSession(store, {
-    userKey, superuser, accountId: account ? account.accountId : null,
-  });
-  if (account) await store.touchLastLogin(account.accountId);
+  // セッション発行・プロフィール取得・最終ログイン記録は互いに
+  // 依存しない。直列に待つとログイン応答が遅れ、画面では
+  // 「ログインできたのに切り替わらない」ように見えるため並行する。
+  const [sessionToken, profile] = await Promise.all([
+    issueSession(store, {
+      userKey, superuser, accountId: account ? account.accountId : null,
+    }),
+    store.getProfile(userKey),
+    account ? store.touchLastLogin(account.accountId).catch(() => {}) : null,
+  ]);
   send(res, 200, {
     ok: true, sessionToken,
     user: publicUser({ provider, name, sub, superuser, account }),
-    profile: sanitizeProfile(await store.getProfile(userKey)),
+    profile: sanitizeProfile(profile),
   });
 }
 
