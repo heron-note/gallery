@@ -77,12 +77,13 @@ function finishBoot() {
 let loadChipTimer = 0;
 let loadChipAt = 0;
 let loadChipText = '';
-function updateLoadChip() {
+function updateLoadChip(force) {
   const chip = document.getElementById('loadChip');
   if (!chip) return;
   const now = performance.now();
   // 登録・完了のたびにDOMを触らない。表示は最大でも4回/秒。
-  if (now - loadChipAt < 250) {
+  // ログイン切り替えの停止・再開だけは即座に表示へ反映する。
+  if (!force && now - loadChipAt < 250) {
     clearTimeout(loadChipTimer);
     loadChipTimer = setTimeout(updateLoadChip, 260);
     return;
@@ -136,6 +137,184 @@ function modalIsOpen() {
 }
 const nextFrame = () => new Promise((resolve) =>
   requestAnimationFrame(() => resolve()));
+
+// 自キャラの名前・姿や操作可否が切り替わる場面では、背景の順次
+// ロードを一旦止め、切り替えを最優先する。切り替えが画面へ出る
+// まで再開しない。ログイン用に作ったゲートを、ログアウト・
+// 追従の突入／終了・キャラメイクを閉じる時などにも共用する。
+// 入力そのものは止めないため、移動・視点・メニュー操作は効く。
+let loginSwitchGate = null;
+let loginSwitchSeq = 0;
+let lastLoginSwitchStats = null;
+function loginLoadPaused() {
+  return !!(loginSwitchGate && loginSwitchGate.pauseHeld);
+}
+function loginQueueSnapshot() {
+  return {
+    pending: assetQueue.pending.size,
+    active: assetQueue.active.size,
+    completed: assetQueue.stats.completed,
+    failed: assetQueue.stats.failed,
+    turns: assetQueue.stats.turns,
+    pausedTurns: assetQueue.stats.pausedTurns,
+    deferredFinishes: assetQueue.summary().deferredFinishes,
+    paused: assetQueue.paused,
+  };
+}
+function loginSwitchStatsOf(gate) {
+  if (!gate) return null;
+  const duration = (from, to) => from && to
+    ? Math.round((to - from) * 10) / 10 : null;
+  return {
+    id: gate.id,
+    reason: gate.reason,
+    outcome: gate.outcome || null,
+    pauseTimedOut: !!gate.pauseTimedOut,
+    presentedBy: gate.presentedBy || null,
+    startedToResponseMs: duration(gate.startedAt, gate.responseAt),
+    responseToAppliedMs: duration(gate.responseAt, gate.appliedAt),
+    responseToAvatarBuiltMs: duration(gate.responseAt, gate.avatarBuiltAt),
+    responseToPresentedMs: duration(gate.responseAt, gate.presentedAt),
+    startedToPresentedMs: duration(gate.startedAt, gate.presentedAt),
+    pausedMs: Math.round(gate.totalPausedMs * 10) / 10,
+    queueAtPause: gate.queueAtPause,
+    queueAtResume: gate.queueAtResume,
+  };
+}
+function holdLoginSwitchPause(gate) {
+  if (gate.pauseHeld) return;
+  assetQueue.pause();
+  gate.pauseHeld = true;
+  gate.pauseStartedAt = performance.now();
+  if (!gate.pausedAt) gate.pausedAt = gate.pauseStartedAt;
+  if (!gate.queueAtPause) gate.queueAtPause = loginQueueSnapshot();
+  updateLoadChip(true);
+}
+function releaseLoginSwitchPause(gate) {
+  if (!gate.pauseHeld) return;
+  const now = performance.now();
+  gate.totalPausedMs += now - gate.pauseStartedAt;
+  gate.pauseHeld = false;
+  assetQueue.resume();
+  gate.resumedAt = now;
+  gate.queueAtResume = loginQueueSnapshot();
+  updateLoadChip(true);
+}
+function beginLoginSwitch(reason) {
+  if (loginSwitchGate && !loginSwitchGate.finishedAt) {
+    return loginSwitchGate;
+  }
+  const gate = {
+    id: ++loginSwitchSeq,
+    reason,
+    startedAt: performance.now(),
+    pausedAt: 0,
+    pauseStartedAt: 0,
+    pauseHeld: false,
+    pauseTimedOut: false,
+    totalPausedMs: 0,
+    responseAt: 0,
+    appliedAt: 0,
+    avatarBuiltAt: 0,
+    presentedAt: 0,
+    presentedBy: '',
+    resumedAt: 0,
+    finishedAt: 0,
+    outcome: '',
+    queueAtPause: null,
+    queueAtResume: null,
+    watchdog: 0,
+  };
+  loginSwitchGate = gate;
+  holdLoginSwitchPause(gate);
+  // 応答待ちを挟む切り替え (ログイン・ログアウト) で応答自体が
+  // 長く返らない間は、街の読み込みを無期限に止めない。応答が
+  // 来たら切り替え前に改めて止める。即時切り替えは提示時に
+  // ensureLoginSwitchPaused でこの見張りを解除する。
+  gate.watchdog = setTimeout(() => {
+    if (loginSwitchGate !== gate || gate.responseAt || gate.finishedAt) return;
+    gate.pauseTimedOut = true;
+    releaseLoginSwitchPause(gate);
+  }, 6000);
+  return gate;
+}
+function ensureLoginSwitchPaused(gate) {
+  clearTimeout(gate.watchdog);
+  if (!gate.responseAt) gate.responseAt = performance.now();
+  holdLoginSwitchPause(gate);
+}
+function cancelLoginSwitch(gate, outcome) {
+  if (!gate || gate.finishedAt) return;
+  clearTimeout(gate.watchdog);
+  gate.outcome = outcome || 'cancelled';
+  gate.finishedAt = performance.now();
+  releaseLoginSwitchPause(gate);
+  lastLoginSwitchStats = loginSwitchStatsOf(gate);
+  if (loginSwitchGate === gate) loginSwitchGate = null;
+}
+async function presentLoginSwitch(gate) {
+  ensureLoginSwitchPaused(gate);
+  // 自キャラを作り直しただけでは画面へ出ていない。2フレーム待って
+  // 描画が提示される順序を確保してから背景ロードを再開する。
+  // 非表示タブ等でフレームが来ない場合も操作を塞がないよう上限を持つ。
+  gate.presentedBy = await Promise.race([
+    nextFrame().then(nextFrame).then(() => 'frames'),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 750)),
+  ]);
+  gate.presentedAt = performance.now();
+  gate.outcome = 'presented';
+  gate.finishedAt = gate.presentedAt;
+  // 再開時は現在位置から近いものを先にし、操作直後の短い間は
+  // 入力と提示を優先してから通常の順次ロードへ戻す。
+  assetQueue.reprioritize((task) => task.position
+    ? Math.hypot(player.pos.x - task.position.x,
+        player.pos.z - task.position.z)
+    : Infinity);
+  operationPriorityUntil = Math.max(
+    operationPriorityUntil, performance.now() + 180);
+  releaseLoginSwitchPause(gate);
+  lastLoginSwitchStats = loginSwitchStatsOf(gate);
+  if (loginSwitchGate === gate) loginSwitchGate = null;
+  if (bootTownRefreshPending && bootStateLoadDone && !avatarSettingsOpen) {
+    setTimeout(() => {
+      if (!loginLoadPaused() && bootTownRefreshPending && bootStateLoadDone &&
+          !avatarSettingsOpen) {
+        bootTownRefreshPending = false;
+        reconcileBootStateLoad();
+      }
+    }, 220);
+  }
+}
+// ログイン以外の切り替えから使う汎用名。実体は同じゲートで、
+// 重なった切り替えは最新の姿・操作可否が提示されるまで停止を保つ。
+const beginSwitchGate = beginLoginSwitch;
+const presentSwitchGate = presentLoginSwitch;
+function snapshotPlayerView() {
+  return {
+    pos: player.pos.clone(),
+    yaw: player.yaw,
+    buildingFloor: player.buildingFloor,
+    firstPerson: player.firstPerson,
+    camYaw,
+    camPitch,
+    camDist,
+  };
+}
+function restorePlayerView(snapshot) {
+  if (!snapshot) return;
+  player.pos.copy(snapshot.pos);
+  player.yaw = snapshot.yaw;
+  player.buildingFloor = snapshot.buildingFloor;
+  player.firstPerson = snapshot.firstPerson;
+  camYaw = snapshot.camYaw;
+  camPitch = snapshot.camPitch;
+  camDist = snapshot.camDist;
+  if (player.avatar) {
+    player.avatar.position.copy(player.pos);
+    player.avatar.rotation.y = player.yaw;
+    player.avatar.visible = !player.firstPerson;
+  }
+}
 setBootProgress(18, '空と街の骨組みを用意しています…');
 
 /* ============================================================
@@ -961,6 +1140,10 @@ async function loadState() {
 }
 
 function reconcileBootStateLoad() {
+  if (loginLoadPaused()) {
+    bootTownRefreshPending = true;
+    return;
+  }
   if (!bootPlayable) return;
   if (pendingFollowToken && !followMode.active) {
     const token = pendingFollowToken;
@@ -977,6 +1160,9 @@ function reconcileBootStateLoad() {
     return;
   }
   bootTownRefreshPending = false;
+  // 取得できた自分の姿への差し替えも切り替えとして扱い、背景の
+  // 順次ロードを止めてから出す。提示が終わるまで再開しない。
+  const gate = beginSwitchGate('boot-state-present');
   // 先に操作を始めていても、位置・向き・視点は保ったまま
   // 取得できた街・家・自分の姿へ差し替える。
   const pos = player.pos.clone();
@@ -996,6 +1182,7 @@ function reconcileBootStateLoad() {
   locationInfo = detectLocation();
   renderRoomPanel();
   updateBgmForLocation();
+  presentSwitchGate(gate);
   if (!state.avatar.nameCustom && !modalIsOpen() && !followMode.active) {
     openNamePrompt();
   } else if (authSessionExpired && !modalIsOpen()) {
@@ -1521,7 +1708,7 @@ function* buildPrecipitation() {
   snowPoints = makePrecipitation(QUALITY.snowCount, 665544, 0.24, '#ffffff', 0.95);
 }
 function queueSkyDetail(priority) {
-  if (starPoints || skyDetailQueued) return;
+  if (loginLoadPaused() || starPoints || skyDetailQueued) return;
   skyDetailQueued = true;
   queueAsset({
     id: 'sky:detail:build', manifestId: 'sky:detail',
@@ -4486,6 +4673,7 @@ function queueTownInterior(plot, distance) {
 // 近くなったセル・室内を優先し、遠くなった未開始は取り消し、
 // 詳細は簡略表示へ戻してキャッシュを空ける。
 function queueNearTownDetails() {
+  if (loginLoadPaused()) return;
   for (const item of pendingTownDetails) {
     if (item.done || item.queued) continue;
     const near = item.nearCheck ? item.nearCheck(player.pos)
@@ -4512,7 +4700,7 @@ function queueNearTownDetails() {
   pendingTownDetails = pendingTownDetails.filter((item) => !item.done);
 }
 function updateTownInteriors(force) {
-  if (!townGroup) return;
+  if (loginLoadPaused() || !townGroup) return;
   const now = performance.now();
   if (!force && now - townInteriorCheckAt < 600) return;
   townInteriorCheckAt = now;
@@ -6446,6 +6634,7 @@ const npcs = NPC_DEFS.map((def, i) => {
     target: null, wait: Math.random() * 3, phase: 0, yaw: Math.PI, greetAt: 0, lineIndex: 0, bubbleUntil: 0 };
 });
 function queueNpcs() {
+  if (loginLoadPaused()) return;
   npcs.forEach((npc, i) => {
     if (npc.built || npc.queued) return;
     const dist = npc.pos.distanceTo(player.pos);
@@ -6750,6 +6939,7 @@ const walkers = WALKER_DEFS.map((def) => ({
   bubbleHeight: 1.35,
 }));
 function queueWalkers() {
+  if (loginLoadPaused()) return;
   walkers.forEach((walker, i) => {
     if (walker.built || walker.queued) return;
     const dist = walker.pos.distanceTo(player.pos);
@@ -7699,6 +7889,13 @@ function modalStillCurrent(generation) {
   return generation === modalGeneration && modalIsOpen();
 }
 function closeModal() {
+  // キャラメイクを閉じる時は、変わった自キャラが街で見えるまで
+  // 背景ロードを止める。保存・×・Esc・外側クリックの全経路が
+  // ここを通る。既に別の切り替えゲートが止めている間はそちらが
+  // 提示まで保つため、二重に始めない。起動状態の差し替えが
+  // 残っていれば、提示後の再開時に回す (presentSwitchGate)。
+  const gate = avatarSettingsOpen && !loginSwitchGate
+    ? beginSwitchGate('avatar-settings-close') : null;
   modalGeneration += 1;
   placeMenuOpen = false;
   if (avatarSettingsOpen) setAvatarSettingsFocus(false);
@@ -7706,10 +7903,12 @@ function closeModal() {
   $('modalBody').innerHTML = '';
   stopAvatarPreview();
   assetQueue.cancelWhere((task) => task.id.startsWith('avatar-thumb:'));
-  if (bootTownRefreshPending && bootStateLoadDone) {
+  if (bootTownRefreshPending && bootStateLoadDone && !loginLoadPaused()) {
     bootTownRefreshPending = false;
     reconcileBootStateLoad();
   }
+  if (gate) return presentSwitchGate(gate);
+  return undefined;
 }
 $('modalClose').addEventListener('click', closeModal);
 $('modalOverlay').addEventListener('click', (e) => { if (e.target === $('modalOverlay')) closeModal(); });
@@ -8681,12 +8880,15 @@ function openNamePrompt() {
     e.preventDefault();
     const name = String(input.value || '').trim().slice(0, 16);
     if (!name) { toast('名前を入力してください'); input.focus(); return; }
+    // 名前の切り替えが頭上に出るまで背景ロードを止める。
+    const gate = beginSwitchGate('name-prompt');
     state.avatar.name = name;
     state.avatar.nameCustom = true;
     refreshPlayerAvatar();
     saveState(true);
     closeModal();
     toast('名前を設定しました');
+    presentSwitchGate(gate);
   });
   $('namePromptGuest').addEventListener('click', closeModal);
   setTimeout(() => input.focus(), 60);
@@ -8807,6 +9009,11 @@ function pollMultiSoon() {
   setTimeout(() => { pollMulti(); }, 30);
 }
 async function pollMulti() {
+  if (loginLoadPaused()) {
+    clearTimeout(multiTimer);
+    multiTimer = setTimeout(pollMulti, 220);
+    return;
+  }
   if (multiInFlight) return;
   multiInFlight = true;
   const requestAuthToken = followMode.active ? '' : currentAuthToken();
@@ -8828,6 +9035,12 @@ async function pollMulti() {
         requestFollowToken ? { followToken: requestFollowToken } : {}))),
     });
     const data = await resp.json().catch(() => null);
+    if (loginLoadPaused()) {
+      // ログイン切り替え中は他ユーザーの生成等を割り込ませない。
+      staleResponse = true;
+      if (chatText && !followMode.active) multiChatQueue.unshift(chatText);
+      return;
+    }
     // ログイン／追従が切り替わっていたら、旧セッションの応答は捨てる。
     // 特に session-replaced で新しいログインを追従へ落とさない。
     if (requestAuthGeneration !== authGeneration ||
@@ -8887,7 +9100,8 @@ async function pollMulti() {
     // 追従中・追従者がいる間だけ約250msへ上げる。通常時は約1秒。
     const fast = followMode.active || multiFollowers > 0;
     const base = document.hidden && !fast ? 5000 : fast ? 250 : 1000;
-    const delay = staleResponse ? 30
+    const delay = loginLoadPaused() ? 220
+      : staleResponse ? 30
       : multiChatQueue.length && !followMode.active ? 300
       : Math.min(base * Math.pow(1.6, multiFailures), 10000);
     clearTimeout(multiTimer);
@@ -8933,9 +9147,13 @@ function updateFollowBar() {
   const toggle = $('btnFollowUi');
   if (toggle) toggle.textContent = followMode.hideUi ? 'UI表示' : 'UIを隠す';
 }
-function enterFollowMode(token, requestAuthToken) {
+async function enterFollowMode(token, requestAuthToken) {
   if (!token) return;
   if (requestAuthToken !== undefined && !isCurrentAuthToken(requestAuthToken)) return;
+  // 操作できない状態への切り替えと追従バーの提示を最優先し、
+  // 背景ロードと在室確認は提示後まで回す。位置・向き・視点は
+  // 今のまま追従開始点にする。
+  const gate = beginSwitchGate('follow-enter');
   followMode.active = true;
   followMode.token = token;
   followMode.hideUi = false;
@@ -8955,35 +9173,61 @@ function enterFollowMode(token, requestAuthToken) {
   updateFollowBar();
   renderRoomPanel();
   toast('別の端末でログインしたためログアウトしました。追従・録画モードに入ります', 5200);
-  clearTimeout(multiTimer);
-  pollMulti();
+  await presentSwitchGate(gate);
+  // 提示の間に追従を終了していたら、旧トークンで在室確認しない。
+  if (followMode.active && followMode.token === token) {
+    clearTimeout(multiTimer);
+    pollMulti();
+  }
 }
 async function exitFollowMode(message) {
   const token = followMode.token;
   const exitAuthGeneration = authGeneration;
+  // 操作可能へ戻る切り替えとゲストの名前・姿を最優先する。
+  // 追従終了の通知はトークン単位の後始末なので、提示後に回し、
+  // 通信待ちでゲスト表示や操作再開を遅らせない。位置・向き・
+  // 視点は applyLocalGuestProfile の再生成でも保たれる。
+  const gate = beginSwitchGate('follow-exit');
   followMode.active = false;
   followMode.token = '';
   followMode.hideUi = false;
   followMode.target = null;
   updateFollowBar();
-  if (token) {
-    try {
-      await fetch('/api/multi', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(multiPayload({ followToken: token, followLeave: true })),
-      });
-    } catch (e) { /* 期限切れでも失効する */ }
-  }
-  // 終了取得の間にログインしていたら、その姿をゲストへ戻さない。
+  // 既にログインしていたら、その姿をゲストへ戻さない。
   if (exitAuthGeneration === authGeneration && !currentAuthToken()) {
     applyLocalGuestProfile();
   }
   renderRoomPanel();
   if (message) toast(message, 5200);
-  clearTimeout(multiTimer);
-  pollMulti();
+  await presentSwitchGate(gate);
+  const restartPoll = () => {
+    // 提示の間にログインしていたら、その在室確認を邪魔しない。
+    if (exitAuthGeneration !== authGeneration) return;
+    clearTimeout(multiTimer);
+    pollMulti();
+  };
+  if (!token) { restartPoll(); return; }
+  // 終了通知が在室表示を消すため、在室確認の再開は通知の完了
+  // 後にする。通知が返らなくても在室確認を止め続けない。
+  const leave = fetch('/api/multi', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(multiPayload({ followToken: token, followLeave: true })),
+  }).catch(() => { /* 期限切れでも失効する */ });
+  Promise.race([
+    leave,
+    new Promise((resolve) => setTimeout(resolve, 3000)),
+  ]).then(restartPoll);
 }
 function applyFollowTarget(target) {
+  // 操作側の姿・一人称・大きな位置ジャンプは切り替えとして扱い、
+  // 画面へ出るまで背景ロードを止める。通常の補間移動では止めない。
+  const avatarJson = JSON.stringify(target.avatar || {});
+  const avatarChanged = followMode.avatarJson !== avatarJson && !!target.avatar;
+  const viewChanged = player.firstPerson !== (target.firstPerson === true) ||
+    target.floor !== presenceFloor() ||
+    Math.hypot(player.pos.x - target.x, player.pos.z - target.z) > 8;
+  const gate = (avatarChanged || viewChanged) && !loginSwitchGate
+    ? beginSwitchGate('follow-target') : null;
   followMode.target = target;
   followMode.touring = target.touring === true;
   if (target.floor !== presenceFloor()) {
@@ -9013,8 +9257,7 @@ function applyFollowTarget(target) {
   if (player.firstPerson !== (target.firstPerson === true)) {
     setFirstPerson(target.firstPerson === true);
   }
-  const avatarJson = JSON.stringify(target.avatar || {});
-  if (followMode.avatarJson !== avatarJson && target.avatar) {
+  if (avatarChanged) {
     followMode.avatarJson = avatarJson;
     state.avatar = Object.assign({}, state.avatar, target.avatar);
     refreshPlayerAvatar();
@@ -9022,6 +9265,7 @@ function applyFollowTarget(target) {
   locationInfo = detectLocation();
   renderRoomPanel();
   updateBgmForLocation();
+  if (gate) presentSwitchGate(gate);
 }
 function angleLerp(current, target, t) {
   let d = target - current;
@@ -9046,10 +9290,15 @@ function handleAuthInvalid(reason, followToken, requestAuthToken) {
   }
   if (reason === 'session-replaced' || reason === 'credentials-changed' ||
       reason === 'account-suspended') {
+    // ゲストの名前・姿への切り替えとお知らせの提示を最優先し、
+    // 背景ロードは提示後まで止める。位置・向き・視点は保つ。
+    const gate = beginSwitchGate('auth-invalid-' + reason);
+    const view = snapshotPlayerView();
     setAuthUser(null);
     authSessionExpired = false;
     applyLocalGuestProfile();
     renderRoomPanel();
+    restorePlayerView(view);
     const message = reason === 'session-replaced'
       ? '別の端末でログインしたためログアウトしました'
       : reason === 'credentials-changed'
@@ -9059,6 +9308,7 @@ function handleAuthInvalid(reason, followToken, requestAuthToken) {
       '<p>' + message + '。</p>' +
       '<div class="btn-row"><button class="btn primary" id="btnAuthRelogin">再ログイン</button></div>');
     $('btnAuthRelogin').addEventListener('click', openLogin);
+    presentSwitchGate(gate);
     return;
   }
   authSessionExpired = true;
@@ -9261,6 +9511,8 @@ const frameStats = {
       queueMaxChunkMs: Math.round(assetQueue.stats.maxChunkMs * 10) / 10,
       queueLastTurnMs: Math.round(assetQueue.stats.lastTurnMs * 10) / 10,
       queuePending: assetQueue.pending.size,
+      queuePaused: assetQueue.paused,
+      queueDeferredFinishes: assetQueue.summary().deferredFinishes,
     };
   },
 };
@@ -9603,7 +9855,10 @@ function applyLocalGuestProfile() {
   applyVolume();
   refreshPlayerAvatar();
 }
-function handleAuthSuccess(data) {
+async function handleAuthSuccess(data, gate) {
+  const switchGate = gate || beginLoginSwitch('auth-success');
+  ensureLoginSwitchPaused(switchGate);
+  const view = snapshotPlayerView();
   const user = Object.assign({}, data.user, { sessionToken: data.sessionToken });
   setAuthUser(user);
   authSessionExpired = false;
@@ -9623,21 +9878,28 @@ function handleAuthSuccess(data) {
     saveAccountCache(user, current);
     profileToSave = current;
   }
-  // 保存済みの名前・姿はこの場で画面へ出す。不足分の補完や初回移行の
-  // 保存完了を待ってから表示・操作可能にしない。
+  switchGate.appliedAt = performance.now();
+  // 保存済みの名前・姿を最優先で画面へ出す。背景ロードは止めたまま、
+  // 自キャラの再生成と提示が終わるまで在室確認・補完保存・
+  // 空き家地図を割り込ませない。
   applyVolume();
   refreshPlayerAvatar();
+  switchGate.avatarBuiltAt = performance.now();
   if (avatarSettingsOpen) openAvatarSettings();
   renderRoomPanel();
-  clearTimeout(multiTimer);
-  pollMulti();
-  if (profileToSave) putDbProfile(profileToSave, data.sessionToken);
-  if (user.needsHouse) {
-    const token = data.sessionToken;
-    setTimeout(() => {
-      if (isCurrentAuthToken(token) && authUser && authUser.needsHouse &&
-          !modalIsOpen() && !followMode.active) openHouseMap();
-    }, 0);
+  restorePlayerView(view);
+  await presentLoginSwitch(switchGate);
+  if (isCurrentAuthToken(data.sessionToken)) {
+    clearTimeout(multiTimer);
+    pollMulti();
+    if (profileToSave) putDbProfile(profileToSave, data.sessionToken);
+    if (user.needsHouse) {
+      const token = data.sessionToken;
+      setTimeout(() => {
+        if (isCurrentAuthToken(token) && authUser && authUser.needsHouse &&
+            !modalIsOpen() && !followMode.active) openHouseMap();
+      }, 0);
+    }
   }
   return user;
 }
@@ -9651,6 +9913,7 @@ function completeLogin(provider, credential) {
 async function completeLoginOnce(provider, credential) {
   const claims = decodeJwtPayload(credential);
   if (!claims) { toast(provider + 'ログインに失敗しました'); return false; }
+  const gate = beginLoginSwitch(provider + '-login');
   let data = {};
   try {
     const res = await fetch('/api/profile', {
@@ -9661,13 +9924,20 @@ async function completeLoginOnce(provider, credential) {
     data = await res.json().catch(() => ({}));
   } catch (e) { data = {}; }
   if (data.ok && data.sessionToken) {
-    handleAuthSuccess(data);
+    await handleAuthSuccess(data, gate);
   } else if (data.reason === 'no-database') {
+    ensureLoginSwitchPaused(gate);
+    const view = snapshotPlayerView();
     setAuthUser({ provider, name: claims.name || (provider + 'ユーザー'), sub: claims.sub });
     authSessionExpired = true;
+    gate.appliedAt = performance.now();
     applyVolume();
     refreshPlayerAvatar();
+    gate.avatarBuiltAt = performance.now();
+    restorePlayerView(view);
+    await presentLoginSwitch(gate);
   } else {
+    cancelLoginSwitch(gate, 'failed');
     toast(data.reason === 'account-banned'
       ? 'このアカウントはBANされています' : provider + 'ログインに失敗しました');
     return false;
@@ -9681,6 +9951,7 @@ function completePasswordLogin(loginId, password) {
   return loginInFlight;
 }
 async function completePasswordLoginOnce(loginId, password) {
+  const gate = beginLoginSwitch('password-login');
   let data = {};
   let status = 0;
   try {
@@ -9693,9 +9964,10 @@ async function completePasswordLoginOnce(loginId, password) {
     data = await res.json().catch(() => ({}));
   } catch (e) { data = {}; }
   if (data.ok && data.sessionToken) {
-    handleAuthSuccess(data);
+    await handleAuthSuccess(data, gate);
     return true;
   }
+  cancelLoginSwitch(gate, 'failed');
   toast(status === 429 ? 'ログイン試行が多すぎます。しばらく待ってください'
     : 'IDまたはパスワードが違います');
   return false;
@@ -9714,6 +9986,11 @@ async function logout() {
   const provider = authUser && authUser.provider;
   const token = authUser && authUser.sessionToken;
   const logoutAuthGeneration = authGeneration;
+  // ゲストの名前・姿への切り替えを最優先する。サーバー側の
+  // セッション失効は全端末へ効くため順序は変えず、応答待ちの
+  // 間も背景ロードを止め、応答後に切り替えを提示してから
+  // 在室確認を再開する。位置・向き・視点は保つ。
+  const gate = beginSwitchGate('logout');
   if (token) {
     try {
       await fetch('/api/profile', {
@@ -9723,14 +10000,24 @@ async function logout() {
       });
     } catch (e) { /* 届かなくても端末側はログアウトする */ }
   }
+  // 応答待ちの間にログイン等で世代が変わっていたら、ゲートは
+  // その切り替え側が提示まで保つため、ここでは触らない。
   if (logoutAuthGeneration !== authGeneration) return;
+  ensureLoginSwitchPaused(gate);
+  const view = snapshotPlayerView();
   setAuthUser(null);
+  const afterLogoutGeneration = authGeneration;
   if (provider === 'Google') disableGoogleAutoSelect();
   authSessionExpired = false;
   applyLocalGuestProfile();
+  gate.appliedAt = performance.now();
   renderRoomPanel();
-  clearTimeout(multiTimer);
-  pollMulti();
+  restorePlayerView(view);
+  await presentSwitchGate(gate);
+  if (afterLogoutGeneration === authGeneration) {
+    clearTimeout(multiTimer);
+    pollMulti();
+  }
 }
 function renderGoogleButton(el, callback) {
   const load = async () => {
@@ -10278,7 +10565,7 @@ async function openLogin() {
         '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
         '<div class="btn-row"><button type="submit" class="btn primary">連携して家の権限を使う</button></div></form>';
     }
-    openModal('ログイン中', html);
+    const generation = openModal('ログイン中', html);
     const admin = $('btnAccountAdmin');
     if (admin) admin.addEventListener('click', openAccountAdmin);
     const pick = $('btnPickHouse');
@@ -10336,16 +10623,18 @@ async function openLogin() {
     if (linkForm) linkForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(linkForm);
+      const gate = beginLoginSwitch('link-password');
       const { data } = await authApi('/api/profile', {
         action: 'link-password',
         loginId: String(fd.get('loginId') || '').trim(),
         password: String(fd.get('password') || ''),
       });
       if (data.ok && data.sessionToken) {
-        handleAuthSuccess(data);
-        closeModal();
+        await handleAuthSuccess(data, gate);
+        if (modalStillCurrent(generation)) closeModal();
         toast('ID・パスワードを連携しました');
       } else {
+        cancelLoginSwitch(gate, 'failed');
         toast(data.reason === 'identity-already-linked'
           ? 'そのGoogleアカウントは別のアカウントに連携済みです' : 'IDまたはパスワードが違います');
       }
@@ -10379,9 +10668,10 @@ async function openLogin() {
     const fd = new FormData(e.target);
     if (await completePasswordLogin(
       String(fd.get('loginId') || '').trim(), String(fd.get('password') || ''))) {
-      closeModal();
+      if (modalStillCurrent(generation)) closeModal();
       toast('ログインしました');
-      if (!state.avatar.nameCustom && !(authUser && authUser.needsHouse)) openNamePrompt();
+      if (!modalIsOpen() && !state.avatar.nameCustom &&
+          !(authUser && authUser.needsHouse)) openNamePrompt();
     }
   });
   let cfg = {};
@@ -10403,8 +10693,10 @@ async function openLogin() {
   if (cfg.googleClientId) {
     renderGoogleButton($('googleBtn'), async (resp) => {
       if (await completeLogin('Google', resp.credential)) {
-        closeModal(); toast('Googleでログインしました');
-        if (!state.avatar.nameCustom && !(authUser && authUser.needsHouse)) openNamePrompt();
+        if (modalStillCurrent(generation)) closeModal();
+        toast('Googleでログインしました');
+        if (!modalIsOpen() && !state.avatar.nameCustom &&
+            !(authUser && authUser.needsHouse)) openNamePrompt();
       }
     });
   }
@@ -10594,7 +10886,7 @@ if (pendingFacebookLogin && pendingFacebookLogin.sessionToken) {
   const fbData = pendingFacebookLogin;
   pendingFacebookLogin = null;
   setTimeout(async () => {
-    handleAuthSuccess({
+    await handleAuthSuccess({
       sessionToken: fbData.sessionToken, user: fbData.user,
       profile: fbData.profile,
     });
@@ -10617,6 +10909,18 @@ window.__galleryPerf = {
     return { x: w.pos.x, z: w.pos.z, yaw: w.yaw, built: w.built };
   },
   queue: assetQueue,
+  loginSwitch: () => lastLoginSwitchStats,
+  switchGate: () => lastLoginSwitchStats,
+  playerView: () => ({
+    pos: [player.pos.x, player.pos.y, player.pos.z],
+    yaw: player.yaw,
+    buildingFloor: player.buildingFloor,
+    firstPerson: player.firstPerson,
+    camYaw,
+    camPitch,
+    camDist,
+    avatarName: state.avatar.name,
+  }),
   frames: () => frameStats.summary(),
   manifest: ASSET_MANIFEST,
   counts() {
