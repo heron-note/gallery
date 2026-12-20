@@ -2,26 +2,26 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-music1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-music1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-music1';
+} from './town-layout.js?v=20261220-sofa1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-sofa1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-sofa1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261220-music1';
+} from './town-life.js?v=20261220-sofa1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-music1';
+} from './avatar-catalog.js?v=20261220-sofa1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-music1';
+} from './asset-manifest.js?v=20261220-sofa1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-music1';
+} from './seasonal-stage.js?v=20261220-sofa1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -31,7 +31,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-music1';
+const BOOT_VERSION = '20261220-sofa1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -3928,16 +3928,41 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   const def = id ? emoteById(id) : null;
   const prog = def && def.duration ? Math.min(1, e / def.duration) : 1;
   const env = def && def.duration ? Math.sin(Math.min(1, prog) * Math.PI) : 1;
-  // 座位のなめらかさ (0..1)。座る/立つで急に切り替えない
-  const sitTarget = id === 'sit' ? 1 : 0;
-  const sitAmt = (avatar.userData.sitAmt || 0) +
-    (sitTarget - (avatar.userData.sitAmt || 0)) * Math.min(1, dt * 7);
+  // 座位のなめらかさ (0..1)。一瞬で切り替えず、腰を下ろす／
+  // 立ち上がる動きが少し見える時間で遷移する。座席へ座る場合は
+  // 前へ回り込む時間を置いてから腰を下ろし、立つ場合は先に腰を
+  // 上げてから前へ出る。開始時刻を共有するので他ユーザーにも同じ
+  // 途中姿勢が見える。
+  const smooth01 = (v) => {
+    const x = clamp(v, 0, 1);
+    return x * x * (3 - 2 * x);
+  };
+  let sitAmt;
+  let sitTransition = 0; // 遷移の山 (前かがみ) の強さ
+  if (id === 'sit') {
+    sitAmt = emote && emote.seatId
+      ? smooth01((e - 0.24) / 0.48) : smooth01(e / 0.65);
+    sitTransition = Math.sin(clamp(sitAmt, 0, 1) * Math.PI);
+  } else if (id === 'stand') {
+    sitAmt = emote && emote.seatId
+      ? 1 - smooth01(e / 0.48) : 1 - smooth01(e / 0.65);
+    sitTransition = Math.sin(clamp(sitAmt, 0, 1) * Math.PI);
+  } else {
+    // 遷移情報なしで座位が外れた場合も急に戻さない。
+    sitAmt = Math.max(0, (avatar.userData.sitAmt || 0) - dt / 0.65);
+  }
   avatar.userData.sitAmt = sitAmt;
   // 床座り (seatId なし) と椅子座り (seatId あり) を分ける
-  const floorTarget = id === 'sit' && !(emote && emote.seatId) ? 1 : 0;
-  const floorAmt = (avatar.userData.floorSitAmt || 0) +
-    (floorTarget - (avatar.userData.floorSitAmt || 0)) * Math.min(1, dt * 7);
+  const floorAmt = (id === 'sit' || id === 'stand') &&
+    !(emote && emote.seatId) ? sitAmt
+    : Math.max(0, (avatar.userData.floorSitAmt || 0) - dt / 0.65);
   avatar.userData.floorSitAmt = floorAmt;
+  if (sitTransition > 0.01) {
+    bodyX += sitTransition * 0.22;
+    headX += sitTransition * 0.08;
+    armLX += sitTransition * -0.28;
+    armRX += sitTransition * -0.28;
+  }
   if (id === 'wave') {
     // 速く3往復: 振り上げた腕を左右へ3回往復させる
     const waveSwing = Math.sin(prog * Math.PI * 2 * 3) * env;
@@ -4062,7 +4087,7 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
       1 - sitAmt * (longSkirt ? 0.18 : 0.26));
   }
   // 頭上マーク
-  const markId = def && id !== 'heart' && (def.loop || prog < 1) ? id : null;
+  const markId = def && !def.hidden && id !== 'heart' && (def.loop || prog < 1) ? id : null;
   if (avatar.userData.markId !== markId) {
     if (avatar.userData.mark) {
       avatar.remove(avatar.userData.mark);
@@ -4100,14 +4125,18 @@ function disposeGroup(g) {
 }
 
 // 階段の形 (家の間口・奥行きに追随)。右壁沿い、下端は奥側。
+// 幅1.5m・水平距離6.2mの緩い階段にし、壁と手すりの間に挟まらず、
+// 上階から降り口と下りの段が見える開口にする。
 function stairGeom(shape) {
   const half = shape.width / 2;
   const back = HOUSE_FRONT_Z + shape.depth;
-  const xMax = half - 0.1;
+  const width = 1.5;
+  const xMax = half - 0.12;
+  const zBottom = back - 0.65;
+  const zTop = zBottom - 6.2;
   return {
-    xMin: xMax - 0.95, xMax, centerX: xMax - 0.475,
-    // 階段の水平距離は人間らしい4.8mのまま奥側へ寄せる
-    zBottom: back - 0.4, zTop: back - 4.8, back, half,
+    xMin: xMax - width, xMax, centerX: xMax - width / 2, width,
+    zBottom, zTop, back, half,
   };
 }
 const stairProgressOf = (shape, lz) => {
@@ -4129,7 +4158,9 @@ function exhibitSpots(shape) {
     { x: -half + 0.14, z: centerZ - sideOff, ry: Math.PI / 2 },
     { x: -half + 0.14, z: centerZ + sideOff, ry: Math.PI / 2 },
     { x: half - 0.14, z: centerZ - sideOff, ry: -Math.PI / 2 },
-    { x: half - 0.14, z: centerZ + sideOff, ry: -Math.PI / 2 },
+    // 右壁の奥側は階段帯なので、2つ目は階段の手前へ置く。
+    { x: half - 0.14, z: Math.min(centerZ + sideOff, stairGeom(shape).zTop - 1.35),
+      ry: -Math.PI / 2 },
     { x: -frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
     { x: frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
   ];
@@ -4247,17 +4278,20 @@ function* addFurniture(g, fd, baseY, shape, data) {
         wood(0.06, 0.46, 0.06, variant.accent, cx + lx, 0.23, cz + lz);
       }
     } else if (item.id === 'sofa') {
-      plain(new THREE.BoxGeometry(2.05, 0.48, 0.92), variant.color, x, 0.42, z,
+      // 座面上面は床から0.50m。椅子と同じ高さにし、座ったときに
+      // おしりが座面へ乗り、靴底も床へ届く。左右に1人ずつ座れる
+      // クッションを分け、肘掛けの内側へ体がめり込まない幅にする。
+      plain(new THREE.BoxGeometry(2.05, 0.34, 0.60), variant.color, x, 0.22, z + 0.12,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(2.05, 0.72, 0.24), variant.accent, x, 0.82, z + 0.36,
+      plain(new THREE.BoxGeometry(2.05, 0.72, 0.24), variant.accent, x, 0.66, z + 0.32,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), variant.accent, x - 0.95, 0.62, z,
+      plain(new THREE.BoxGeometry(0.26, 0.56, 0.78), variant.accent, x - 0.95, 0.48, z + 0.03,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.26, 0.62, 0.92), variant.accent, x + 0.95, 0.62, z,
+      plain(new THREE.BoxGeometry(0.26, 0.56, 0.78), variant.accent, x + 0.95, 0.48, z + 0.03,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.82, 0.16, 0.72), '#a8d8c8', x - 0.45, 0.72, z - 0.04,
+      plain(new THREE.BoxGeometry(0.82, 0.14, 0.56), '#a8d8c8', x - 0.45, 0.43, z + 0.04,
         { roughness: 1 });
-      plain(new THREE.BoxGeometry(0.82, 0.16, 0.72), '#f2d5a8', x + 0.45, 0.72, z - 0.04,
+      plain(new THREE.BoxGeometry(0.82, 0.14, 0.56), '#f2d5a8', x + 0.45, 0.43, z + 0.04,
         { roughness: 1 });
     } else if (item.id === 'plant') {
       plain(new THREE.CylinderGeometry(0.26, 0.2, 0.42, 12), variant.accent, x, 0.21, z);
@@ -4393,7 +4427,14 @@ function* addInteriorRoom(g, fd, baseY, height, occupied, opts) {
   }
   for (const bz of [centerZ - D * 0.375, centerZ - D * 0.125,
       centerZ + D * 0.125, centerZ + D * 0.375]) {
-    g.add(boxSurf(W, 0.18, 0.26, 'wood', '#9a7350', 0, baseY + height - 0.12, bz));
+    if (o.ceilingOpening && bz > st.zTop - 0.2 && bz < st.zBottom + 0.2) {
+      // 階段開口を横切る梁は開口の手前で止め、頭をぶつけない。
+      const bw = st.xMin + half;
+      g.add(boxSurf(bw, 0.18, 0.26, 'wood', '#9a7350',
+        (-half + st.xMin) / 2, baseY + height - 0.12, bz));
+    } else {
+      g.add(boxSurf(W, 0.18, 0.26, 'wood', '#9a7350', 0, baseY + height - 0.12, bz));
+    }
   }
   // 天井ランプ (夜に灯る)。広い室内に3灯、中央通路の視界を
   // 塞がないよう左右へずらして並べる。
@@ -5155,14 +5196,17 @@ function outdoorAreasOf(data, plot) {
       const out = { x: Math.round(Math.sin(ry)), z: Math.round(Math.cos(ry)) };
       const depth = 0.9 * (scale[2] || 1);
       const width = 2.2 * (scale[0] || 1);
-      const cx = at[0] + out.x * depth / 2;
-      const cz = at[2] + out.z * depth / 2;
+      // 壁とベランダ床の境目に判定の隙間を作らない。歩ける範囲を
+      // 室内側へ少し伸ばし、出入り口で階下へ落ちないようにする。
+      const walkDepth = depth + 0.24;
+      const cx = at[0] + out.x * (depth / 2 - 0.12);
+      const cz = at[2] + out.z * (depth / 2 - 0.12);
       areas.push({
         kind: 'balcony', label: 'ベランダ', floor,
         y: floorBaseY(shape, floor) + 0.08,
         cx, cz,
-        hw: (out.x ? depth : width) / 2,
-        hd: (out.z ? depth : width) / 2,
+        hw: (out.x ? walkDepth : width) / 2,
+        hd: (out.z ? walkDepth : width) / 2,
         out, wallX: at[0], wallZ: at[2],
       });
     }
@@ -5365,16 +5409,33 @@ function* buildTownInterior(plot, onGroup) {
         g.add(m);
       };
       slab(stair.xMin + half, shape.depth, (-half + stair.xMin) / 2, centerZ);
-      slab(0.95, stair.zTop - HOUSE_FRONT_Z, stair.centerX,
+      slab(stair.width + 0.12, stair.zTop - HOUSE_FRONT_Z, stair.centerX,
         (HOUSE_FRONT_Z + stair.zTop) / 2);
-      slab(0.95, back - stair.zBottom, stair.centerX, (stair.zBottom + back) / 2);
-      // 階段開口の手すり (木)
-      g.add(boxSurf(0.07, 0.07, stair.zBottom - stair.zTop, 'wood', '#8a6544',
-        stair.xMin, baseY + 0.95, (stair.zBottom + stair.zTop) / 2));
-      for (const rz of [stair.zTop + 0.2, centerZ - 0.6, centerZ + 1.0,
-        stair.zBottom - 0.1]) {
-        g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544', stair.xMin, baseY + 0.48, rz));
+      slab(stair.width + 0.12, back - stair.zBottom, stair.centerX,
+        (stair.zBottom + back) / 2);
+      // 降り口が一目で分かるよう、開口の縁を明るい木で囲む。
+      g.add(boxSurf(stair.width + 0.18, 0.09, 0.12, 'wood', '#c99a62',
+        stair.centerX, baseY + 0.035, stair.zTop - 0.03));
+      g.add(boxSurf(0.12, 0.09, stair.zBottom - stair.zTop, 'wood', '#c99a62',
+        stair.xMin - 0.03, baseY + 0.035,
+        (stair.zBottom + stair.zTop) / 2));
+      // 階段開口の手すり。上端の降り口側は空け、横からでも
+      // 降り口へ回り込める。段そのものは手すりの向こうに見える。
+      const railFrom = stair.zTop + 1.15;
+      g.add(boxSurf(0.07, 0.07, stair.zBottom - railFrom, 'wood', '#8a6544',
+        stair.xMin, baseY + 0.95, (stair.zBottom + railFrom) / 2));
+      for (let rz = railFrom; rz <= stair.zBottom - 0.05; rz += 0.85) {
+        g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544',
+          stair.xMin, baseY + 0.48, rz));
       }
+      const downPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.42),
+        new THREE.MeshBasicMaterial({
+          map: signTexture('↓ ' + (f - 1) + 'F', '', '#fff3df'),
+          side: THREE.DoubleSide,
+        }));
+      downPlate.position.set(stair.xMin - 0.55, baseY + 1.55, stair.zTop - 0.35);
+      downPlate.rotation.y = -Math.PI / 2;
+      g.add(downPlate);
     }
     // 室内: 床・壁 (壁紙色×質感)・天井と梁・巾木・窓枠・ドア枠。
     // 2階以上は床スラブが床なので平面は張らない。
@@ -5417,22 +5478,47 @@ function* buildTownInterior(plot, onGroup) {
       .find((area) => area.kind === 'terrace') || null;
     if (f < floors || (f === floors && terraceArea)) {
       const rise = f < floors ? floorH : terraceArea.y - baseY;
-      const steps = 14;
+      const run = stair.zBottom - stair.zTop;
+      const steps = 18;
       for (let i = 0; i < steps; i++) {
         const t = (i + 0.5) / steps;
-        const z = stair.zBottom - t * (stair.zBottom - stair.zTop);
-        g.add(boxSurf(0.95, 0.16, 0.42, 'oak', '#e8c9a0',
-          stair.centerX, baseY + t * rise - 0.08, z));
+        const z = stair.zBottom - t * run;
+        const topY = baseY + ((i + 1) / steps) * rise;
+        g.add(boxSurf(stair.width, 0.14, 0.48, 'oak', '#e8c9a0',
+          stair.centerX, topY - 0.07, z));
+        // 段鼻を濃くして、上からでも下りの段が読めるようにする。
+        g.add(boxSurf(stair.width, 0.035, 0.07, 'wood', '#8a6544',
+          stair.centerX, topY + 0.008, z - 0.21));
       }
-      g.add(boxSurf(0.07, 0.07, (stair.zBottom - stair.zTop) * 1.16,
-        'wood', '#8a6544', stair.xMin, baseY + rise / 2 + 0.95,
-        (stair.zBottom + stair.zTop) / 2));
-      for (let i = 0; i < 5; i++) {
-        const t = i / 4;
-        const z = stair.zBottom - t * (stair.zBottom - stair.zTop);
+      // 側桁と斜め手すり。水平な棒を浮かせず、段の傾きに合わせる。
+      const slope = Math.atan2(rise, run);
+      const slopeLen = Math.hypot(rise, run);
+      for (const sx of [stair.xMin + 0.04, stair.xMax - 0.04]) {
+        const stringer = boxSurf(0.08, 0.34, slopeLen, 'wood', '#9a7350',
+          sx, baseY + rise / 2 - 0.12, (stair.zBottom + stair.zTop) / 2);
+        stringer.rotation.x = slope;
+        g.add(stringer);
+      }
+      const handrail = boxSurf(0.07, 0.07, slopeLen, 'wood', '#8a6544',
+        stair.xMin + 0.04, baseY + rise / 2 + 0.95,
+        (stair.zBottom + stair.zTop) / 2);
+      handrail.rotation.x = slope;
+      g.add(handrail);
+      for (let i = 0; i <= 6; i++) {
+        const t = i / 6;
+        const z = stair.zBottom - t * run;
         g.add(boxSurf(0.06, 0.95, 0.06, 'wood', '#8a6544',
-          stair.xMin, baseY + t * rise + 0.48, z));
+          stair.xMin + 0.04, baseY + t * rise + 0.48, z));
       }
+      const upPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.42),
+        new THREE.MeshBasicMaterial({
+          map: signTexture(f < floors ? '↑ ' + (f + 1) + 'F' : '↑ 屋上',
+            '', '#fff3df'),
+          side: THREE.DoubleSide,
+        }));
+      upPlate.position.set(stair.xMin - 0.55, baseY + 1.55, stair.zBottom - 0.35);
+      upPlate.rotation.y = -Math.PI / 2;
+      g.add(upPlate);
       if (f === floors && terraceArea) {
         // 屋上への出入り口枠
         g.add(boxSurf(1.05, 0.1, 0.12, 'wood', '#8a6544',
@@ -7877,6 +7963,7 @@ const player = {
   stairBase: null, // 階段を上り下り中、その下の階
 };
 let camYaw = Math.PI, camPitch = 0.32, camDist = 6.2;
+let cameraSlideCache = null;
 
 function refreshPlayerAvatar() {
   if (player.avatar) { scene.remove(player.avatar); disposeGroup(player.avatar); }
@@ -7890,52 +7977,175 @@ function refreshPlayerAvatar() {
 
 /* ---------------- エモーション / 座る ---------------- */
 const playerEmote = { id: null, startedAt: 0, seatId: null, lastAt: 0 };
+const SEAT_TRANSITION_SEC = 0.75;
+let seatTransition = null;
+let pendingEmoteAfterStand = null;
+const seatSmooth01 = (v) => {
+  const x = clamp(v, 0, 1);
+  return x * x * (3 - 2 * x);
+};
+function seatApproachPos(seat) {
+  return new THREE.Vector3(
+    seat.x + Math.sin(seat.ry) * 0.88,
+    seat.floorY || 0,
+    seat.z + Math.cos(seat.ry) * 0.88);
+}
+function finishSeatTransition() {
+  if (!seatTransition) return;
+  const tr = seatTransition;
+  seatTransition = null;
+  if (tr.kind === 'sit') {
+    player.pos.copy(tr.seatPos);
+    player.yaw = tr.seat.ry;
+  } else {
+    player.pos.copy(tr.approachPos);
+    player.yaw = tr.seat.ry;
+    if (playerEmote.id === 'stand') {
+      playerEmote.id = null; playerEmote.seatId = null;
+    }
+    updatePlayerHeight();
+    if (pendingEmoteAfterStand) {
+      const id = pendingEmoteAfterStand;
+      pendingEmoteAfterStand = null;
+      startEmoteNow(id);
+    }
+  }
+  updateSeatButton(true);
+  pollMultiSoon();
+}
+function updateSeatTransition(nowMs) {
+  if (!seatTransition) return false;
+  const tr = seatTransition;
+  const p = tr.holdProgress == null
+    ? clamp(((nowMs || Date.now()) - tr.startedAt) / 1000 /
+      SEAT_TRANSITION_SEC, 0, 1)
+    : clamp(tr.holdProgress, 0, 1);
+  if (tr.kind === 'sit') {
+    if (p < 0.32) {
+      // まず座席の前へ回り込み、座面へ向く。
+      const q = seatSmooth01(p / 0.32);
+      player.pos.lerpVectors(tr.fromPos, tr.approachPos, q);
+      player.yaw = angleLerp(tr.fromYaw, tr.seat.ry, q);
+    } else {
+      // 後ろへ下がりながら腰を下ろす。
+      const q = seatSmooth01((p - 0.32) / 0.68);
+      player.pos.lerpVectors(tr.approachPos, tr.seatPos, q);
+      player.yaw = tr.seat.ry;
+    }
+  } else if (p < 0.64) {
+    // 先に腰を上げ、座席の前へ出る。
+    const q = seatSmooth01(p / 0.64);
+    player.pos.lerpVectors(tr.fromPos, tr.approachPos, q);
+    player.yaw = tr.seat.ry;
+  } else {
+    player.pos.copy(tr.approachPos);
+    player.yaw = tr.seat.ry;
+  }
+  if (p >= 1) finishSeatTransition();
+  return true;
+}
+function startSeatTransition(kind, seat) {
+  const now = Date.now();
+  seatTransition = {
+    kind, seat, startedAt: now,
+    fromPos: player.pos.clone(), fromYaw: player.yaw,
+    approachPos: seatApproachPos(seat),
+    seatPos: new THREE.Vector3(seat.x, seat.y, seat.z),
+  };
+  playerEmote.id = kind === 'sit' ? 'sit' : 'stand';
+  playerEmote.startedAt = now;
+  playerEmote.seatId = seat.id;
+  playerEmote.lastAt = now;
+  player.moving = false;
+  updateSeatButton(true);
+  pollMultiSoon();
+  setTimeout(pollMultiSoon, SEAT_TRANSITION_SEC * 1000 + 60);
+}
 function currentEmoteForAnim() {
   if (!playerEmote.id) return null;
   const def = emoteById(playerEmote.id);
   if (!def) return null;
-  const elapsed = (Date.now() - playerEmote.startedAt) / 1000;
+  const elapsed = seatTransition && seatTransition.holdProgress != null
+    ? seatTransition.holdProgress * SEAT_TRANSITION_SEC
+    : (Date.now() - playerEmote.startedAt) / 1000;
   if (def.duration && elapsed > def.duration) {
-    playerEmote.id = null; playerEmote.seatId = null;
+    if (playerEmote.id === 'stand' && seatTransition) {
+      finishSeatTransition();
+    } else if (playerEmote.id === 'stand') {
+      playerEmote.id = null; playerEmote.seatId = null;
+      updatePlayerHeight();
+    } else {
+      playerEmote.id = null; playerEmote.seatId = null;
+    }
     return null;
   }
   return { id: playerEmote.id, elapsed, seatId: playerEmote.seatId };
 }
+function startEmoteNow(id) {
+  const now = Date.now();
+  playerEmote.id = id; playerEmote.startedAt = now; playerEmote.seatId = null;
+  playerEmote.lastAt = now;
+  npcReactToEmote(id);
+  pollMultiSoon();
+}
 function triggerEmote(id) {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   const def = emoteById(id);
-  if (!def) return;
+  if (!def || def.hidden) return;
   // ポーズがポップアップに隠れないよう、押した直後に閉じる
   const popup = document.getElementById('emotePopup');
   if (popup) popup.classList.add('hidden');
   emoteEditMode = false;
   const now = Date.now();
-  if (now - playerEmote.lastAt < 900) return; // 連打防止
-  playerEmote.lastAt = now;
+  if (now - playerEmote.lastAt < 900 && playerEmote.id !== 'sit') return;
   if (id === 'sit') {
     if (playerEmote.id === 'sit') { standUp(); return; }
+    if (playerEmote.id === 'stand') return;
+    playerEmote.lastAt = now;
     playerEmote.id = 'sit'; playerEmote.startedAt = now; playerEmote.seatId = null;
     // 床座りはアニメーション側でおしりを床へ下げる (位置は変えない)
     toast('座りました（移動で立ちます）');
-  } else {
-    if (playerEmote.id === 'sit') standUp(true);
-    playerEmote.id = id; playerEmote.startedAt = now; playerEmote.seatId = null;
+    npcReactToEmote(id);
+    pollMultiSoon();
+    return;
   }
-  npcReactToEmote(id);
-  pollMultiSoon();
+  if (playerEmote.id === 'sit' || playerEmote.id === 'stand') {
+    // 立ち上がる動きを見せてから次のポーズへ移る。
+    standUp(id);
+    return;
+  }
+  playerEmote.lastAt = now;
+  startEmoteNow(id);
 }
-function standUp(keepEmote) {
-  if (playerEmote.seatId) {
-    // 椅子の前に立つ
-    const seat = findSeatById(playerEmote.seatId);
-    if (seat) {
-      player.pos.set(seat.x + Math.sin(seat.ry) * 0.85, seat.floorY || 0,
-        seat.z + Math.cos(seat.ry) * 0.85);
-    }
+function standUp(pendingId) {
+  if (playerEmote.id === 'stand') {
+    if (typeof pendingId === 'string') pendingEmoteAfterStand = pendingId;
+    return;
   }
-  if (!keepEmote) { playerEmote.id = null; playerEmote.seatId = null; }
-  updatePlayerHeight();
+  if (playerEmote.id !== 'sit') return;
+  pendingEmoteAfterStand = typeof pendingId === 'string' ? pendingId : null;
+  const seat = playerEmote.seatId ? findSeatById(playerEmote.seatId) : null;
+  if (seat) {
+    startSeatTransition('stand', seat);
+    return;
+  }
+  const now = Date.now();
+  playerEmote.id = 'stand'; playerEmote.startedAt = now;
+  playerEmote.seatId = null; playerEmote.lastAt = now;
   updateSeatButton(true);
+  pollMultiSoon();
+  setTimeout(() => {
+    if (playerEmote.id === 'stand' && !seatTransition) {
+      playerEmote.id = null;
+      updatePlayerHeight();
+      if (pendingEmoteAfterStand) {
+        const id = pendingEmoteAfterStand;
+        pendingEmoteAfterStand = null;
+        startEmoteNow(id);
+      }
+      pollMultiSoon();
+    }
+  }, SEAT_TRANSITION_SEC * 1000 + 60);
 }
 // 座れる場所: 街のベンチ + 家の中の椅子・ソファ
 function availableSeats() {
@@ -7958,13 +8168,19 @@ function availableSeats() {
           ry: plot.rotY + (item.ry || 0) + Math.PI, label: '椅子',
         });
       } else if (item.id === 'sofa') {
+        // 左右2席。中心は各クッションの前寄りで、膝とすねが
+        // ソファ前面へ出る位置にする。座面上面0.50mに対しアバター原点は床+0.04mで、
+        // おしりがクッション上面へ乗り、脚は前へ出て靴底が床へ付く。
         for (const off of [-0.45, 0.45]) {
-          const lx = item.x + off * Math.cos(item.ry || 0);
-          const lz = item.z - off * Math.sin(item.ry || 0);
+          const depth = -0.02;
+          const lx = item.x + off * Math.cos(item.ry || 0) +
+            depth * Math.sin(item.ry || 0);
+          const lz = item.z - off * Math.sin(item.ry || 0) +
+            depth * Math.cos(item.ry || 0);
           const w = plotWorld(plot, lx, lz, 0);
           seats.push({
             id: 'sofa:' + plot.id + ':' + floor + ':' + item.uid + ':' + off,
-            x: w.x, z: w.z, y: baseY + 0.34, floorY: baseY,
+            x: w.x, z: w.z, y: baseY + 0.04, floorY: baseY,
             ry: plot.rotY + (item.ry || 0) + Math.PI, label: 'ソファ',
           });
         }
@@ -8014,40 +8230,51 @@ function updateSeatButton(force) {
     return;
   }
   if (playerEmote.id === 'sit') {
-    setSeatButton(btn, 'stand', '立つ', false);
+    const moving = !!seatTransition;
+    setSeatButton(btn, 'stand', moving ? '座っています…' : '立つ', moving);
+    return;
+  }
+  if (playerEmote.id === 'stand') {
+    setSeatButton(btn, 'stand', '立っています…', true);
     return;
   }
   // 毎フレーム全座席を走査してDOMを書き換えない
   const now = performance.now();
   if (!force && now - seatButtonAt < 150) return;
   seatButtonAt = now;
-  let best = null, bestD = 1.7;
+  // ソファの片側が使用中でも、空いているもう片側を選ぶ。
+  let best = null, bestD = 1.9;
+  let occupiedBest = null, occupiedD = 1.9;
   for (const seat of availableSeats()) {
     const d = Math.hypot(player.pos.x - seat.x, player.pos.z - seat.z);
-    if (d < bestD) { bestD = d; best = seat; }
+    if (seatOccupied(seat.id)) {
+      if (d < occupiedD) { occupiedD = d; occupiedBest = seat; }
+    } else if (d < bestD) { bestD = d; best = seat; }
   }
   nearestSeat = best;
   if (best) {
-    const occupied = seatOccupied(best.id);
-    setSeatButton(btn, occupied ? 'occupied' : 'sit',
-      occupied ? best.label + 'は使用中' : best.label + 'に座る', occupied);
+    setSeatButton(btn, 'sit', best.label + 'に座る', false);
+  } else if (occupiedBest) {
+    setSeatButton(btn, 'occupied', occupiedBest.label + 'は使用中', true);
   } else {
     btn.classList.add('hidden');
     seatButtonState = '';
   }
 }
 function sitOnNearestSeat() {
-  if (playerEmote.id === 'sit') { standUp(); pollMultiSoon(); return; }
-  const seat = nearestSeat;
-  if (!seat || seatOccupied(seat.id)) return;
-  player.pos.set(seat.x, seat.y, seat.z);
-  player.yaw = seat.ry;
-  playerEmote.id = 'sit';
-  playerEmote.startedAt = Date.now();
-  playerEmote.seatId = seat.id;
-  playerEmote.lastAt = Date.now();
-  updateSeatButton(true);
-  pollMultiSoon();
+  if (playerEmote.id === 'sit') { standUp(); return; }
+  if (playerEmote.id === 'stand' || seatTransition) return;
+  // 表示時ではなく押した時点で空席を選び直す。
+  let seat = null, bestD = 1.9;
+  for (const candidate of availableSeats()) {
+    if (seatOccupied(candidate.id)) continue;
+    const d = Math.hypot(player.pos.x - candidate.x,
+      player.pos.z - candidate.z);
+    if (d < bestD) { bestD = d; seat = candidate; }
+  }
+  if (!seat) return;
+  nearestSeat = seat;
+  startSeatTransition('sit', seat);
 }
 function npcReactToEmote(id) {
   for (const npc of npcs) {
@@ -8713,22 +8940,22 @@ function canMoveTown(to) {
         Math.abs(player.pos.y - area.y) < 1.25) || null;
       const targetArea = areas.find((area) =>
         !(area.kind === 'terrace' && isTerraceStairOpening(data, l)) &&
-        Math.abs(l.x - area.cx) <= area.hw - 0.16 &&
-        Math.abs(l.z - area.cz) <= area.hd - 0.16 &&
+        Math.abs(l.x - area.cx) <= area.hw - 0.3 &&
+        Math.abs(l.z - area.cz) <= area.hd - 0.3 &&
         Math.abs(player.pos.y - area.y) < 1.6) || null;
       const balconyDoorway = areas.find((area) => area.kind === 'balcony' &&
         Math.abs(player.pos.y - area.y) < 1.6 &&
         (area.out.z !== 0
-          ? Math.abs(l.x - area.cx) < 0.48 &&
+          ? Math.abs(l.x - area.cx) < 0.64 &&
             Math.abs(l.z - (area.out.z < 0 ? HOUSE_FRONT_Z : back)) < 0.55
-          : Math.abs(l.z - area.cz) < 0.48 &&
+          : Math.abs(l.z - area.cz) < 0.64 &&
             Math.abs(l.x - area.out.x * half) < 0.55));
       if (balconyDoorway) return true;
       if (curArea || targetArea) {
         const area = targetArea || curArea;
         const stair = stairGeom(shape);
-        const inStairTop = (v) => v.x >= stair.xMin - 0.1 &&
-          v.z > stair.zTop - 0.7 && v.z < stair.zTop + 0.9;
+        const inStairTop = (v) => v.x >= stair.xMin - 0.65 &&
+          v.z > stair.zTop - 0.95 && v.z < stair.zTop + 1.25;
         let doorway = false;
         if (area.kind === 'terrace') {
           doorway = (inStairTop(curL) || curArea === area) &&
@@ -8746,6 +8973,14 @@ function canMoveTown(to) {
         }
         if (curArea && targetArea && curArea === targetArea) return true;
         if (doorway && (targetArea || curArea)) return true;
+        // 階段の途中・開口の縁では、テラス判定と階段判定の境目で
+        // 止まらない。開口へ戻る／テラスへ出る動きは通す。
+        if (area.kind === 'terrace' && player.stairBase !== null &&
+            l.x >= stair.xMin - 0.75 && l.x <= stair.xMax + 0.25 &&
+            l.z > stair.zTop - 1.0 && l.z < stair.zBottom + 0.75) return true;
+        if (area.kind === 'terrace' && curArea === area &&
+            isTerraceStairOpening(data, l) &&
+            Math.abs(player.pos.y - area.y) < 1.9) return true;
         return false; // 手すりの外へは出られない
       }
     }
@@ -8762,23 +8997,31 @@ function canMoveTown(to) {
       // 家具 (いる階のものだけ。階段の途中では判定しない)
       const onFloor = clamp(player.buildingFloor || 1, 1, floors);
       const curL = plotLocal(plot, player.pos);
-      const onStair = floors > 1 && curL.x >= stair.xMin &&
-        curL.z > stair.zTop - 0.4 && curL.z < stair.zBottom + 0.4;
-      if (!onStair && l.z > HOUSE_FRONT_Z && l.z < back) {
+      const hasStair = floors > 1 ||
+        outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace');
+      const inStairLane = (v) => hasStair && v.x >= stair.xMin - 0.3 &&
+        v.x <= stair.xMax + 0.1 &&
+        v.z > stair.zTop - 0.85 && v.z < stair.zBottom + 0.85;
+      const onStair = player.stairBase !== null || inStairLane(curL);
+      if (!onStair && !inStairLane(l) && l.z > HOUSE_FRONT_Z && l.z < back) {
         for (const fp of furnitureFootprints(
           floorDataOf(data, onFloor), data, shape)) {
           if (Math.abs(l.x - fp.x) < fp.w / 2 + PLAYER_R - 0.08 &&
               Math.abs(l.z - fp.z) < fp.d / 2 + PLAYER_R - 0.08) return false;
         }
       }
-      // 階段帯へは下端・上端からだけ入れる (手すりを越えない)
-      if ((floors > 1 || outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace')) && l.z > HOUSE_FRONT_Z && l.z < back) {
-        const cur = plotLocal(plot, player.pos);
-        const inStair = (v) => v.x >= stair.xMin && v.z > stair.zTop - 0.4 &&
-          v.z < stair.zBottom + 0.4;
-        if (inStair(cur) !== inStair(l) &&
-            l.z > stair.zTop + 0.4 && l.z < stair.zBottom - 0.4 &&
-            cur.z > stair.zTop + 0.4 && cur.z < stair.zBottom - 0.4) return false;
+      // 階段帯へは上端・下端の踊り場から入る。途中では手すりを
+      // 越えないが、既に階段上にいる場合は横へ少しずれても
+      // 戻れるよう、完全には塞がない (挟まって動けない状態を作らない)。
+      if (hasStair && l.z > HOUSE_FRONT_Z && l.z < back) {
+        const middle = (v) => v.z > stair.zTop + 1.15 &&
+          v.z < stair.zBottom - 1.15;
+        if (player.stairBase === null &&
+            inStairLane(curL) !== inStairLane(l) && middle(curL) && middle(l)) {
+          return false;
+        }
+        if (player.stairBase !== null && middle(l) &&
+            l.x < stair.xMin + 0.3 && l.x < curL.x - 0.001) return false;
       }
     }
   }
@@ -8799,6 +9042,10 @@ function townPlotInside(pos) {
   return null;
 }
 function updatePlayerHeight() {
+  // 座席に座っている／座席との間で遷移している間は、床の高さで
+  // 座面の高さを上書きしない (ソファへめり込む原因だった)。
+  if ((playerEmote.id === 'sit' || playerEmote.id === 'stand') &&
+      playerEmote.seatId) return;
   const inside = townPlotInside(player.pos);
   if (!inside) {
     player.buildingFloor = 1;
@@ -8822,35 +9069,61 @@ function updatePlayerHeight() {
   const l = inside.local;
   const terrace = outdoorAreasOf(data, inside.plot)
     .find((area) => area.kind === 'terrace') || null;
-  const flights = Math.max(0, floors - 1) + (terrace ? 1 : 0);
-  const inStair = flights > 0 && l.x >= stair.xMin &&
-    l.z > stair.zTop - 0.4 && l.z < stair.zBottom + 0.4;
-  if (inStair) {
-    if (player.stairBase === null) {
-      player.stairBase = l.z > stair.zBottom - 1.2
-        ? clamp(player.buildingFloor, 1, flights)
-        : l.z < stair.zTop + 1.2
-          ? clamp(player.buildingFloor - 1, 1, flights)
-          : clamp(player.buildingFloor, 1, flights);
-      if (terrace && player.buildingFloor >= floors &&
-          l.z > stair.zBottom - 1.2) player.stairBase = floors;
-      // 屋上テラスから降り始めた場合も、テラスへの階段として扱う。
-      // 高さで見分ける (最上階の床から階段上端へ入った場合は通常の階段)。
-      if (terrace && Math.abs(player.pos.y - terrace.y) < 1.6 &&
-          l.z < stair.zTop + 1.2) player.stairBase = floors;
-    }
+  const flights = [];
+  for (let f = 1; f < floors; f++) {
+    flights.push({ base: f, baseY: floorBaseY(shape, f),
+      topY: floorBaseY(shape, f + 1), topFloor: f + 1, terrace: false });
+  }
+  if (terrace) {
+    flights.push({ base: floors, baseY: floorBaseY(shape, floors),
+      topY: terrace.y, topFloor: floors, terrace: true });
+  }
+  const inStairLane = flights.length > 0 &&
+    l.x >= stair.xMin - 0.3 && l.x <= stair.xMax + 0.1 &&
+    l.z > stair.zTop - 0.85 && l.z < stair.zBottom + 0.85;
+  // 一度階段へ入ったら、横へ少しずれても踊り場へ出るまでは
+  // 階段の高さを保つ。床の高さへ落として天井・床スラブの下へ
+  // 挟むことがない。
+  const stairActive = flights.length > 0 && player.stairBase !== null &&
+    l.z > stair.zTop - 0.9 && l.z < stair.zBottom + 0.9 &&
+    l.x > stair.xMin - 1.35;
+  if (inStairLane || stairActive) {
     const progress = stairProgressOf(shape, l.z);
-    const rise = player.stairBase < floors
-      ? floorHeightOf(shape, player.stairBase)
-      : terrace.y - floorBaseY(shape, floors);
-    player.pos.y = floorBaseY(shape, player.stairBase) + progress * rise;
-    if (progress > 0.97) {
-      player.buildingFloor = Math.min(player.stairBase + 1, floors);
-      if (terrace && player.stairBase >= floors) {
-        player.outdoorArea = 'terrace';
+    let flight = flights.find((fl) => fl.base === player.stairBase) || null;
+    if (!flight) {
+      if (l.z > stair.zBottom - 1.25) {
+        flight = flights.find((fl) => fl.base ===
+          clamp(player.buildingFloor, 1, floors)) || flights[flights.length - 1];
+      } else if (l.z < stair.zTop + 1.25) {
+        if (terrace && Math.abs(player.pos.y - terrace.y) < 1.6) {
+          flight = flights.find((fl) => fl.terrace) || flights[flights.length - 1];
+        } else {
+          flight = flights.find((fl) => fl.base ===
+            clamp(player.buildingFloor - 1, 1, floors)) || flights[0];
+        }
+      } else {
+        flight = flights.reduce((best, fl) => {
+          const expected = fl.baseY + progress * (fl.topY - fl.baseY);
+          const d = Math.abs(expected - player.pos.y);
+          return !best || d < best.d ? { fl, d } : best;
+        }, null).fl;
       }
-    } else if (progress < 0.03) {
-      player.buildingFloor = Math.min(player.stairBase, floors);
+      player.stairBase = flight.base;
+    }
+    player.pos.y = flight.baseY + progress * (flight.topY - flight.baseY);
+    player.buildingFloor = progress > 0.55 ? flight.topFloor : flight.base;
+    player.outdoorArea = '';
+    if (l.z <= stair.zTop - 0.55) {
+      // 上の踊り場へ出た。
+      player.pos.y = flight.topY;
+      player.buildingFloor = flight.topFloor;
+      player.outdoorArea = flight.terrace ? 'terrace' : '';
+      player.stairBase = null;
+    } else if (l.z >= stair.zBottom + 0.55) {
+      // 下の踊り場へ出た。
+      player.pos.y = flight.baseY;
+      player.buildingFloor = flight.base;
+      player.stairBase = null;
     }
     return;
   }
@@ -8871,6 +9144,23 @@ function tryMove(delta) {
     if (canMove(player.pos, nx)) { player.pos.copy(nx); moved = true; continue; }
     const nz = player.pos.clone(); nz.z += step.z;
     if (canMove(player.pos, nz)) { player.pos.copy(nz); moved = true; continue; }
+    // テラス／ベランダの端では、斜め移動を端に沿う動きへ変えて
+    // 引っかかったまま止まらないようにする。
+    const inside = townPlotInside(player.pos);
+    if (inside && inside.area) {
+      const a = inside.area;
+      const nl = plotLocal(inside.plot, next);
+      const clampedLocal = {
+        x: clamp(nl.x, a.cx - a.hw + 0.3, a.cx + a.hw - 0.3),
+        z: clamp(nl.z, a.cz - a.hd + 0.3, a.cz + a.hd - 0.3),
+      };
+      const clamped = plotWorld(inside.plot, clampedLocal.x, clampedLocal.z,
+        player.pos.y);
+      if (clamped.distanceTo(player.pos) > 0.001 &&
+          canMove(player.pos, clamped)) {
+        player.pos.copy(clamped); moved = true; continue;
+      }
+    }
     break;
   }
   return moved;
@@ -9268,29 +9558,122 @@ function updateCameraView() {
     const back = new THREE.Vector3(
       Math.sin(camYaw) * Math.cos(camPitch), Math.sin(camPitch),
       Math.cos(camYaw) * Math.cos(camPitch));
-    camera.position.copy(headPos).addScaledVector(back, -camDist);
+    const desired = headPos.clone().addScaledVector(back, -camDist);
+    camera.position.copy(desired);
     if (camera.position.y < 0.45) camera.position.y = 0.45;
-    // 家の中ではカメラを壁の外へ出さない。外壁に遮られて
-    // 展示が見えなくなるのを防ぐ。
+    // 家・階段・テラス・ベランダでは、カメラだけ壁・天井・屋根・
+    // 床スラブの外へ出さない。遮蔽物を越える前に距離を詰める。
     const inside = townPlotInside(player.pos);
-    if (inside && !inside.area) {
+    if (inside) {
       const shape = inside.shape;
-      const local = plotLocal(inside.plot, camera.position);
-      const headLocal = plotLocal(inside.plot, headPos);
-      const shoulder = Math.abs(local.z - headLocal.z) < 3 &&
-        Math.abs(local.x - headLocal.x) < 1.2 ? 0.9 : 0;
-      const clamped = plotWorld(inside.plot,
-        clamp(local.x + shoulder, -shape.width / 2 + 0.35, shape.width / 2 - 0.35),
-        clamp(local.z, HOUSE_FRONT_Z + 0.35,
-          HOUSE_FRONT_Z + shape.depth - 0.35),
-        camera.position.y);
-      camera.position.x = clamped.x;
-      camera.position.z = clamped.z;
-      const floor = clamp(player.buildingFloor || 1, 1,
-        buildingFloors(state.rooms[inside.plot.id]));
-      camera.position.y = clamp(camera.position.y,
-        floorBaseY(shape, floor) + 0.45,
-        floorBaseY(shape, floor) + floorHeightOf(shape, floor) - 0.25);
+      const data = state.rooms[inside.plot.id];
+      const floors = buildingFloors(data);
+      const stair = stairGeom(shape);
+      const terrace = outdoorAreasOf(data, inside.plot)
+        .find((area) => area.kind === 'terrace') || null;
+      const inOpening = (l) => l.x >= stair.xMin - 0.05 &&
+        l.x <= stair.xMax + 0.05 && l.z > stair.zTop - 0.05 &&
+        l.z < stair.zBottom + 0.35;
+      const valid = (pos) => {
+        const l = plotLocal(inside.plot, pos);
+        if (inside.area) {
+          const a = inside.area;
+          if (pos.y < a.y + 0.32 || pos.y > a.y + 3.1) return false;
+          if (a.kind === 'balcony') {
+            // ベランダは狭いので、カメラは手すりの外側・横へ回してよい。
+            // ただし壁の向こうの室内へ入って壁で画面を塞がない。
+            if (Math.abs(l.x - a.cx) > a.hw + 2.4 ||
+                Math.abs(l.z - a.cz) > a.hd + 2.4) return false;
+            const inHouse = Math.abs(l.x) < shape.width / 2 - 0.1 &&
+              l.z > HOUSE_FRONT_Z + 0.1 &&
+              l.z < HOUSE_FRONT_Z + shape.depth - 0.1;
+            if (!inHouse) return true;
+            return a.out.z !== 0
+              ? Math.abs(l.x - a.cx) < 0.5 &&
+                Math.abs(l.z - (a.out.z < 0 ? HOUSE_FRONT_Z : HOUSE_FRONT_Z + shape.depth)) < 0.7
+              : Math.abs(l.z - a.cz) < 0.5 &&
+                Math.abs(Math.abs(l.x) - shape.width / 2) < 0.7;
+          }
+          const mx = Math.min(1.35, a.hw * 0.38);
+          const mz = Math.min(1.35, a.hd * 0.38);
+          return Math.abs(l.x - a.cx) <= a.hw - mx &&
+            Math.abs(l.z - a.cz) <= a.hd - mz;
+        }
+        if (Math.abs(l.x) > shape.width / 2 - 0.45) return false;
+        if (l.z < HOUSE_FRONT_Z + 0.45 ||
+            l.z > HOUSE_FRONT_Z + shape.depth - 0.45) return false;
+        if (pos.y < player.pos.y + 0.32 ||
+            pos.y > player.pos.y + 2.62) return false;
+        // 階の境目の床・天井は、階段開口以外では越えない。
+        // 境目の向こう側へ抜けた位置も不可にし、カメラだけ
+        // 天井・床スラブの外へ出て画面が塞がれないようにする。
+        for (let f = 2; f <= floors; f++) {
+          const boundary = floorBaseY(shape, f);
+          if (!inOpening(l) &&
+              ((headPos.y < boundary && pos.y > boundary - 0.18) ||
+               (headPos.y >= boundary && pos.y < boundary + 0.18))) return false;
+        }
+        const totalH = floorBaseY(shape, floors) +
+          floorHeightOf(shape, floors);
+        if (terrace) {
+          if (!inOpening(l) &&
+              ((headPos.y < terrace.y && pos.y > terrace.y - 0.18) ||
+               (headPos.y >= terrace.y && pos.y < terrace.y + 0.18))) return false;
+        } else if (pos.y > totalH - 0.24) return false;
+        return true;
+      };
+      if (!valid(desired)) {
+        // ただ距離を詰めると頭で画面が埋まる。壁・天井・手すりの
+        // 内側で、希望方向にいちばん近い位置へカメラを滑らせる。
+        const cacheKey = [Math.round(headPos.x * 5), Math.round(headPos.y * 5),
+          Math.round(headPos.z * 5), Math.round(camYaw * 10),
+          Math.round(camPitch * 10), Math.round(camDist * 2),
+          player.outdoorArea || '', player.buildingFloor].join(':');
+        if (cameraSlideCache && cameraSlideCache.key === cacheKey) {
+          camera.position.copy(headPos).add(cameraSlideCache.offset);
+          if (valid(camera.position)) {
+            camera.lookAt(headPos.x, headPos.y - 0.12, headPos.z);
+            return;
+          }
+        }
+        const segmentValid = (pos) => {
+          for (let i = 1; i <= 6; i++) {
+            if (!valid(headPos.clone().lerp(pos, i / 6))) return false;
+          }
+          return true;
+        };
+        const desiredDir = desired.clone().sub(headPos).normalize();
+        let best = null;
+        for (const radius of [camDist, 3.0, 2.2, 1.6]) {
+          if (radius > camDist + 0.01) continue;
+          for (let i = 0; i < 36; i++) {
+            const ang = i / 36 * Math.PI * 2;
+            for (const dy of [desired.y - headPos.y, 0.35]) {
+              const horiz = Math.sqrt(Math.max(0.2, radius * radius - dy * dy));
+              const pos = headPos.clone().add(new THREE.Vector3(
+                Math.sin(ang) * horiz, dy, Math.cos(ang) * horiz));
+              if (!valid(pos) || !segmentValid(pos)) continue;
+              const dir = pos.clone().sub(headPos).normalize();
+              const score = dir.dot(desiredDir) * 2 + radius / Math.max(1, camDist);
+              if (!best || score > best.score) best = { pos, score };
+            }
+          }
+          if (best && radius <= 2.2) break;
+        }
+        if (best) {
+          cameraSlideCache = { key: cacheKey,
+            offset: best.pos.clone().sub(headPos) };
+          camera.position.copy(best.pos);
+        } else {
+          let lo = 0, hi = 1;
+          for (let i = 0; i < 28; i++) {
+            const mid = (lo + hi) / 2;
+            const pos = headPos.clone().lerp(desired, mid);
+            if (valid(pos)) lo = mid; else hi = mid;
+          }
+          camera.position.copy(headPos.clone().lerp(desired, lo));
+        }
+      }
     }
     camera.lookAt(headPos.clone().add(new THREE.Vector3(0, 0.15, 0)));
   }
@@ -11319,6 +11702,8 @@ function applyFollowTarget(target) {
   followMode.targetPitch = typeof target.pitch === 'number' ? target.pitch : 0.32;
   followMode.targetCamDist = typeof target.camDist === 'number' ? target.camDist : 6.2;
   player.moving = target.moving === true;
+  seatTransition = null;
+  pendingEmoteAfterStand = null;
   if (target.emote && emoteById(target.emote.id)) {
     playerEmote.id = target.emote.id;
     playerEmote.startedAt = target.emote.startedAt;
@@ -11890,9 +12275,14 @@ function animate() {
     moveDir = updateTour(dt);
   }
   if (!followMode.active) player.moving = false;
-  if (moveDir && playerEmote.id === 'sit' && !followMode.active) {
+  if (!followMode.active && seatTransition) {
+    updateSeatTransition();
+    moveDir = null;
+  } else if (moveDir && playerEmote.id === 'sit' && !followMode.active) {
     standUp();
-    pollMultiSoon();
+    moveDir = null;
+  } else if (moveDir && playerEmote.id === 'stand' && !followMode.active) {
+    moveDir = null;
   }
   if (moveDir) {
     const speed = (keys.shift ? 8 : 4.6) * (tour.active && ix === 0 && iz === 0 ? tour.speedFactor : 1);
@@ -13359,6 +13749,47 @@ window.__galleryPerf = {
     return { moved, pos: player.pos.toArray(),
       local: plotLocal(plot, player.pos), area: player.outdoorArea,
       floor: player.buildingFloor, location: detectLocation() };
+  },
+  seatState: () => ({
+    emote: { ...playerEmote },
+    transition: seatTransition ? { ...seatTransition,
+      seat: { ...seatTransition.seat } } : null,
+    seats: availableSeats().map((seat) => ({ ...seat,
+      occupied: seatOccupied(seat.id) })),
+    pos: player.pos.toArray(), yaw: player.yaw,
+    peers: [...remoteUsers.values()].map((peer) => ({
+      name: peer.name, pos: peer.pos.toArray(), emote: peer.emote || null,
+    })),
+  }),
+  sitNearest: () => { sitOnNearestSeat(); return window.__galleryPerf.seatState(); },
+  stand: () => { standUp(); return window.__galleryPerf.seatState(); },
+  holdSeatTransition: (progress) => {
+    if (seatTransition) {
+      const held = seatTransition.holdProgress;
+      seatTransition.holdProgress = progress == null ? null : clamp(progress, 0, 1);
+      const p = progress == null ? (held || 0) : seatTransition.holdProgress;
+      seatTransition.startedAt = Date.now() - p * SEAT_TRANSITION_SEC * 1000;
+      playerEmote.startedAt = seatTransition.startedAt;
+      updateSeatTransition();
+    }
+    return window.__galleryPerf.seatState();
+  },
+  cameraState: () => {
+    const inside = townPlotInside(player.pos);
+    return { pos: camera.position.toArray(), player: player.pos.toArray(),
+      dist: camera.position.distanceTo(player.pos.clone().add(new THREE.Vector3(0, 1.55, 0))),
+      local: inside ? plotLocal(inside.plot, camera.position) : null,
+      area: inside && inside.area ? inside.area.kind : '',
+      floor: player.buildingFloor, stairBase: player.stairBase };
+  },
+  stairState: (id) => {
+    const plot = townPlotById(id || (townPlotInside(player.pos) || {}).plot?.id);
+    if (!plot) return null;
+    const shape = houseShapeOf(state.rooms[plot.id]);
+    return { stair: stairGeom(shape), local: plotLocal(plot, player.pos),
+      pos: player.pos.toArray(), floor: player.buildingFloor,
+      stairBase: player.stairBase, area: player.outdoorArea,
+      location: detectLocation() };
   },
   roomState: (id) => {
     const data = state.rooms[id];

@@ -82,8 +82,11 @@ export const EMOTES = [
   { id: 'heart', label: 'ハート', mark: '♥', duration: 2.6 },
   { id: 'sleepy', label: '眠い', mark: 'Zzz', duration: 3.0 },
   { id: 'sit', label: '座る', mark: '…', duration: 0, loop: true },
+  // 立ち上がりはボタンに出さない遷移用。座席IDを保ったまま
+  // 他のユーザーへも腰を上げる動きを伝える。
+  { id: 'stand', label: '立つ', mark: '', duration: 0.75, hidden: true },
 ];
-export const EMOTE_IDS = EMOTES.map((e) => e.id);
+export const EMOTE_IDS = EMOTES.filter((e) => !e.hidden).map((e) => e.id);
 export const emoteById = (id) => EMOTES.find((e) => e.id === id) || null;
 // 並び順の正規化: 未知ID除去・重複除去・不足分は既定順で補う
 export function normalizeEmoteOrder(raw) {
@@ -108,5 +111,6 @@ export function sanitizeEmote(raw, now) {
   if (def.loop && t - startedAt > 30 * 60 * 1000) return null;
   const seatId = typeof raw.seatId === 'string' &&
     /^[A-Za-z0-9:_.,-]{1,96}$/.test(raw.seatId) ? raw.seatId : null;
-  return { id: def.id, startedAt, seatId: def.loop ? seatId : null };
+  return { id: def.id, startedAt,
+    seatId: def.loop || def.id === 'stand' ? seatId : null };
 }

@@ -262,7 +262,7 @@ export function catalogEntries(category, field) {
   if (category === 'avatar') {
     const colors = ['#7fb3d5','#f2b8c6','#8ab88a','#f2d5a8','#b8a8e8','#f28bb4'];
     const catalog = { ...AVATAR_CATALOG,
-      emoteOrder: EMOTES.map((e) => [e.id, e.label]) };
+      emoteOrder: EMOTES.filter((e) => !e.hidden).map((e) => [e.id, e.label]) };
     return Object.entries(catalog)
       .filter(([id]) => !field || id === field)
       .flatMap(([id, options], fi) => options.map(([variant, label], i) => ({
