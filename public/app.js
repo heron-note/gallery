@@ -2,26 +2,26 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-wall1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-wall1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-wall1';
+} from './town-layout.js?v=20261220-clear1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-clear1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-clear1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261220-wall1';
+} from './town-life.js?v=20261220-clear1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-wall1';
+} from './avatar-catalog.js?v=20261220-clear1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-wall1';
+} from './asset-manifest.js?v=20261220-clear1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-wall1';
+} from './seasonal-stage.js?v=20261220-clear1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -31,7 +31,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-wall1';
+const BOOT_VERSION = '20261220-clear1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -4201,10 +4201,27 @@ function furnitureSlotPos(slot, shape) {
   return pos[slot] || pos.center;
 }
 // 家具の当たり判定 (ラグ以外)。向きを反映した占有範囲。
+// 配置可否の占有範囲 (FURNITURE_SIZES) とは別に、見た目の実寸で
+// 判定する。丸テーブルは直径1.56mで、配置用の奥行き1.0mのままだと
+// 前後から体が0.28m入り、観葉植物の葉・ランプの笠・ソファの肘掛けも
+// 配置用範囲より張り出していた。
 function furnitureFootprints(fd, data, shape) {
+  const visualSizes = {
+    table: [1.5, 0.95], chair: [0.52, 0.55], sofa: [2.16, 0.92],
+    plant: [1.0, 1.0], lamp: [0.6, 0.6], bookshelf: [1.72, 0.48],
+    bed: [1.32, 2.34],
+  };
   return furnitureOf(fd, data, shape)
     .filter((it) => it.id !== 'rug')
-    .map((it) => furnitureFootprint(it));
+    .map((it) => {
+      if (it.id === 'table' && furnitureVariantOf(it) === 'round-white') {
+        return { x: it.x, z: it.z, w: 1.56, d: 1.56 };
+      }
+      const [w, d] = visualSizes[it.id] || [0.6, 0.6];
+      const c = Math.abs(Math.cos(it.ry || 0));
+      const s = Math.abs(Math.sin(it.ry || 0));
+      return { x: it.x, z: it.z, w: w * c + d * s, d: w * s + d * c };
+    });
 }
 // 家具を共通部品として置く。配置は決められた位置で、
 // 展示枠・階段・入口を塞がない。
@@ -4555,6 +4572,7 @@ let townFountain = null;
 let townInteriorCheckAt = 0;
 let townDoors = []; // {plot, group, leaves:[{pivot,dir}], openness, type}
 let townBenchSeats = []; // 座れるベンチ {x,z,y,ry,id}
+let townStreetObstacles = { trees: [], lamps: [], benches: [] };
 let pendingTownDetails = []; // 近づいたときだけ読む看板・路面・屋台質感
 let vacantSignMat = null;
 
@@ -5177,11 +5195,11 @@ function resolveBuildingParts(data, plot) {
 
 // ベランダ・屋上テラスの歩ける範囲。部品の位置・倍率から決めるので、
 // 外観を変えても出入り口と床の高さが表示と一致する。
-function outdoorAreasOf(data, plot) {
+function outdoorAreasOf(data, plot, resolvedParts) {
   if (!data || !plot) return [];
   const shape = houseShapeOf(data);
   const floors = buildingFloors(data);
-  const { parts } = resolveBuildingParts(data, plot);
+  const parts = resolvedParts || resolveBuildingParts(data, plot).parts;
   const areas = [];
   for (const part of parts) {
     const at = part.at || [0, 0, 0];
@@ -6362,6 +6380,9 @@ function buildTown(focus) {
   }
   const plan = planStreetFurniture(streetsForPlan, TOWN_PLOTS, TOWN_STALLS,
     Object.assign({ benchRadius: 13 }, TOWN_PLAZA));
+  // 木・街灯・ベンチの当たり判定は配置計画そのものを使う。
+  // 表示の詳細化・簡略化で判定が変わらないようにする。
+  townStreetObstacles = plan;
   const cellForPoint = (x, z) => {
     if (Math.abs(x) <= TOWN_PLAZA.halfX &&
         Math.abs(z) <= TOWN_PLAZA.halfZ) {
@@ -6976,7 +6997,8 @@ function buildChristmasTree(parent) {
     const star = new THREE.Mesh(starGeo, starMat);
     star.position.y = 9.25; star.rotation.y = ry; g.add(star);
   }
-  // 噴水の外側へプレゼントを置く。歩行線と噴水の当たり判定は変えない。
+  // 噴水の外側へプレゼントを置く。箱の対角まで当たり判定に入れ、
+  // 体が箱へ入る位置まで進めないようにする。
   const presentColors = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00',
     '#6a1b9a', '#00838f'];
   for (let i = 0; i < 10; i++) {
@@ -6993,6 +7015,9 @@ function buildChristmasTree(parent) {
     const ribbonB = box(0.09, size * 0.76, size * 1.02, '#fff3c4',
       present.position.x, present.position.y, present.position.z);
     ribbonB.rotation.y = present.rotation.y; g.add(ribbonB);
+    seasonalCollisionCircles.push({
+      x: present.position.x, z: present.position.z, r: size * 0.72,
+    });
   }
   parent.add(g);
   if (seasonalStats) {
@@ -7100,9 +7125,10 @@ function buildChristmasBase(parent) {
   g.add(buildSnowman(5.8, 5.4, -0.55, 1.0, '#c62828'));
   g.add(buildSnowman(-5.8, 5.4, 0.55, 0.92, '#1565c0'));
   g.add(buildSnowman(7.2, -5.6, 2.65, 0.86, '#2e7d32'));
+  // 雪だるまは枝の腕の先 (中心から約0.84×倍率) まで判定に入れる。
   seasonalCollisionCircles.push(
-    { x: 5.8, z: 5.4, r: 0.72 }, { x: -5.8, z: 5.4, r: 0.68 },
-    { x: 7.2, z: -5.6, r: 0.64 });
+    { x: 5.8, z: 5.4, r: 0.84 }, { x: -5.8, z: 5.4, r: 0.77 },
+    { x: 7.2, z: -5.6, r: 0.72 });
   // 公園の入口と十字路へガーランドを渡す。
   const bulbs = [];
   const spans = [
@@ -7139,7 +7165,7 @@ function* buildChristmasCellDecor(cell) {
     ];
     for (const [x, z, ry, scale, color] of spots) {
       g.add(buildSnowman(x, z, ry, scale, color));
-      seasonalCollisionCircles.push({ x, z, r: 0.68 * scale });
+      seasonalCollisionCircles.push({ x, z, r: 0.84 * scale });
     }
   }
   const bulbs = [], ornaments = [], wreaths = [], bows = [];
@@ -8915,31 +8941,254 @@ addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; highlightJ
 // 0.35m離す旧判定では、内壁面までの距離が0.23mしかなく、体が
 // 半分めり込んで見えた。
 const AVATAR_VISUAL_R = 0.57;
+// ツインテール (横へ約0.78m)・ポニーテール (後ろへ約0.82m)・
+// 麦わら帽子 (つば半径0.70m)・キャップのつば・着物の袖・バッグは
+// 基本の見た目より張り出す。壁・家具・屋外の障害物では実際の
+// 張り出しで止まる。ドア・階段・ベランダのように通路自体が
+// 狭い場所では基本半径で判定し、通れなくならないようにする
+// (髪・つばが枠へ軽く触れることは残る)。
+function avatarVisualR() {
+  const cfg = state.avatar || {};
+  let extent = 0.52;
+  if (cfg.hairStyle === 'twin') extent = Math.max(extent, 0.78);
+  if (cfg.hairStyle === 'ponytail' || cfg.hairStyle === 'sidetail') {
+    extent = Math.max(extent, 0.82);
+  }
+  if (cfg.headAccessory === 'strawHat') extent = Math.max(extent, 0.70);
+  if (cfg.headAccessory === 'cap') extent = Math.max(extent, 0.91);
+  if (cfg.topStyle === 'kimono') extent = Math.max(extent, 0.59);
+  if (cfg.carryAccessory === 'bag') extent = Math.max(extent, 0.59);
+  const scale = clamp(Number(cfg.heightScale) || 1, 0.92, 1.08);
+  return Math.max(AVATAR_VISUAL_R, extent * scale);
+}
 // 内壁の表示面は構造上の壁面より室内側へ0.12m出ている。
 const WALL_FACE_OFFSET = 0.12;
 const PLAYER_R = AVATAR_VISUAL_R + WALL_FACE_OFFSET;
 // 手すりの表示面は歩ける範囲の縁より少し内側にある。
 const RAILING_INSET = AVATAR_VISUAL_R + 0.13;
+
+// 家まわりの当たり判定形状 (家ローカル座標)。壁そのものは
+// canMoveTown の壁帯で判定し、ここでは壁から張り出すものと
+// 敷地・テラス・ベランダの物を、表示部品の位置・倍率から作る。
+// 形は {x,z,hw,hd,ry} の矩形か {x,z,r} の円で、y0..y1 が
+// 高さの範囲。outsideOnly は正面の外側だけに効くもの。
+function buildingCollisionShapes(data, plot, resolved) {
+  const shapes = [];
+  const front = HOUSE_FRONT_Z;
+  const lotCenterZ = (plot.lotBack - plot.lotFront) / 2;
+  const opts = (resolved.ext && resolved.ext.options) || {};
+  // 敷地境界の生垣 (両側・奥)。葉房は中心線から約0.55m張り出す。
+  for (const sideSign of [-1, 1]) {
+    shapes.push({
+      x: sideSign * (plot.lotWidth / 2 - 0.17), z: lotCenterZ,
+      hw: 0.55, hd: (plot.lotDepth - 0.3) / 2, y0: 0, y1: 1.0,
+    });
+  }
+  shapes.push({
+    x: 0, z: plot.lotBack - 0.17,
+    hw: (plot.lotWidth - 0.3) / 2, hd: 0.55, y0: 0, y1: 1.0,
+  });
+  // 前面は柵が無い家では生垣が境界になる (門の幅2.2mを空ける)。
+  if ((opts.fence || 'none') === 'none') {
+    const segLen = plot.lotWidth / 2 - 1.1;
+    for (const sideSign of [-1, 1]) {
+      shapes.push({
+        x: sideSign * (1.1 + segLen / 2), z: -plot.lotFront + 0.17,
+        hw: segLen / 2, hd: 0.55, y0: 0, y1: 1.0, outsideOnly: true,
+      });
+    }
+  }
+  // 門柱
+  for (const gx of [-1.18, 1.18]) {
+    shapes.push({
+      x: gx, z: -plot.lotFront + 0.12, hw: 0.15, hd: 0.15,
+      y0: 0, y1: 1.22, outsideOnly: true,
+    });
+  }
+  // ウィンドウ展示の額縁は外壁面より約0.24m出ている。
+  if (data.occupied && data.exhibits.some(exhibitHasContent)) {
+    shapes.push({
+      x: BUILDING_ANCHORS.windowDisplay.x, z: front - 0.22,
+      hw: 0.98, hd: 0.05, y0: 0.9, y1: 2.6, outsideOnly: true,
+    });
+  }
+  // クリスマスのリースと玄関脇の電球列も壁面から出ている。
+  if (seasonalStage === 'christmas') {
+    shapes.push({
+      x: 1.52, z: front - 0.18, hw: 0.34, hd: 0.08,
+      y0: 1.3, y1: 2.3, outsideOnly: true,
+    });
+    for (const lx of [-1.08, 1.08]) {
+      shapes.push({
+        x: lx, z: front - 0.22, hw: 0.05, hd: 0.05,
+        y0: 0.4, y1: 2.55, outsideOnly: true,
+      });
+    }
+  }
+  for (const part of resolved.parts) {
+    const at = part.at || [0, 0, 0];
+    const scale = part.scale || [1, 1, 1];
+    if (part.part === 'fence') {
+      shapes.push({
+        x: at[0], z: at[2], hw: 1.2 * (scale[0] || 1),
+        hd: part.variant === 'hedge' ? 0.35 : 0.05, ry: part.ry || 0,
+        y0: 0, y1: 1.0, outsideOnly: true,
+      });
+    } else if (part.part === 'porch') {
+      const wide = part.variant === 'wide';
+      for (const sideSign of [-1, 1]) {
+        shapes.push({
+          x: at[0] + sideSign * (wide ? 1.95 : 1.22),
+          z: at[2] - (wide ? 1.14 : 1.08), r: 0.09,
+          y0: 0, y1: 2.5, outsideOnly: true,
+        });
+      }
+    } else if (part.part === 'lamp') {
+      shapes.push({
+        x: at[0], z: at[2], r: 0.21, y0: 0, y1: 2.6, outsideOnly: true,
+      });
+    } else if (part.part === 'planter') {
+      // 玄関脇とベランダのプランター。葉・花の張り出しまで入れる。
+      shapes.push({
+        x: at[0], z: at[2], hw: 0.48 * (scale[0] || 1),
+        hd: 0.38 * (scale[2] || 1), ry: part.ry || 0,
+        y0: at[1], y1: at[1] + 0.95 * (scale[1] || 1),
+        outsideOnly: at[1] < 0.5,
+        // ベランダのプランターは出入口の脇にあり、室内側から
+        // 出る動きまで止めない (ベランダへ出てから効く)。
+        skipInsideHouse: at[1] >= 0.5,
+      });
+    } else if (part.part === 'baywindow') {
+      if (part.variant === 'round') {
+        shapes.push({
+          x: at[0], z: at[2] - 0.04, r: 0.85,
+          y0: 0, y1: 2.7, outsideOnly: true,
+        });
+      } else {
+        shapes.push({
+          x: at[0], z: at[2] - 0.30, hw: 0.85, hd: 0.40,
+          y0: 0, y1: 2.7, outsideOnly: true,
+        });
+      }
+    } else if (part.part === 'tower' && part.variant === 'segment') {
+      // 塔の円筒は室内の角にも張り出すので両側で判定する。
+      const h = 3.4 * (scale[1] || 1);
+      const cy = at[1] + 1.7 * (scale[1] || 1);
+      shapes.push({
+        x: at[0], z: at[2], r: 0.88, y0: cy - h / 2, y1: cy + h / 2,
+      });
+    } else if (part.part === 'chimney') {
+      shapes.push({
+        x: at[0], z: at[2], hw: 0.38, hd: 0.38,
+        y0: at[1] - 0.55, y1: at[1] + 0.7,
+      });
+    } else if (part.part === 'roofterrace') {
+      // テラスのベンチ・テーブル・プランター・パーゴラ柱。
+      const sx = scale[0] || 1, sz = scale[2] || 1;
+      const rect = (lx, lz, hw, hd, top) => shapes.push({
+        x: at[0] + lx * sx, z: at[2] + lz * sz,
+        hw: hw * sx, hd: hd * sz, y0: at[1], y1: at[1] + top,
+      });
+      const circle = (lx, lz, r, top) => shapes.push({
+        x: at[0] + lx * sx, z: at[2] + lz * sz,
+        r: r * Math.max(sx, sz), y0: at[1], y1: at[1] + top,
+      });
+      rect(-3.4, 3.86, 1.1, 0.36, 1.13);
+      circle(0.8, 3.4, 0.58, 0.77);
+      for (const px of [-5.2, 5.2]) {
+        for (const pz of [-6.2, 6.2]) rect(px, pz, 0.72, 0.48, 1.2);
+      }
+      for (const px of [-5, 5]) {
+        for (const pz of [2.4, 6.4]) circle(px, pz, 0.09, 2.5);
+      }
+    }
+  }
+  return shapes;
+}
 function canMoveTown(to) {
   if (to.x < TOWN_BOUNDS.minX || to.x > TOWN_BOUNDS.maxX ||
       to.z < TOWN_BOUNDS.minZ || to.z > TOWN_BOUNDS.maxZ) return false;
+  const visualR = avatarVisualR();
+  const wallR = visualR + WALL_FACE_OFFSET;
   // 当たり判定の帯へ入る動きだけを止める。既に帯の中・縁にいる
   // 場合は、帯に沿う動きと外へ出る動きを通す。移動先だけを見て
   // 帯の中を一律に拒否すると、壁際・手すり際で小さい一歩が
   // すべて帯の中に残り、前後左右とも止まったままになる。
-  const circleBlocked = (cx, cz, radius) => {
-    const curDist = Math.hypot(player.pos.x - cx, player.pos.z - cz);
-    const toDist = Math.hypot(to.x - cx, to.z - cz);
-    return toDist < radius && toDist < curDist - 1e-6;
+  const circleDepth = (cx, cz, r, v) =>
+    r + visualR - Math.hypot(v.x - cx, v.z - cz);
+  const circleBlocked = (cx, cz, r) => {
+    const toDepth = circleDepth(cx, cz, r, to);
+    return toDepth > 1e-6 &&
+      toDepth > circleDepth(cx, cz, r, player.pos) + 1e-6;
   };
-  if (circleBlocked(TOWN_PLAZA.x, TOWN_PLAZA.z,
-      TOWN_PLAZA.fountainRadius)) return false; // 噴水
-  for (const stall of TOWN_STALLS) {
-    if (circleBlocked(stall.x, stall.z, 1.25)) return false;
-  }
-  if (seasonalStage === 'christmas') {
-    for (const c of seasonalCollisionCircles) {
-      if (circleBlocked(c.x, c.z, c.r + AVATAR_VISUAL_R)) return false;
+  // 向きのある矩形。中心を原点にしたローカル座標で帯の深さを見る。
+  const rectDepth = (cx, cz, hw, hd, ry, v) => {
+    const dx = v.x - cx, dz = v.z - cz;
+    const c = Math.cos(ry || 0), s = Math.sin(ry || 0);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    return Math.min(hw + visualR - Math.abs(lx),
+      hd + visualR - Math.abs(lz));
+  };
+  const rectBlocked = (cx, cz, hw, hd, ry) => {
+    if (Math.abs(to.x - cx) > hw + hd + visualR + 0.1 ||
+        Math.abs(to.z - cz) > hw + hd + visualR + 0.1) return false;
+    const toDepth = rectDepth(cx, cz, hw, hd, ry, to);
+    return toDepth > 1e-6 &&
+      toDepth > rectDepth(cx, cz, hw, hd, ry, player.pos) + 1e-6;
+  };
+  // 地上の障害物は地上にいる間だけ効く (テラス・ベランダの上では
+  // 屋台の屋根や雪だるまより上にいる)。
+  if (player.pos.y < 0.5) {
+    // 噴水の水盤は半径3.35m。中心距離だけで止める旧判定では
+    // 体が縁へ0.38m入っていた。中央ツリーの最下段もこの中にある。
+    if (circleBlocked(TOWN_PLAZA.x, TOWN_PLAZA.z, 3.35)) return false;
+    // 噴水まわりの花壇 (斜め4方向の弧)。東西南北の歩行線は空く。
+    {
+      const flowerDepth = (v) => {
+        const dx = v.x - TOWN_PLAZA.x, dz = v.z - TOWN_PLAZA.z;
+        const r = Math.hypot(dx, dz);
+        if (r < 1e-6) return -1;
+        let diff = Math.atan2(dx, dz) - Math.PI / 4;
+        diff -= Math.round(diff / (Math.PI / 2)) * Math.PI / 2;
+        return Math.min(r - (4.30 - visualR), (6.04 + visualR) - r,
+          (0.65 - Math.abs(diff)) * r);
+      };
+      const toDepth = flowerDepth(to);
+      if (toDepth > 1e-6 && toDepth > flowerDepth(player.pos) + 1e-6) {
+        return false;
+      }
+    }
+    // 屋台は幅2.2m×奥行き約1.28m (正面フレームまで) の矩形。
+    // 円判定の旧方式では側面から体が0.39m入っていた。
+    for (const stall of TOWN_STALLS) {
+      if (rectBlocked(stall.x, stall.z, 1.1, 0.64, stall.rotY)) return false;
+    }
+    // 木・街灯・ベンチは配置計画の位置で判定する。
+    for (const tree of townStreetObstacles.trees) {
+      if (Math.abs(to.x - tree.x) > 2 || Math.abs(to.z - tree.z) > 2) {
+        continue;
+      }
+      const variant = treeVariant(tree.x, tree.z, tree.streetId);
+      if (circleBlocked(tree.x, tree.z, 0.58 * variant.scale)) return false;
+    }
+    for (const lamp of townStreetObstacles.lamps) {
+      if (circleBlocked(lamp.x, lamp.z, 0.30)) return false;
+    }
+    for (const bench of townStreetObstacles.benches) {
+      const c = Math.cos(bench.ry), s = Math.sin(bench.ry);
+      if (rectBlocked(bench.x + 0.05 * s, bench.z + 0.05 * c,
+          0.95, 0.36, bench.ry)) return false;
+    }
+    // 公園の旗の柱
+    for (const fx of [-20.5, 20.5]) {
+      for (const fz of [-15, 15]) {
+        if (circleBlocked(fx, fz, 0.08)) return false;
+      }
+    }
+    if (seasonalStage === 'christmas') {
+      for (const c of seasonalCollisionCircles) {
+        if (circleBlocked(c.x, c.z, c.r)) return false;
+      }
     }
   }
   for (const plot of TOWN_PLOTS) {
@@ -8961,9 +9210,27 @@ function canMoveTown(to) {
     const data = state.rooms[plot.id];
     const shape = houseShapeOf(data);
     const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
+    const resolved = resolveBuildingParts(data, plot);
     {
       const curL = plotLocal(plot, player.pos);
-      const areas = outdoorAreasOf(data, plot);
+      // 生垣・門柱・柵・玄関灯・プランター・ポーチ柱・出窓・塔・
+      // テラスとベランダの家具など、壁から張り出す物へ体が入る
+      // 動きだけを止める。沿う動き・離れる動きは通す。
+      for (const s of buildingCollisionShapes(data, plot, resolved)) {
+        if (player.pos.y + 1.7 <= s.y0 || player.pos.y >= s.y1) continue;
+        if (s.outsideOnly && curL.z >= HOUSE_FRONT_Z &&
+            l.z >= HOUSE_FRONT_Z) continue;
+        if (s.skipInsideHouse &&
+            Math.abs(curL.x) < half && Math.abs(l.x) < half &&
+            curL.z > HOUSE_FRONT_Z && curL.z < back &&
+            l.z > HOUSE_FRONT_Z && l.z < back) continue;
+        const depthOf = (v) => (s.r !== undefined
+          ? s.r + visualR - Math.hypot(v.x - s.x, v.z - s.z)
+          : rectDepth(s.x, s.z, s.hw, s.hd, s.ry, v));
+        const toDepth = depthOf(l);
+        if (toDepth > 1e-6 && toDepth > depthOf(curL) + 1e-6) return false;
+      }
+      const areas = outdoorAreasOf(data, plot, resolved.parts);
       const curArea = areas.find((area) =>
         !(area.kind === 'terrace' && isTerraceStairOpening(data, curL)) &&
         Math.abs(curL.x - area.cx) <= area.hw &&
@@ -9005,12 +9272,12 @@ function canMoveTown(to) {
             (targetArea === area || inStairTop(l));
         } else if (area.out.z !== 0) {
           const wallZ = area.out.z < 0 ? HOUSE_FRONT_Z : back;
-          doorway = Math.abs((curL.x + l.x) / 2) < 0.48 &&
+          doorway = Math.abs((curL.x + l.x) / 2) < 0.32 &&
             ((curL.z - wallZ) * (l.z - wallZ) <= 0 ||
               Math.abs(l.z - wallZ) < PLAYER_R);
         } else {
           const wallX = area.out.x * half;
-          doorway = Math.abs((curL.z + l.z) / 2 - area.cz) < 0.48 &&
+          doorway = Math.abs((curL.z + l.z) / 2 - area.cz) < 0.32 &&
             ((curL.x - wallX) * (l.x - wallX) <= 0 ||
               Math.abs(l.x - wallX) < PLAYER_R);
         }
@@ -9071,9 +9338,9 @@ function canMoveTown(to) {
         return false; // 手すりの外へは出られない
       }
     }
-    if (l.z > HOUSE_FRONT_Z - PLAYER_R - 0.1 &&
-        l.z < back + PLAYER_R + 0.1 &&
-        Math.abs(l.x) < half + PLAYER_R + 0.1) {
+    if (l.z > HOUSE_FRONT_Z - wallR - 0.1 &&
+        l.z < back + wallR + 0.1 &&
+        Math.abs(l.x) < half + wallR + 0.1) {
       const floors = buildingFloors(data);
       const stair = stairGeom(shape);
       const curL = plotLocal(plot, player.pos);
@@ -9085,29 +9352,35 @@ function canMoveTown(to) {
       const bandBlocked = (curDepth, toDepth, curIn, toIn) =>
         toIn && toDepth > 1e-6 &&
         (!curIn || toDepth > curDepth + 1e-6);
-      // 入口壁 (ドア開口のみ通れる)。ドア枠の内側は中心から
+      // 入口壁 (ドア開口のみ通れる)。両開きは枠の内側が中心から
       // ±0.78mで、見た目が枠に触れる手前までしか寄れない。
-      // 上階・階段の途中ではドア開口からも出られない。
+      // 単開きは固定袖壁があり、開口はx=-0.13..0.79なので、
+      // 通れる中心範囲を開口側へ寄せる。上階・階段の途中では
+      // ドア開口からも出られない。
       {
-        const doorCenterLimit = 0.78 - AVATAR_VISUAL_R;
-        const curDepth = PLAYER_R - Math.abs(curL.z - HOUSE_FRONT_Z);
-        const toDepth = PLAYER_R - Math.abs(l.z - HOUSE_FRONT_Z);
+        const doorPart = resolved.parts.find((p) => p.part === 'door');
+        const singleDoor = (doorPart && doorPart.variant) ===
+          'single';
+        const doorMinX = singleDoor ? 0.20 : -(0.78 - AVATAR_VISUAL_R);
+        const doorMaxX = singleDoor ? 0.46 : 0.78 - AVATAR_VISUAL_R;
+        const inDoorway = (v) => v.x >= doorMinX && v.x <= doorMaxX;
+        const curDepth = wallR - Math.abs(curL.z - HOUSE_FRONT_Z);
+        const toDepth = wallR - Math.abs(l.z - HOUSE_FRONT_Z);
         const curIn = curDepth > 0 &&
-          (player.pos.y > 0.5 || Math.abs(curL.x) > doorCenterLimit);
+          (player.pos.y > 0.5 || !inDoorway(curL));
         const toIn = toDepth > 0 &&
-          (player.pos.y > 0.5 || Math.abs(l.x) > doorCenterLimit);
+          (player.pos.y > 0.5 || !inDoorway(l));
         if (bandBlocked(curDepth, toDepth, curIn, toIn)) return false;
         const crossesFront = (curL.z - HOUSE_FRONT_Z) *
           (l.z - HOUSE_FRONT_Z) < 0;
-        if (crossesFront &&
-            (player.pos.y > 0.5 || Math.abs(l.x) > doorCenterLimit)) {
+        if (crossesFront && (player.pos.y > 0.5 || !inDoorway(l))) {
           return false;
         }
       }
       // 側壁
       {
-        const curDepth = PLAYER_R - Math.abs(Math.abs(curL.x) - half);
-        const toDepth = PLAYER_R - Math.abs(Math.abs(l.x) - half);
+        const curDepth = wallR - Math.abs(Math.abs(curL.x) - half);
+        const toDepth = wallR - Math.abs(Math.abs(l.x) - half);
         const curIn = curL.z > HOUSE_FRONT_Z && curL.z < back;
         const toIn = l.z > HOUSE_FRONT_Z && l.z < back;
         if (bandBlocked(curDepth, toDepth, curIn, toIn)) return false;
@@ -9118,8 +9391,8 @@ function canMoveTown(to) {
       // 奥壁。室内側・外側とも、見た目が壁に触れる手前で止まる。
       // 壁に沿う／壁から離れる動きは通し、奥壁は越えられない。
       {
-        const curDepth = PLAYER_R - Math.abs(curL.z - back);
-        const toDepth = PLAYER_R - Math.abs(l.z - back);
+        const curDepth = wallR - Math.abs(curL.z - back);
+        const toDepth = wallR - Math.abs(l.z - back);
         const curIn = curL.z > HOUSE_FRONT_Z &&
           Math.abs(curL.x) < half + 0.4;
         const toIn = l.z > HOUSE_FRONT_Z && Math.abs(l.x) < half + 0.4;
@@ -9130,7 +9403,8 @@ function canMoveTown(to) {
       // 家具 (いる階のものだけ。階段の途中では判定しない)
       const onFloor = clamp(player.buildingFloor || 1, 1, floors);
       const hasStair = floors > 1 ||
-        outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace');
+        outdoorAreasOf(data, plot, resolved.parts)
+          .some((a) => a.kind === 'terrace');
       const inStairLane = (v) => hasStair && v.x >= stair.xMin - 0.3 &&
         v.x <= stair.xMax + 0.1 &&
         v.z > stair.zTop - 0.85 && v.z < stair.zBottom + 0.85;
@@ -9139,8 +9413,8 @@ function canMoveTown(to) {
         for (const fp of furnitureFootprints(
           floorDataOf(data, onFloor), data, shape)) {
           const depthOf = (v) => Math.min(
-            fp.w / 2 + AVATAR_VISUAL_R - Math.abs(v.x - fp.x),
-            fp.d / 2 + AVATAR_VISUAL_R - Math.abs(v.z - fp.z));
+            fp.w / 2 + visualR - Math.abs(v.x - fp.x),
+            fp.d / 2 + visualR - Math.abs(v.z - fp.z));
           const curDepth = depthOf(curL);
           const toDepth = depthOf(l);
           // 家具の判定帯の中でも、沿う／外へ出る動きは通す。
@@ -9161,7 +9435,7 @@ function canMoveTown(to) {
         // 階段手すりにも、見た目が触れる手前で止まる。手すりに
         // 沿う動きと、階段中央へ戻る動きは止めない。
         if (middle(l)) {
-          const railX = stair.xMin + 0.04;
+          const railX = stair.xMin + 0.08; // 手すりの表示面
           const side = curL.x >= railX ? 1 : -1;
           const depthOf = (v) =>
             AVATAR_VISUAL_R - side * (v.x - railX);
@@ -13936,19 +14210,54 @@ window.__galleryPerf = {
     const plot = townPlotById(id);
     return plot ? outdoorAreasOf(state.rooms[id], plot) : [];
   },
-  setLocal: (id, x, z, floor) => {
+  setLocal: (id, x, z, floor, areaKind) => {
     const plot = townPlotById(id);
     const data = state.rooms[id];
     const shape = houseShapeOf(data);
     const f = clamp(Math.trunc(floor) || 1, 1, buildingFloors(data));
     player.buildingFloor = f;
     player.stairBase = null;
-    player.outdoorArea = '';
-    player.pos.copy(plotWorld(plot, x, z, floorBaseY(shape, f)));
+    player.outdoorArea = areaKind || '';
+    const area = areaKind
+      ? outdoorAreasOf(data, plot).find((a) => a.kind === areaKind)
+      : null;
+    player.pos.copy(plotWorld(plot, x, z,
+      area ? area.y : floorBaseY(shape, f)));
     updatePlayerHeight();
     return { pos: player.pos.toArray(), local: plotLocal(plot, player.pos),
       area: player.outdoorArea, floor: player.buildingFloor,
       location: detectLocation() };
+  },
+  moveWorld: (dx, dz) => {
+    const moved = tryMove(new THREE.Vector3(dx, 0, dz));
+    updatePlayerHeight();
+    return { moved, pos: player.pos.toArray(), area: player.outdoorArea,
+      floor: player.buildingFloor, location: detectLocation() };
+  },
+  clearance: () => ({ visualR: avatarVisualR(), baseR: AVATAR_VISUAL_R }),
+  setRoomData: (id, patch) => {
+    const data = state.rooms[id];
+    if (!data) return null;
+    Object.assign(data, patch || {});
+    return { id, floors: buildingFloors(data),
+      areas: outdoorAreasOf(data, townPlotById(id)) };
+  },
+  setAvatarCfg: (patch) => {
+    state.avatar = Object.assign({}, state.avatar, patch || {});
+    refreshPlayerAvatar();
+    return { ...state.avatar };
+  },
+  avatarBounds: () => {
+    if (!player.avatar) return null;
+    player.avatar.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(player.avatar);
+    const c = player.avatar.position;
+    return {
+      min: box.min.toArray(), max: box.max.toArray(),
+      width: box.max.x - box.min.x, depth: box.max.z - box.min.z,
+      extentX: Math.max(Math.abs(box.min.x - c.x), Math.abs(box.max.x - c.x)),
+      extentZ: Math.max(Math.abs(box.min.z - c.z), Math.abs(box.max.z - c.z)),
+    };
   },
   moveLocal: (dx, dz) => {
     const inside = townPlotInside(player.pos);

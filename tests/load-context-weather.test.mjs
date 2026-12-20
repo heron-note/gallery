@@ -276,7 +276,7 @@ for (const needle of [
   'data-variant-for',
   'data-furn-variant',
   'furnitureVariantOf(item)',
-  'function outdoorAreasOf(data, plot)',
+  'function outdoorAreasOf(data, plot, resolvedParts)',
   "label: 'ベランダ'",
   "label: '屋上テラス'",
   '手すりの外へは出られない',
