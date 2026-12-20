@@ -127,5 +127,6 @@ test('ロード完了と操作可能を合わせ裏側読み込みで止めな�
   assert.match(app, /operationPriorityUntil = performance\.now\(\) \+ 350/);
   assert.match(app, /!interacting && !modalIsOpen\(\)/);
   assert.match(app, /nowMs >= operationPriorityUntil/);
-  assert.match(app, /assetQueue\.pump\(IS_MOBILE \? 1\.2 : 2, \{\s+maxSteps: backgroundOnly \? 24 : 1,\s+maxStarts: backgroundOnly \? 4 : 1,/);
+  assert.match(app, /assetQueue\.pump\(IS_MOBILE \? \(interacting \? 0\.8 : 1\.2\) : 2, \{\s+maxSteps: backgroundOnly \? 24 : 1,\s+maxStarts: backgroundOnly \? 4 : 1,/);
+  assert.match(app, /既にフレームが落ちている最中は背景生成を重ねない/);
 });

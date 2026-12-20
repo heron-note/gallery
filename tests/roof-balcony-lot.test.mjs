@@ -206,14 +206,16 @@ assert.ok(app.includes("'↓ ' + (f - 1) + 'F'"), '降り口表示');
 assert.ok(app.includes('階段開口を横切る梁は開口の手前で止め'), '梁で塞がない');
 assert.ok(app.includes('一度階段へ入ったら、横へ少しずれても'), '階段高さを保持');
 assert.ok(app.includes('カメラだけ壁・天井・屋根・'), 'カメラを遮蔽物の外へ出さない');
-assert.ok(app.includes('遮蔽物を越える前に距離を詰める'), '壁際でカメラ距離を詰める');
+assert.ok(app.includes('希望位置を室内の箱へ連続的に寄せ'), '壁際でカメラを壁の内側へ寄せる');
 assert.ok(app.includes('階の境目の床・天井は越えない'), '床・天井を越えない');
 assert.ok(app.includes('テラス／ベランダの端では'), '端で引っかからない');
 assert.ok(app.includes('開口の縁では、テラス判定と階段判定の境目で'), '開口の縁で止まらない');
 assert.ok(app.includes('const walkDepth = depth + 0.24;'),
   'ベランダ出入り口に判定の隙間を作らない');
-assert.ok(app.includes('希望方向にいちばん近い位置へカメラを滑らせる'),
+assert.ok(app.includes('壁に沿って') && app.includes('角度の連続性を優先する'),
   '壁際で頭だけ大きくならない');
+assert.ok(!app.includes('cameraSlideCache'),
+  '量子化キャッシュでカメラが止まってから跳ばない');
 // 階段上端の再発防止: 壁・手すりの判定帯の中でも、沿う／戻る
 // 動きを通し、斜め移動は大きい成分を滑らせて階段の横へ出さない。
 assert.ok(app.includes('当たり判定の帯へ入る動きだけを止める'),
@@ -245,14 +247,15 @@ assert.ok(app.includes('斜め移動が壁・手すりに当たったら、大�
   '斜め登坂で階段の横へ出ない');
 assert.ok(app.includes('出入口判定で、手すりへ見た目が入る位置まで出して'),
   'テラス端を越えて落ちない');
-// カメラの再発防止: 開口の中でも頭と同じ側へ置き、頭が壁際でも
-// 候補探しの起点を内側へ寄せて候補を全滅させない。
-assert.ok(app.includes('頭が\n        // 上階側へ出たらカメラも上階側へ移し') ||
-  app.includes('上階側へ出たらカメラも上階側へ移し'),
+// カメラの再発防止: 上階に立ったら境目より下へ置かず天井下へ
+// 取り残さない。階段で境目を横切る間は制限を少しずつ切り替えて
+// 跳ばせない。壁際でも室内の箱へ寄せるだけなので候補は全滅しない。
+assert.ok(app.includes('上階に立った状態では'),
   'カメラが天井下へ取り残されない');
-assert.ok(app.includes('候補探しの\n      // 起点だけを壁・手すりの内側へ寄せ') ||
-  app.includes('起点だけを壁・手すりの内側へ寄せ'),
-  '壁際でもカメラ候補が全滅しない');
+assert.ok(app.includes('制限を少しずつ切り替え'),
+  '階段でカメラが跳ばない');
+assert.ok(app.includes('const clampLocal = (l) => ({'),
+  '壁際でもカメラ位置が必ず決まる');
 assert.ok(app.includes('陸屋根の簡略表示も平らにする'),
   '簡略表示の屋根がテラスを塞がない');
 

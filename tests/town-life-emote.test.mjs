@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {
   PLACEMENT_CLEARANCE, planStreetFurniture, treeVariant, seasonalLeafColor,
-  furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
+  furniturePlacementOk, furniturePlacementReason, findFurnitureSpot,
+  doorTargetOpenness,
   doorStepOpenness, doorAngleOf, buildTownStallSpots,
 } from '../public/town-life.js';
 import { buildTownPlots, TOWN_DISTRICTS } from '../public/town-layout.js';
@@ -75,6 +76,14 @@ assert.equal(furniturePlacementOk(chair, [], shape, 1), true);
 assert.equal(furniturePlacementOk({ ...chair, x: 0, z: -6 }, [], shape, 1), false, '入口動線');
 assert.equal(furniturePlacementOk({ ...chair, x: 6.4, z: 5 }, [], shape, 1), false, '階段/壁');
 assert.equal(furniturePlacementOk(chair, [{ ...chair, uid: 'b' }], shape, 1), false, '重なり');
+// 置けない理由が分かる (配置モードでそのまま出す)
+assert.equal(furniturePlacementReason(chair, [], shape, 1), '');
+assert.match(furniturePlacementReason({ ...chair, x: 0, z: -6 }, [], shape, 1), /入口/);
+assert.match(furniturePlacementReason({ ...chair, x: 5.6, z: 4.5 }, [], shape, 1), /階段/);
+assert.match(furniturePlacementReason({ ...chair, x: -6.9 }, [], shape, 1), /壁/);
+assert.match(furniturePlacementReason(chair, [{ ...chair, uid: 'b' }], shape, 1), /他の家具/);
+assert.match(furniturePlacementReason(
+  { uid: 's', id: 'sofa', x: -3, z: 7.2, ry: 0 }, [], shape, 1), /展示/);
 const spot = findFurnitureSpot('bookshelf', [chair], shape, 1);
 assert.ok(spot && furniturePlacementOk(spot, [chair], shape, 1));
 // 複数配置と旧形式移行、旧クライアント保存で配置が消えない
