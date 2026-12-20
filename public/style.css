@@ -424,3 +424,28 @@ body.recording-hide #loadChip{display:none !important}
 }
 
 .mcp-setup{white-space:pre-wrap;word-break:break-all;background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px}
+
+/* 家具配置モード: 部屋の中で家具を見ながら位置を決める操作バー */
+#furniturePlaceBar{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(6px + env(safe-area-inset-bottom));z-index:40;
+  width:min(560px,calc(100vw - 12px));box-sizing:border-box;
+  background:rgba(255,251,243,.96);border:1px solid var(--line);
+  border-radius:14px;padding:6px 8px;box-shadow:0 8px 28px rgba(43,36,56,.25);
+  text-align:center}
+#furniturePlaceTitle{font-weight:800;font-size:14px}
+#furniturePlaceStatus{font-size:12px;font-weight:700;color:#17685e;margin:2px 0 6px}
+#furniturePlaceStatus.ng{color:#b3261e}
+.furniture-place-btns{display:flex;gap:5px;justify-content:center;flex-wrap:nowrap}
+.furniture-place-btns button{min-height:40px;min-width:38px;padding:5px 7px;
+  border:1px solid var(--line);border-radius:11px;background:#fff;
+  font-weight:800;font-size:14px;cursor:pointer;touch-action:manipulation;
+  white-space:nowrap}
+.furniture-place-btns button.primary{background:var(--accent);color:#fff;
+  border-color:var(--accent);flex:1}
+.furniture-place-btns button:disabled{opacity:.45;cursor:default}
+.furniture-place-hint{display:none}
+body.furniture-placing #topbar,body.furniture-placing #placeActions{
+  pointer-events:none;opacity:.45}
+body.furniture-placing #emoteWrap,body.furniture-placing #btnChatFab{
+  display:none}
+body.furniture-placing .joystick{bottom:calc(118px + env(safe-area-inset-bottom))}

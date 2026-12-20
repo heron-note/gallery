@@ -443,35 +443,47 @@ const overlaps = (a, b, pad) =>
 // floor>1 は階段開口も避ける。家具自体の大きさは人間らしい寸法のまま。
 export const HOUSE_FRONT_Z = -8;
 export function furniturePlacementOk(item, others, shape, floor) {
-  if (!FURNITURE_SIZES[item.id]) return false;
+  return furniturePlacementReason(item, others, shape, floor) === '';
+}
+// 配置できない理由。置ける場合は空文字。操作画面でそのまま出す。
+export function furniturePlacementReason(item, others, shape, floor) {
+  if (!FURNITURE_SIZES[item.id]) return 'その家具は置けません';
   const fp = furnitureFootprint(item);
   const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
-  if (fp.x - fp.w / 2 < -half + 0.18 || fp.x + fp.w / 2 > half - 0.18) return false;
+  if (fp.x - fp.w / 2 < -half + 0.18 || fp.x + fp.w / 2 > half - 0.18) {
+    return '壁に重なります';
+  }
   if (fp.z - fp.d / 2 < HOUSE_FRONT_Z + 0.18 ||
-      fp.z + fp.d / 2 > back - 0.18) return false;
-  if (item.id === 'rug') return true; // ラグは動線の下でもよい
+      fp.z + fp.d / 2 > back - 0.18) return '壁に重なります';
+  if (item.id === 'rug') return ''; // ラグは動線の下でもよい
   // 入口から奥への動線 (中央2.4m幅を入口から室内中央まで空ける)
-  if (overlaps(fp, { x: 0, z: HOUSE_FRONT_Z + 4.2, w: 2.4, d: 8.4 })) return false;
+  if (overlaps(fp, { x: 0, z: HOUSE_FRONT_Z + 4.2, w: 2.4, d: 8.4 })) {
+    return '入口からの通り道を塞ぎます';
+  }
   // 階段 (右壁沿い、幅1.5m・水平距離6.2m) とその出入り
   const stairBottom = back - 0.65, stairTop = stairBottom - 6.2;
   const stair = { x: half - 0.87, z: (stairBottom + stairTop) / 2,
     w: 1.9, d: stairBottom - stairTop + 1.5 };
-  if (overlaps(fp, stair)) return false;
+  if (overlaps(fp, stair)) return '階段とその出入りを塞ぎます';
   // 展示枠のある壁際 (奥・左右・入口内側) には背の高い家具を置かない
   if (['bookshelf', 'bed', 'sofa'].includes(item.id)) {
-    if (fp.z + fp.d / 2 > back - 0.55) return false;
+    if (fp.z + fp.d / 2 > back - 0.55) return '奥の展示の前に置けません';
     if (fp.x - fp.w / 2 < -half + 0.55 || fp.x + fp.w / 2 > half - 0.55) {
       // 壁沿い配置そのものは可。展示の中心付近だけ避ける
       const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
       if (Math.abs(fp.z - (centerZ - 3.2)) < 1.1 ||
-          Math.abs(fp.z - (centerZ + 3.2)) < 1.1) return false;
+          Math.abs(fp.z - (centerZ + 3.2)) < 1.1) {
+        return '展示の前に置けません';
+      }
     }
   }
   for (const other of others || []) {
     if (other.uid === item.uid || other.id === 'rug') continue;
-    if (overlaps(fp, furnitureFootprint(other), 0.04)) return false;
+    if (overlaps(fp, furnitureFootprint(other), 0.04)) {
+      return '他の家具と重なります';
+    }
   }
-  return true;
+  return '';
 }
 
 // 空き位置を探す (追加ボタン用)。決め位置の候補から順に試す。

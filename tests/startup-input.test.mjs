@@ -100,7 +100,7 @@ function segment(source, start, end) {
   const animate = segment(app, 'function animate() {',
     '/* ---------------- ログイン');
   const render = animate.indexOf('renderer.render(scene, camera)');
-  const pump = animate.indexOf('assetQueue.pump(IS_MOBILE ? 1.2 : 2');
+  const pump = animate.indexOf('assetQueue.pump(IS_MOBILE ? (interacting ? 0.8 : 1.2) : 2');
   assert.ok(render >= 0 && pump > render,
     '順次ロードは描画の後に進める');
   assert.ok(animate.includes('nowMs - bootPlayableAt >= 700'));
@@ -117,7 +117,8 @@ function segment(source, start, end) {
   assert.ok(app.includes('let adaptivePixelRatio = IS_MOBILE ? 1'));
   assert.ok(app.includes('healthyFrameCount >= 90'));
   assert.ok(app.includes('renderer.shadowMap.autoUpdate = false'));
-  assert.ok(app.includes('nowMs - lastShadowUpdateAt >= 150'));
+  assert.ok(app.includes('nowMs - lastShadowUpdateAt >= (interacting ? 450 : 150)'),
+    '歩行・視点操作中は影の再描画間隔を空ける');
   assert.ok(app.includes('function leafSprayGeometry(kind, simple = false)'));
   assert.ok(app.includes('plantAssetGeo(assetId, true)'),
     '簡略表示の木は遠景用の葉房を使う');

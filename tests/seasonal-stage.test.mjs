@@ -50,7 +50,13 @@ assert.match(app, /queueChristmasCellDecor\(cell, dist\)/);
 assert.match(app, /manifestId: 'seasonal:christmas'/);
 // 家の中では季節飾りを家の中のもの全部より後ろへ回す。
 assert.match(app, /if \(kind === 'seasonal'\) return 70 \+ near;/);
-assert.match(app, /if \(kind === 'seasonal'\) return 8\.5 \+ near;/);
+// 屋外では街の基本 (木・街灯・ベンチ) が季節飾りより先。
+// 飾りが先に来てベンチが見えない状態にしない。
+assert.match(app, /if \(kind === 'street-furniture'\) return 8\.5 \+ near;/);
+assert.match(app, /if \(kind === 'seasonal'\) return 13 \+ near;/);
+// ベンチは簡略表示でも必ず見せる (座席判定だけ先にあるため)。
+assert.match(app, /ベンチは座席判定が最初からあるため、簡略表示でも必ず見せる/);
+assert.match(app, /cell\.furnitureBuilt = true;/);
 // 日付境界を過ぎたら、操作・モーダル・ログイン切り替えを壊さず差し替える。
 assert.match(app, /function maybeRefreshSeasonalStage\(reason\)/);
 assert.match(app, /avatarSettingsOpen \|\| modalIsOpen\(\)/);
