@@ -41,6 +41,9 @@ export function planStreetFurniture(streets, plots, stalls, plaza) {
   const gateClear = (pt, street, side, min) => gates
     .filter((g) => g.streetZ === street.z && g.side === side)
     .every((g) => Math.abs(pt.x - g.x) >= min);
+  const plotXs = (plots || []).map((pl) => pl.x);
+  const minX = plotXs.length ? Math.min(...plotXs) - 10 : -46;
+  const maxX = plotXs.length ? Math.max(...plotXs) + 10 : 46;
 
   for (const street of streets || []) {
     const walkCenter = (street.roadWidth || 6.4) / 2 +
@@ -49,7 +52,7 @@ export function planStreetFurniture(streets, plots, stalls, plaza) {
       const side = sideSign < 0 ? 'north' : 'south';
       const z = street.z + sideSign * walkCenter;
       // 木: 区画境界寄りを優先しつつ、門から離れた候補だけを間隔を空けて選ぶ
-      for (let x = -45.9; x <= 46; x += 2.55) {
+      for (let x = minX + 0.15; x <= maxX; x += 2.55) {
         const pt = { x: Math.round(x * 100) / 100, z };
         if (street.z === 0 && inPlaza(pt)) continue;
         if (!gateClear(pt, street, side, PLACEMENT_CLEARANCE.treeGate)) continue;
@@ -60,7 +63,7 @@ export function planStreetFurniture(streets, plots, stalls, plaza) {
         trees.push({ ...pt, streetId: street.id, side });
       }
       // 街灯: 木と門の両方から離れた候補だけを選ぶ (木と同座標にしない)
-      for (let x = -45.05; x <= 45; x += 0.85) {
+      for (let x = minX + 1; x <= maxX - 1; x += 0.85) {
         const pt = { x: Math.round(x * 100) / 100, z };
         if (street.z === 0 && inPlaza(pt)) continue;
         if (!gateClear(pt, street, side, PLACEMENT_CLEARANCE.lampGate)) continue;
@@ -436,28 +439,32 @@ const overlaps = (a, b, pad) =>
   Math.abs(a.z - b.z) < (a.d + b.d) / 2 + (pad || 0);
 
 // 配置可否: 壁の内側、入口動線、階段、展示壁際、他の家具との重なり。
-// shape: {width, depth} (正面 z=-4 固定)。floor>1 は階段開口も避ける。
+// shape: {width, depth} (正面 z=-8 固定、家は14m×16m)。
+// floor>1 は階段開口も避ける。家具自体の大きさは人間らしい寸法のまま。
+export const HOUSE_FRONT_Z = -8;
 export function furniturePlacementOk(item, others, shape, floor) {
   if (!FURNITURE_SIZES[item.id]) return false;
   const fp = furnitureFootprint(item);
-  const half = shape.width / 2, back = -4 + shape.depth;
+  const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
   if (fp.x - fp.w / 2 < -half + 0.18 || fp.x + fp.w / 2 > half - 0.18) return false;
-  if (fp.z - fp.d / 2 < -3.82 || fp.z + fp.d / 2 > back - 0.18) return false;
+  if (fp.z - fp.d / 2 < HOUSE_FRONT_Z + 0.18 ||
+      fp.z + fp.d / 2 > back - 0.18) return false;
   if (item.id === 'rug') return true; // ラグは動線の下でもよい
-  // 入口から奥への動線 (中央 2.1m 幅、正面寄り)
-  if (overlaps(fp, { x: 0, z: -2.9, w: 2.1, d: 2.2 })) return false;
-  // 階段 (右壁沿い) とその出入り
-  const stair = { x: half - 0.58, z: (back - 0.4 + -1.2) / 2,
-    w: 1.35, d: (back - 0.4) - (-1.2) + 0.8 };
+  // 入口から奥への動線 (中央2.4m幅を入口から室内中央まで空ける)
+  if (overlaps(fp, { x: 0, z: HOUSE_FRONT_Z + 4.2, w: 2.4, d: 8.4 })) return false;
+  // 階段 (右壁沿い、奥側4.8m) とその出入り
+  const stairTop = back - 4.8, stairBottom = back - 0.4;
+  const stair = { x: half - 0.58, z: (stairBottom + stairTop) / 2,
+    w: 1.35, d: stairBottom - stairTop + 0.8 };
   if (overlaps(fp, stair)) return false;
   // 展示枠のある壁際 (奥・左右・入口内側) には背の高い家具を置かない
   if (['bookshelf', 'bed', 'sofa'].includes(item.id)) {
     if (fp.z + fp.d / 2 > back - 0.55) return false;
     if (fp.x - fp.w / 2 < -half + 0.55 || fp.x + fp.w / 2 > half - 0.55) {
       // 壁沿い配置そのものは可。展示の中心付近だけ避ける
-      const centerZ = -4 + shape.depth / 2;
-      if (Math.abs(fp.z - (centerZ - 1.6)) < 1.0 ||
-          Math.abs(fp.z - (centerZ + 1.6)) < 1.0) return false;
+      const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
+      if (Math.abs(fp.z - (centerZ - 3.2)) < 1.1 ||
+          Math.abs(fp.z - (centerZ + 3.2)) < 1.1) return false;
     }
   }
   for (const other of others || []) {
@@ -469,15 +476,15 @@ export function furniturePlacementOk(item, others, shape, floor) {
 
 // 空き位置を探す (追加ボタン用)。決め位置の候補から順に試す。
 export function findFurnitureSpot(id, others, shape, floor) {
-  const half = shape.width / 2, back = -4 + shape.depth;
+  const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
   const candidates = [];
-  for (let z = -2.6; z <= back - 0.8; z += 0.55) {
+  for (let z = HOUSE_FRONT_Z + 1.4; z <= back - 0.8; z += 0.55) {
     for (let x = -half + 0.9; x <= half - 0.9; x += 0.55) {
       candidates.push({ x: Math.round(x * 20) / 20, z: Math.round(z * 20) / 20 });
     }
   }
   candidates.sort((a, b) =>
-    (Math.abs(a.x) + Math.abs(a.z - 0.4)) - (Math.abs(b.x) + Math.abs(b.z - 0.4)));
+    (Math.abs(a.x) + Math.abs(a.z - 0.8)) - (Math.abs(b.x) + Math.abs(b.z - 0.8)));
   for (const c of candidates) {
     for (const ry of [0, Math.PI / 2]) {
       const item = { uid: '__new__', id, x: c.x, z: c.z, ry };
@@ -519,10 +526,10 @@ export function buildTownStallSpots() {
     spots.push({ x: -23.8, z: -12 + i * 3, rotY: Math.PI / 2 });
   }
   for (let i = 0; i < 13; i++) {
-    spots.push({ x: 43.5, z: -26 + i * 4.35, rotY: -Math.PI / 2 });
+    spots.push({ x: 84.2, z: -52.2 + i * 8.7, rotY: -Math.PI / 2 });
   }
   for (let i = 0; i < 13; i++) {
-    spots.push({ x: -43.5, z: -26 + i * 4.35, rotY: Math.PI / 2 });
+    spots.push({ x: -84.2, z: -52.2 + i * 8.7, rotY: Math.PI / 2 });
   }
   return spots;
 }
@@ -536,17 +543,17 @@ export const WALKER_ROUTES = {
   // マシュマロ緑: 中央通り北側 (屋台レーンの内側) を行き来する
   marshGreen: {
     speed: 0.5, dwell: 3, phase: 40, pingpong: true,
-    points: [[-34, 15.5], [34, 15.5]],
+    points: [[-22, 15.5], [22, 15.5]],
   },
   // マシュマロ赤: 中央通り南側 (屋台レーンの内側)
   marshRed: {
     speed: 0.48, dwell: 3, phase: 130, pingpong: true,
-    points: [[34, -15.5], [-34, -15.5]],
+    points: [[22, -15.5], [-22, -15.5]],
   },
-  // マシュマロ黄: もみじ通り北側の歩道
+  // マシュマロ黄: もみじ通り (z=59.3) 北側の歩道
   marshYellow: {
     speed: 0.46, dwell: 4, phase: 220, pingpong: true,
-    points: [[-30, 40.5], [30, 40.5]],
+    points: [[-60, 55.4], [60, 55.4]],
   },
 };
 // 時刻 tSec (サーバー時刻の秒) から位置と向きと歩行位相を決める。

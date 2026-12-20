@@ -27,7 +27,7 @@ export function defaultSpace(name, owner, occupied) {
     sign: occupied ? (name || '') : '', wallColor: '#efe6d8',
     // 街モードの建物外観。旧コードが読んでも展示は消えず、未知フィールドとして無視される。
     // 質感IDが空文字は「自動」(クライアントが家番号・プリセットで割り当てる)
-    exterior: { v: 2, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: '', roofMaterial: '', parts: null },
+    exterior: { v: 3, preset: 'gallery', wallColor: '#f7e3c3', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: '', roofMaterial: '', parts: null },
     // 内装の質感 (床材・壁材)。空文字は自動割り当て。
     interior: { floorMaterial: '', wallMaterial: '' },
     // 増築: floors=現在の階数 (1-3)。upper は2F/3Fの展示・壁紙・BGM。
@@ -39,7 +39,7 @@ export function defaultSpace(name, owner, occupied) {
 export function seedState() {
   const room = defaultSpace('へろんの部屋', 'へろん', true);
   room.wallColor = '#f3e2c7';
-  room.exterior = { v: 2, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: 'plaster', roofMaterial: 'tile', parts: null };
+  room.exterior = { v: 3, preset: 'gallery', wallColor: '#fff0d6', roofColor: '#e07856', roofStyle: 'gable', wallMaterial: 'plaster', roofMaterial: 'tile', parts: null };
   room.interior = { floorMaterial: 'oak', wallMaterial: 'plaster' };
   room.bgm = { title: 'うきうきクリスマス', url: '/api/asset?name=ukiuki_christmas.mp3', dataUrl: '' };
   room.exhibits = [
@@ -169,6 +169,7 @@ export function sanitizeFurniture(raw) {
     while (seenUid.has(uid)) uid += 'x';
     seenUid.add(uid);
     const entry = {
+      v: 2,
       uid, id,
       slot: item && FURNITURE_SLOTS.includes(item.slot)
         ? item.slot : FURNITURE_DEFAULT_SLOTS[id],
@@ -176,10 +177,14 @@ export function sanitizeFurniture(raw) {
       variant: item && FURNITURE_VARIANTS[id].includes(item.variant)
         ? item.variant : FURNITURE_VARIANTS[id][0],
     };
-    const x = item ? num(item.x, -4.4, 4.4) : null;
-    const z = item ? num(item.z, -3.9, 4.4) : null;
+    // 家が縦横2倍 (14m×16m、正面z=-8) になったため、旧座標は
+    // 相対位置を保って2倍へ移行する。家具自体の大きさは変えない。
+    const scale = item && Number(item.v) >= 2 ? 1 : 2;
+    const x = item ? num(Number(item.x) * scale, -8.8, 8.8) : null;
+    const z = item ? num(Number(item.z) * scale, -7.9, 8.8) : null;
     const ry = item ? num(item.ry, -Math.PI, Math.PI) : null;
-    if (x !== null && z !== null) {
+    if (x !== null && z !== null &&
+        Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.z))) {
       entry.x = Math.round(x * 100) / 100;
       entry.z = Math.round(z * 100) / 100;
       entry.ry = ry === null ? 0 : Math.round(ry * 1000) / 1000;
@@ -206,7 +211,8 @@ export function sanitizeInterior(raw) {
     furniture: sanitizeFurniture(e.furniture),
   };
 }
-// 家の形パラメータ。敷地 (区画幅10.2m) を超えない範囲に丸める。
+// 家の形パラメータ。旧寸法 (7m×8m) から縦横2倍・床面積約4倍
+// (14m×16m) へ移行し、敷地 (区画幅20.4m) を超えない範囲に丸める。
 // 未知パラメータは捨て、範囲外は安全な範囲へ寄せる。
 export function sanitizeHouseShape(raw) {
   const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
@@ -216,12 +222,14 @@ export function sanitizeHouseShape(raw) {
   };
   const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
   const heights = Array.isArray(e.floorHeights) ? e.floorHeights : [];
+  const legacy = !(Number(e.v) >= 2);
+  const scale = legacy ? 2 : 1;
   return {
-    v: 1,
-    width: num(e.width, 6.4, 9, 7),
-    depth: num(e.depth, 6.4, 8.4, 8),
+    v: 2,
+    width: num(Number(e.width) * scale, 12.8, 18, 14),
+    depth: num(Number(e.depth) * scale, 12.8, 16.8, 16),
     floorHeights: [0, 1, 2].map((i) => num(heights[i], 2.8, 4.2, 3.4)),
-    roofHeight: num(e.roofHeight, 0.7, 2.6, 1.7),
+    roofHeight: num(Number(e.roofHeight) * (legacy ? 1.5 : 1), 0.7, 3.4, 2.6),
     porch: pick(e.porch, ['none', 'standard', 'wide'], 'none'),
     bayWindow: pick(e.bayWindow, ['none', 'square', 'round'], 'none'),
     tower: pick(e.tower, ['none', 'left', 'right'], 'none'),
@@ -248,12 +256,12 @@ export function sanitizeBuildingParts(raw) {
       variant: /^[a-z0-9-]{1,24}$/.test(item.variant || '') ? item.variant : '',
       color: /^#[0-9a-fA-F]{6}$/.test(item.color || '') ? item.color.toLowerCase() : '',
       // at: x/z は敷地内、y は3階建ての屋根まで。scale は壁の実寸まで許す
-      at: [num(Array.isArray(item.at) ? item.at[0] : undefined, -6, 6, 0),
-        num(Array.isArray(item.at) ? item.at[1] : undefined, -1, 14, 0),
-        num(Array.isArray(item.at) ? item.at[2] : undefined, -6, 6, 0)],
-      scale: [num(Array.isArray(item.scale) ? item.scale[0] : undefined, 0.1, 8, 1),
+      at: [num(Array.isArray(item.at) ? item.at[0] : undefined, -11, 11, 0),
+        num(Array.isArray(item.at) ? item.at[1] : undefined, -1, 16, 0),
+        num(Array.isArray(item.at) ? item.at[2] : undefined, -11, 11, 0)],
+      scale: [num(Array.isArray(item.scale) ? item.scale[0] : undefined, 0.1, 16, 1),
         num(Array.isArray(item.scale) ? item.scale[1] : undefined, 0.1, 4, 1),
-        num(Array.isArray(item.scale) ? item.scale[2] : undefined, 0.1, 9, 1)],
+        num(Array.isArray(item.scale) ? item.scale[2] : undefined, 0.1, 18, 1)],
       ry: num(item.ry, -Math.PI, Math.PI, 0),
     });
   }
@@ -262,7 +270,7 @@ export function sanitizeBuildingParts(raw) {
 export function sanitizeExterior(raw) {
   const e = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   return {
-    v: 2,
+    v: 3,
     preset: BUILDING_PRESETS.includes(e.preset) ? e.preset : 'gallery',
     wallColor: cleanColor(e.wallColor, '#f7e3c3'),
     roofColor: cleanColor(e.roofColor, '#e07856'),
@@ -273,7 +281,9 @@ export function sanitizeExterior(raw) {
     // 形を知らない旧保存では null のままにし、マージで既存の形を保持する
     shape: (e.shape && typeof e.shape === 'object' && !Array.isArray(e.shape))
       ? sanitizeHouseShape(e.shape) : null,
-    parts: sanitizeBuildingParts(e.parts),
+    // 旧寸法の部品列は位置が合わないため保持せず、presetとoptionsから
+    // 新寸法で生成し直す (選択・色・形は保持される)。
+    parts: Number(e.v) >= 3 ? sanitizeBuildingParts(e.parts) : null,
   };
 }
 export const MAX_BUILDING_FLOORS = 3;
@@ -407,6 +417,7 @@ export function mergePreservedSpace(existing, incoming) {
       out.exterior.roofMaterial = existing.exterior.roofMaterial;
     }
     if (!out.exterior.parts && existing.exterior.parts &&
+        Number(existing.exterior.v) >= 3 &&
         out.exterior.preset === existing.exterior.preset) {
       // 部品列を送らない旧保存では既存部品を保持する
       out.exterior.parts = clone(existing.exterior.parts);

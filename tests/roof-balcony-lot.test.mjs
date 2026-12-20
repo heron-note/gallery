@@ -18,9 +18,9 @@ assert.equal(plots[0].address, '中央通り8番地');
 assert.deepEqual(plots.map((p) => p.num),
   Array.from({ length: 75 }, (_, i) => i + 1));
 for (const p of plots) {
-  assert.equal(p.lotWidth, 10.2, p.address);
-  assert.equal(p.lotFront, 5.4, p.address); // 前面 z=-4 の前に前庭1.4m
-  assert.ok(p.lotBack >= 4.45, p.address);
+  assert.equal(p.lotWidth, 20.4, p.address);
+  assert.equal(p.lotFront, 9.4, p.address); // 前面 z=-8 の前に前庭1.4m
+  assert.ok(p.lotBack >= 8.9, p.address);
   assert.equal(p.lotDepth, p.lotFront + p.lotBack);
 }
 // 区画前面は歩道の外側ちょうど (道へはみ出さない)
@@ -39,13 +39,13 @@ for (const street of TOWN_DISTRICTS[0].streets) {
 }
 // 背中合わせの区画は境界を分け合う (重ならない)
 const backEdge = (p) => p.z - p.front.z * p.lotBack;
-assert.ok(backEdge(plots.find((p) => p.address === '中央通り1番地')) >
-  backEdge(plots.find((p) => p.address === 'さくら通り2番地')),
+assert.ok(backEdge(plots.find((p) => p.address === '中央通り1番地')) >=
+  backEdge(plots.find((p) => p.address === 'さくら通り2番地')) - 1e-9,
   '中央公園拡張後も背中合わせの敷地が重ならない');
 // 地区を足しても既存の住所・座標・対応は変わらない
 const withDistrict = buildTownPlots([...TOWN_DISTRICTS, {
-  id: 'north', name: '北地区', origin: { x: 0, z: -110 },
-  streets: [{ id: 'kita', name: 'きた通り', z: 0, rowOffset: 10,
+  id: 'north', name: '北地区', origin: { x: 0, z: -170 },
+  streets: [{ id: 'kita', name: 'きた通り', z: 0, rowOffset: 14,
     roadWidth: 6.4, sidewalkWidth: 1.4,
     lots: [{ side: 'north', x: 0, addressNum: 1, roomId: '76' }] }],
 }]);
@@ -57,19 +57,22 @@ for (const p of plots) {
   assert.equal(q.buildingId, p.buildingId);
 }
 const bounds = townBounds();
-assert.ok(bounds.minX <= -46 && bounds.maxX >= 46);
-assert.ok(bounds.minZ <= -83 && bounds.maxZ >= 83);
+assert.ok(bounds.minX <= -88 && bounds.maxX >= 88);
+assert.ok(bounds.minZ <= -142 && bounds.maxZ >= 142);
 
 // --- 家の形の最大寸法は新しい敷地に合う ---
-assert.equal(sanitizeHouseShape({ width: 99 }).width, 9);
-assert.equal(sanitizeHouseShape({ depth: 99 }).depth, 8.4);
-assert.ok(9 < 10.2); // 間口最大でも両側に余白
-assert.ok(-4 + 8.4 <= 4.45); // 奥行き最大でも背面境界の内側
+// 旧寸法7m×8mは縦横2倍・床面積約4倍の14m×16mへ移行する
+assert.equal(sanitizeHouseShape({ v: 1, width: 7, depth: 8 }).width, 14);
+assert.equal(sanitizeHouseShape({ v: 1, width: 7, depth: 8 }).depth, 16);
+assert.equal(sanitizeHouseShape({ v: 2, width: 99 }).width, 18);
+assert.equal(sanitizeHouseShape({ v: 2, depth: 99 }).depth, 16.8);
+assert.ok(18 < 20.4); // 間口最大でも両側に余白
+assert.ok(-8 + 16.8 <= 8.9); // 奥行き最大でも背面境界の内側
 
 // --- 平面型屋根・屋上テラス・バルコニーの保存 ---
 assert.ok(BUILDING_PART_IDS.includes('roofterrace'));
 const ext = sanitizeExterior({
-  preset: 'house', roofStyle: 'flat',
+  v: 3, preset: 'house', roofStyle: 'flat',
   options: {
     balcony: 'glass', balconyPosition: 'side', balconySize: 'wide',
     balconyPlanter: 'standard', roofTerrace: 'standard',
@@ -106,12 +109,12 @@ assert.deepEqual(bad.options, {
 const current = sanitizeSpace({
   name: '家', occupied: true,
   exterior: {
-    preset: 'house', roofStyle: 'flat',
+    v: 3, preset: 'house', roofStyle: 'flat',
     options: {
       balcony: 'iron', balconyPosition: 'back', balconySize: 'small',
       balconyPlanter: 'standard', roofTerrace: 'none',
     },
-    shape: { width: 9, depth: 8.4 },
+    shape: { v: 2, width: 18, depth: 16.8 },
     parts: [{ part: 'roofterrace', variant: 'standard', at: [0, 3.8, 0] }],
   },
   building: { floors: 1, upper: {} },
@@ -128,7 +131,7 @@ assert.equal(merged.exterior.options.balcony, 'iron');
 assert.equal(merged.exterior.options.balconyPosition, 'back');
 assert.equal(merged.exterior.options.balconySize, 'small');
 assert.equal(merged.exterior.options.roofTerrace, 'none');
-assert.equal(merged.exterior.shape.width, 9);
+assert.equal(merged.exterior.shape.width, 18);
 assert.equal(merged.exterior.parts[0].part, 'roofterrace');
 assert.equal(merged.exhibits[0].title, '作品');
 
@@ -184,15 +187,15 @@ assert.ok(app.includes('Math.abs(player.pos.y - terrace.y) < 1.6'));
 {
   const src = app.match(
     /function isTerraceStairOpening[\s\S]*?\n\}/)[0];
-  const stairGeom = () => ({ xMin: 2.45, xMax: 3.4, zTop: -1.2, zBottom: 3.6 });
-  const houseShapeOf = () => ({ width: 7, depth: 8 });
+  const stairGeom = () => ({ xMin: 5.95, xMax: 6.9, zTop: 3.2, zBottom: 7.6 });
+  const houseShapeOf = () => ({ width: 14, depth: 16 });
   const isOpening = new Function('stairGeom', 'houseShapeOf',
     src + '\nreturn isTerraceStairOpening;')(stairGeom, houseShapeOf);
-  assert.equal(isOpening({}, { x: 2.9, z: 0 }), true, '階段帯の途中は開口');
-  assert.equal(isOpening({}, { x: 2.9, z: 3.1 }), true, '階段下端も開口');
-  assert.equal(isOpening({}, { x: 2.9, z: -1.25 }), false, '上端より手前はテラス床');
-  assert.equal(isOpening({}, { x: 0, z: 0 }), false, '階段帯の外はテラス床');
-  assert.equal(isOpening(null, { x: 2.9, z: 0 }), false);
+  assert.equal(isOpening({}, { x: 6.4, z: 5 }), true, '階段帯の途中は開口');
+  assert.equal(isOpening({}, { x: 6.4, z: 7.3 }), true, '階段下端も開口');
+  assert.equal(isOpening({}, { x: 6.4, z: 3.1 }), false, '上端より手前はテラス床');
+  assert.equal(isOpening({}, { x: 0, z: 5 }), false, '階段帯の外はテラス床');
+  assert.equal(isOpening(null, { x: 6.4, z: 5 }), false);
 }
 
 console.log('roof/balcony/lot checks ok');

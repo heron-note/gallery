@@ -1,26 +1,27 @@
 import * as THREE from 'three';
 import {
-  TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-loadfix1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-loadfix1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-loadfix1';
+  TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
+  buildTownPlots, townBounds,
+} from './town-layout.js?v=20261220-house4x1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-house4x1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-house4x1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
-  WALKER_ROUTES, walkerPositionAt, buildTownStallSpots,
-} from './town-life.js?v=20261220-loadfix1';
+  WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
+} from './town-life.js?v=20261220-house4x1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-loadfix1';
+} from './avatar-catalog.js?v=20261220-house4x1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-loadfix1';
+} from './asset-manifest.js?v=20261220-house4x1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-loadfix1';
+} from './seasonal-stage.js?v=20261220-house4x1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -30,7 +31,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-loadfix1';
+const BOOT_VERSION = '20261220-house4x1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -774,13 +775,16 @@ function normalizeFurniture(raw) {
     seenUid.add(uid);
     const slot = item && FURNITURE_SLOTS.includes(item.slot)
       ? item.slot : FURNITURE_CATALOG[id].slot;
-    const entry = { uid, id, slot, tier: 'free',
+    const entry = { v: 2, uid, id, slot, tier: 'free',
       variant: furnitureVariantOf({ id, variant: item && item.variant }) };
-    const x = item ? Number(item.x) : NaN;
-    const z = item ? Number(item.z) : NaN;
+    // 家が縦横2倍になったため、旧座標は相対位置を保って2倍へ移行する。
+    // 家具自体の大きさは人間らしい寸法のまま変えない。
+    const scale = item && Number(item.v) >= 2 ? 1 : 2;
+    const x = item ? Number(item.x) * scale : NaN;
+    const z = item ? Number(item.z) * scale : NaN;
     if (Number.isFinite(x) && Number.isFinite(z)) {
-      entry.x = clamp(x, -4.4, 4.4);
-      entry.z = clamp(z, -3.9, 4.4);
+      entry.x = clamp(x, -8.8, 8.8);
+      entry.z = clamp(z, -7.9, 8.8);
       entry.ry = clamp(Number(item.ry) || 0, -Math.PI, Math.PI);
     }
     out.push(entry);
@@ -797,12 +801,13 @@ function defaultFurniture(preset, occupied) {
   };
   return normalizeFurniture(sets[preset] || sets.house);
 }
-// 家の形パラメータ。区画 (間口9m) を超えない範囲に丸める。
-// 正面 (入口・看板・ウィンドウ展示) は z=-4 に固定し、奥行きは
-// 後ろへ伸ばす。最大奥行き8.4mは背面境界 (最小4.45m) の内側。
+// 家の形パラメータ。旧寸法 (7m×8m) から縦横2倍・床面積約4倍
+// (14m×16m) へ移行する。正面 (入口・看板・ウィンドウ展示) は
+// z=-8 に固定し、奥行きは後ろへ伸ばす。区画幅20.4m・背面境界
+// (最小8.9m) の内側に丸める。階高と家具・キャラは人間らしい寸法のまま。
 const HOUSE_SHAPE_DEFAULT = {
-  v: 1, width: 7, depth: 8, floorHeights: [3.4, 3.4, 3.4],
-  roofHeight: 1.7, porch: 'none', bayWindow: 'none', tower: 'none',
+  v: 2, width: 14, depth: 16, floorHeights: [3.4, 3.4, 3.4],
+  roofHeight: 2.6, porch: 'none', bayWindow: 'none', tower: 'none',
   tier: 'free',
 };
 function normalizeHouseShape(raw) {
@@ -813,13 +818,16 @@ function normalizeHouseShape(raw) {
   };
   const pick = (v, allowed, dflt) => (allowed.includes(v) ? v : dflt);
   const heights = Array.isArray(e.floorHeights) ? e.floorHeights : [];
+  const legacy = !(Number(e.v) >= 2);
+  const scale = legacy ? 2 : 1;
   return {
-    v: 1,
-    width: num(e.width, 6.4, 9.0, HOUSE_SHAPE_DEFAULT.width),
-    depth: num(e.depth, 6.4, 8.4, HOUSE_SHAPE_DEFAULT.depth),
+    v: 2,
+    width: num(Number(e.width) * scale, 12.8, 18.0, HOUSE_SHAPE_DEFAULT.width),
+    depth: num(Number(e.depth) * scale, 12.8, 16.8, HOUSE_SHAPE_DEFAULT.depth),
     floorHeights: [0, 1, 2].map((i) =>
       num(heights[i], 2.8, 4.2, HOUSE_SHAPE_DEFAULT.floorHeights[i])),
-    roofHeight: num(e.roofHeight, 0.7, 2.6, HOUSE_SHAPE_DEFAULT.roofHeight),
+    roofHeight: num(Number(e.roofHeight) * (legacy ? 1.5 : 1),
+      0.7, 3.4, HOUSE_SHAPE_DEFAULT.roofHeight),
     porch: pick(e.porch, ['none', 'standard', 'wide'], 'none'),
     bayWindow: pick(e.bayWindow, ['none', 'square', 'round'], 'none'),
     tower: pick(e.tower, ['none', 'left', 'right'], 'none'),
@@ -914,12 +922,12 @@ function sanitizeBuildingParts(raw) {
       part: item.part,
       variant: /^[a-z0-9-]{1,24}$/.test(item.variant || '') ? item.variant : '',
       color: isColor(item.color) ? item.color.toLowerCase() : '',
-      at: [num(Array.isArray(item.at) ? item.at[0] : undefined, -6, 6, 0),
-        num(Array.isArray(item.at) ? item.at[1] : undefined, -1, 14, 0),
-        num(Array.isArray(item.at) ? item.at[2] : undefined, -6, 6, 0)],
-      scale: [num(Array.isArray(item.scale) ? item.scale[0] : undefined, 0.1, 8, 1),
+      at: [num(Array.isArray(item.at) ? item.at[0] : undefined, -11, 11, 0),
+        num(Array.isArray(item.at) ? item.at[1] : undefined, -1, 16, 0),
+        num(Array.isArray(item.at) ? item.at[2] : undefined, -11, 11, 0)],
+      scale: [num(Array.isArray(item.scale) ? item.scale[0] : undefined, 0.1, 16, 1),
         num(Array.isArray(item.scale) ? item.scale[1] : undefined, 0.1, 4, 1),
-        num(Array.isArray(item.scale) ? item.scale[2] : undefined, 0.1, 9, 1)],
+        num(Array.isArray(item.scale) ? item.scale[2] : undefined, 0.1, 18, 1)],
       ry: num(item.ry, -Math.PI, Math.PI, 0),
     });
   }
@@ -933,7 +941,7 @@ function defaultExterior(num) {
     ? { wallMaterial: 'plaster', roofMaterial: 'tile' }
     : defaultMaterials(n, preset);
   return {
-    v: 2,
+    v: 3,
     preset,
     options: normalizeExteriorOptions(null),
     wallMaterial: mats.wallMaterial,
@@ -950,7 +958,10 @@ function normalizeExterior(raw, num) {
   const d = defaultExterior(num);
   const e = (raw && typeof raw === 'object') ? raw : {};
   return {
-    v: 2,
+    v: 3,
+    // 旧寸法 (v<3) の部品列は位置が合わない。選択の読み取りだけに使い、
+    // 躯体・装飾は preset と options から新寸法で生成し直す。
+    legacyParts: !(Number(e.v) >= 3) && Array.isArray(e.parts) && e.parts.length > 0,
     preset: BUILDING_PRESETS.includes(e.preset) ? e.preset : d.preset,
     // 未知の質感ID・旧形式 (質感なし) は家番号の既定質感で表示する
     wallMaterial: WALL_MATERIALS.includes(e.wallMaterial) ? e.wallMaterial : d.wallMaterial,
@@ -1617,8 +1628,8 @@ function escapeHtml(s) {
 /* ---------------- three.js 基盤 ---------------- */
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#dfe7e4');
-scene.fog = new THREE.Fog('#dfe7e4', 70, 150);
-const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 300);
+scene.fog = new THREE.Fog('#dfe7e4', 90, 230);
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 420);
 // スマホでは起動直後の操作を優先し、まず低解像度・AAなしで出す。
 // フレームが安定したら animate 側で解像度だけ段階的に上げる。
 const renderer = new THREE.WebGLRenderer({
@@ -2090,8 +2101,8 @@ function updateSky(dt, elapsed) {
   skyUniforms.cloudAmount.value = w.cloud;
   scene.background.copy(_skyHorizon);
   // 霧と視界
-  const baseNear = 58;
-  const baseFar = 135;
+  const baseNear = 90;
+  const baseFar = 220;
   scene.fog.color.copy(_skyHorizon);
   scene.fog.near = baseNear * (1 - w.fog * 0.82) * (1 - w.rain * 0.35);
   scene.fog.far = baseFar * (1 - w.fog * 0.62) * (1 - w.rain * 0.3) *
@@ -4091,11 +4102,12 @@ function disposeGroup(g) {
 // 階段の形 (家の間口・奥行きに追随)。右壁沿い、下端は奥側。
 function stairGeom(shape) {
   const half = shape.width / 2;
-  const back = -4 + shape.depth;
+  const back = HOUSE_FRONT_Z + shape.depth;
   const xMax = half - 0.1;
   return {
     xMin: xMax - 0.95, xMax, centerX: xMax - 0.475,
-    zBottom: back - 0.4, zTop: -1.2, back, half,
+    // 階段の水平距離は人間らしい4.8mのまま奥側へ寄せる
+    zBottom: back - 0.4, zTop: back - 4.8, back, half,
   };
 }
 const stairProgressOf = (shape, lz) => {
@@ -4106,19 +4118,20 @@ const stairProgressOf = (shape, lz) => {
 // 間口・奥行きが変わっても壁に沿って並ぶ。
 function exhibitSpots(shape) {
   const half = shape.width / 2;
-  const back = -4 + shape.depth;
-  const centerZ = -4 + shape.depth / 2;
-  const backX = Math.min(1.8, half - 1.1);
-  const frontX = Math.min(2.15, half - 1.05);
+  const back = HOUSE_FRONT_Z + shape.depth;
+  const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
+  const backX = Math.min(3.6, half - 1.1);
+  const frontX = Math.min(4.3, half - 1.05);
+  const sideOff = Math.min(3.2, shape.depth / 2 - 1.4);
   return [
     { x: -backX, z: back - 0.14, ry: Math.PI },
     { x: backX, z: back - 0.14, ry: Math.PI },
-    { x: -half + 0.14, z: centerZ - 1.6, ry: Math.PI / 2 },
-    { x: -half + 0.14, z: centerZ + 1.6, ry: Math.PI / 2 },
-    { x: half - 0.14, z: centerZ - 1.6, ry: -Math.PI / 2 },
-    { x: half - 0.14, z: centerZ + 1.6, ry: -Math.PI / 2 },
-    { x: -frontX, z: -3.86, ry: 0 },
-    { x: frontX, z: -3.86, ry: 0 },
+    { x: -half + 0.14, z: centerZ - sideOff, ry: Math.PI / 2 },
+    { x: -half + 0.14, z: centerZ + sideOff, ry: Math.PI / 2 },
+    { x: half - 0.14, z: centerZ - sideOff, ry: -Math.PI / 2 },
+    { x: half - 0.14, z: centerZ + sideOff, ry: -Math.PI / 2 },
+    { x: -frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
+    { x: frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
   ];
 }
 const ROOM_EXHIBIT_SPOTS = exhibitSpots(normalizeHouseShape(null));
@@ -4133,22 +4146,26 @@ function furnitureOf(fd, data, shape) {
     if (typeof it.x === 'number') return it;
     const [sx, sz] = furnitureSlotPos(it.slot, sh);
     const off = it.id === 'chair' ? [1.25, 0.3] : [0, 0];
-    return { ...it, x: sx + off[0], z: sz + off[1], ry: 0 };
+    const ry = it.id === 'bookshelf' ? Math.PI / 2 : 0;
+    return { ...it, x: sx + off[0], z: sz + off[1], ry };
   });
 }
 function furnitureSlotPos(slot, shape) {
   const half = shape.width / 2;
-  const back = -4 + shape.depth;
-  const centerZ = -4 + shape.depth / 2;
+  const back = HOUSE_FRONT_Z + shape.depth;
+  const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
+  // 家具は人間らしい大きさのまま、入口から奥への中央通路と
+  // 展示壁の前を空けて壁際・隅へ散らす。
   const pos = {
-    center: [0, 0.5],
-    left: [-half + 1.3, 0.35],
-    'back-left': [-half + 1.45, back - 1.05],
-    'front-left': [-half + 0.72, -3.25],
-    'front-right': [half - 0.72, -3.25],
-    'back-center': [0, back - 0.85],
-    'left-wall': [-half + 0.85, centerZ + 0.9],
-    'right-wall': [half - 0.72, -2.55],
+    center: [0, centerZ + 0.8],
+    left: [-half + 2.4, centerZ + 0.6],
+    'back-left': [-half + 2.0, back - 2.4],
+    'front-left': [-half + 0.8, HOUSE_FRONT_Z + 1.0],
+    'front-right': [half - 0.8, HOUSE_FRONT_Z + 1.0],
+    // 旧スロット名。奥中央ではなく左壁沿いに置き、通路と展示を塞がない
+    'back-center': [-half + 0.55, centerZ + 0.8],
+    'left-wall': [-half + 1.0, centerZ + 2.8],
+    'right-wall': [half - 0.8, HOUSE_FRONT_Z + 2.4],
   };
   return pos[slot] || pos.center;
 }
@@ -4315,12 +4332,12 @@ function* addFurniture(g, fd, baseY, shape, data) {
 
 // 室内の質感一式: 床・壁 (レンガ/木は奥壁アクセント)・天井と梁・
 // 巾木・側壁の窓枠。壁紙色は質感の上にかかる。
-// 間口・奥行き (shape) に合わせて広さが変わる。正面は z=-4 固定。
+// 間口・奥行き (shape) に合わせて広さが変わる。正面は z=-8 固定。
 function* addInteriorRoom(g, fd, baseY, height, occupied, opts) {
   const o = opts || {};
   const shape = o.shape || normalizeHouseShape(null);
   const W = shape.width, D = shape.depth, half = W / 2;
-  const front = -4, back = front + D, centerZ = front + D / 2;
+  const front = HOUSE_FRONT_Z, back = front + D, centerZ = front + D / 2;
   const st = stairGeom(shape);
   const interior = normalizeInterior(fd.interior, 1);
   const wallColor = fd.wallColor || '#efe6d8';
@@ -4374,23 +4391,29 @@ function* addInteriorRoom(g, fd, baseY, height, occupied, opts) {
     g.add(ceiling);
     yield;
   }
-  for (const bz of [centerZ - D * 0.3, centerZ, centerZ + D * 0.3]) {
+  for (const bz of [centerZ - D * 0.375, centerZ - D * 0.125,
+      centerZ + D * 0.125, centerZ + D * 0.375]) {
     g.add(boxSurf(W, 0.18, 0.26, 'wood', '#9a7350', 0, baseY + height - 0.12, bz));
   }
-  // 天井ランプ (夜に灯る)
-  const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 6),
-    mat('#46525f'));
-  cord.position.set(0, baseY + height - 0.24, centerZ);
-  g.add(cord);
-  const shade = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.18, 0.34, 0.3, 16, 1, true),
-    sharedLampShadeMat());
-  shade.position.set(0, baseY + height - 0.56, centerZ);
-  g.add(shade);
-  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10),
-    sharedFlameMat());
-  bulb.position.set(0, baseY + height - 0.64, centerZ);
-  g.add(bulb);
+  // 天井ランプ (夜に灯る)。広い室内に3灯、中央通路の視界を
+  // 塞がないよう左右へずらして並べる。
+  const lampSpots = [[-2.4, centerZ - D * 0.28], [2.4, centerZ],
+    [-2.4, centerZ + D * 0.28]];
+  for (const [lx, lz] of lampSpots) {
+    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.42, 6),
+      mat('#46525f'));
+    cord.position.set(lx, baseY + height - 0.24, lz);
+    g.add(cord);
+    const shade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.15, 0.28, 0.26, 16, 1, true),
+      sharedLampShadeMat());
+    shade.position.set(lx, baseY + height - 0.54, lz);
+    g.add(shade);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 10),
+      sharedFlameMat());
+    bulb.position.set(lx, baseY + height - 0.61, lz);
+    g.add(bulb);
+  }
   yield;
   // 巾木
   const skirtY = baseY + 0.09;
@@ -4588,10 +4611,10 @@ function gableRoofGeo() {
    部品を変えても入室や展示は壊れない。柵・植栽等は入口の動線
    (|x| < 1.2 の正面) を避けて配置する。 */
 const BUILDING_ANCHORS = {
-  width: 7, depth: 8, height: 3.4, frontZ: -4,
+  width: 14, depth: 16, height: 3.4, frontZ: HOUSE_FRONT_Z,
   door: { x: 0, width: 1.6, height: 2.4 },
-  windowDisplay: { x: -2, y: 1.75, z: -4.22, w: 1.95, h: 1.3 },
-  sign: { x: 0, y: 3.0, z: -4.18, w: 3.7, h: 1.05 },
+  windowDisplay: { x: -4, y: 1.75, z: HOUSE_FRONT_Z - 0.22, w: 1.95, h: 1.3 },
+  sign: { x: 0, y: 3.0, z: HOUSE_FRONT_Z - 0.18, w: 3.7, h: 1.05 },
 };
 const shape = (geo, at, scale, colorRole, extra) =>
   Object.assign({ geo, at, scale, colorRole }, extra || {});
@@ -4599,7 +4622,7 @@ const PART_CATALOG = {
   foundation: { label: '土台', shapes: [
     shape('box', [0, 0.09, 0], [7.5, 0.18, 8.5], 'fixed', { color: '#e8dcc8' })] },
   step: { label: '玄関ステップ', shapes: [
-    shape('box', [0, 0.07, -4.45], [2.2, 0.14, 0.9], 'fixed', { color: '#d9c8ae' })] },
+    shape('box', [0, 0.07, HOUSE_FRONT_Z - 0.45], [2.2, 0.14, 0.9], 'fixed', { color: '#d9c8ae' })] },
   wall: { label: '壁', shapes: [
     shape('box', [0, 0, 0], [1, 1, 1], 'wall')] },
   roof: { label: '屋根', defaultVariant: 'gable', variants: {
@@ -4645,7 +4668,7 @@ const PART_CATALOG = {
       shape('box', [x, 0, 0], [1.2, 0.12, 1.3], i % 2 ? 'fixed' : 'accent',
         { rx: -0.28, color: '#fff8ec' })),
   } },
-  // 看板板は文字面 (3.7x1.05, z=-4.18) の後ろの額縁。板前面 z=-4.14 で
+  // 看板板は文字面 (3.7x1.05) の後ろの額縁。板前面は文字面より後ろで
   // 文字面と重ならず、四辺とも 0.07 の均一な縁になる。
   signboard: { label: '看板板', shapes: [
     shape('box', [0, 0, 0.09], [3.84, 1.19, 0.06], 'fixed', { color: '#a87f63' })] },
@@ -4710,45 +4733,47 @@ const PART_CATALOG = {
   } },
   roofterrace: { label: '屋上テラス', defaultVariant: 'standard', variants: {
     standard: [
-      // ウッドデッキ
-      shape('box', [0, 0.07, 0], [6, 0.14, 7], 'fixed', { color: '#c9a06e' }),
-      // ベンチとテーブル
-      shape('box', [-1.7, 0.42, 1.9], [2.2, 0.14, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('box', [-1.7, 0.82, 2.24], [2.2, 0.62, 0.1], 'fixed', { color: '#a87448' }),
-      shape('box', [-2.6, 0.22, 1.9], [0.12, 0.36, 0.5], 'fixed', { color: '#8a6544' }),
-      shape('box', [-0.8, 0.22, 1.9], [0.12, 0.36, 0.5], 'fixed', { color: '#8a6544' }),
-      shape('cylinder', [0.4, 0.72, 1.7], [1.15, 0.09, 1.15], 'fixed', { color: '#e8dcc8' }),
-      shape('cylinder', [0.4, 0.38, 1.7], [0.12, 0.62, 0.12], 'fixed', { color: '#6a7885' }),
+      // ウッドデッキ (基準13m×15m。家寸法へは倍率で合わせる)
+      shape('box', [0, 0.07, 0], [13, 0.14, 15], 'fixed', { color: '#c9a06e' }),
+      // ベンチとテーブル (人間らしい大きさのまま)
+      shape('box', [-3.4, 0.42, 3.8], [2.2, 0.14, 0.62], 'fixed', { color: '#b87a4e' }),
+      shape('box', [-3.4, 0.82, 4.14], [2.2, 0.62, 0.1], 'fixed', { color: '#a87448' }),
+      shape('box', [-4.3, 0.22, 3.8], [0.12, 0.36, 0.5], 'fixed', { color: '#8a6544' }),
+      shape('box', [-2.5, 0.22, 3.8], [0.12, 0.36, 0.5], 'fixed', { color: '#8a6544' }),
+      shape('cylinder', [0.8, 0.72, 3.4], [1.15, 0.09, 1.15], 'fixed', { color: '#e8dcc8' }),
+      shape('cylinder', [0.8, 0.38, 3.4], [0.12, 0.62, 0.12], 'fixed', { color: '#6a7885' }),
       // プランター (四隅寄り)
-      shape('box', [-2.45, 0.36, -2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('leafspray', [-2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#5a9e7a' }),
-      shape('leafspray', [-2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
-      shape('box', [2.45, 0.36, -2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('leafspray', [2.15, 0.86, -2.9], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
-      shape('leafspray', [2.75, 0.78, -2.9], [0.62, 0.55, 0.62], 'fixed', { color: '#f2b8c6' }),
-      shape('box', [2.45, 0.36, 2.9], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
-      shape('leafspray', [2.45, 0.84, 2.9], [0.78, 0.68, 0.78], 'fixed', { color: '#5a9e7a' }),
+      shape('box', [-5.2, 0.36, -6.2], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
+      shape('leafspray', [-5.5, 0.78, -6.2], [0.62, 0.55, 0.62], 'fixed', { color: '#5a9e7a' }),
+      shape('leafspray', [-4.9, 0.86, -6.2], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
+      shape('box', [5.2, 0.36, -6.2], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
+      shape('leafspray', [4.9, 0.86, -6.2], [0.68, 0.62, 0.68], 'fixed', { color: '#7ec98a' }),
+      shape('leafspray', [5.5, 0.78, -6.2], [0.62, 0.55, 0.62], 'fixed', { color: '#f2b8c6' }),
+      shape('box', [5.2, 0.36, 6.2], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
+      shape('leafspray', [5.2, 0.84, 6.2], [0.78, 0.68, 0.78], 'fixed', { color: '#5a9e7a' }),
+      shape('box', [-5.2, 0.36, 6.2], [1.25, 0.44, 0.62], 'fixed', { color: '#b87a4e' }),
+      shape('leafspray', [-5.2, 0.84, 6.2], [0.78, 0.68, 0.78], 'fixed', { color: '#7ec98a' }),
       // パーゴラ (奥側)
-      shape('box', [-2.5, 1.25, 3.05], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
-      shape('box', [2.5, 1.25, 3.05], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
-      shape('box', [-2.5, 1.25, 1.15], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
-      shape('box', [2.5, 1.25, 1.15], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
-      shape('box', [0, 2.5, 3.05], [5.4, 0.13, 0.16], 'fixed', { color: '#a87448' }),
-      shape('box', [0, 2.5, 1.15], [5.4, 0.13, 0.16], 'fixed', { color: '#a87448' }),
-      shape('box', [-2.5, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
-      shape('box', [-1.25, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
-      shape('box', [0, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
-      shape('box', [1.25, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
-      shape('box', [2.5, 2.62, 2.1], [0.13, 0.11, 2.3], 'fixed', { color: '#b87a4e' }),
+      shape('box', [-5, 1.25, 6.4], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
+      shape('box', [5, 1.25, 6.4], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
+      shape('box', [-5, 1.25, 2.4], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
+      shape('box', [5, 1.25, 2.4], [0.14, 2.36, 0.14], 'fixed', { color: '#8a6544' }),
+      shape('box', [0, 2.5, 6.4], [10.4, 0.13, 0.16], 'fixed', { color: '#a87448' }),
+      shape('box', [0, 2.5, 2.4], [10.4, 0.13, 0.16], 'fixed', { color: '#a87448' }),
+      shape('box', [-5, 2.62, 4.4], [0.13, 0.11, 4.4], 'fixed', { color: '#b87a4e' }),
+      shape('box', [-2.5, 2.62, 4.4], [0.13, 0.11, 4.4], 'fixed', { color: '#b87a4e' }),
+      shape('box', [0, 2.62, 4.4], [0.13, 0.11, 4.4], 'fixed', { color: '#b87a4e' }),
+      shape('box', [2.5, 2.62, 4.4], [0.13, 0.11, 4.4], 'fixed', { color: '#b87a4e' }),
+      shape('box', [5, 2.62, 4.4], [0.13, 0.11, 4.4], 'fixed', { color: '#b87a4e' }),
       // 周囲の手すり (落下防止。歩ける範囲の縁に付く)
-      shape('box', [0, 0.98, -3.42], [5.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
-      shape('box', [0, 0.98, 3.42], [5.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
-      shape('box', [-2.95, 0.98, 0], [0.08, 0.08, 6.9], 'fixed', { color: '#8a6544' }),
-      shape('box', [2.95, 0.98, 0], [0.08, 0.08, 6.9], 'fixed', { color: '#8a6544' }),
-      shape('box', [0, 0.55, -3.42], [5.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
-      shape('box', [0, 0.55, 3.42], [5.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
-      shape('box', [-2.95, 0.55, 0], [0.06, 0.06, 6.9], 'fixed', { color: '#a87448' }),
-      shape('box', [2.95, 0.55, 0], [0.06, 0.06, 6.9], 'fixed', { color: '#a87448' }),
+      shape('box', [0, 0.98, -7.42], [12.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
+      shape('box', [0, 0.98, 7.42], [12.95, 0.08, 0.08], 'fixed', { color: '#8a6544' }),
+      shape('box', [-6.42, 0.98, 0], [0.08, 0.08, 14.9], 'fixed', { color: '#8a6544' }),
+      shape('box', [6.42, 0.98, 0], [0.08, 0.08, 14.9], 'fixed', { color: '#8a6544' }),
+      shape('box', [0, 0.55, -7.42], [12.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
+      shape('box', [0, 0.55, 7.42], [12.95, 0.06, 0.06], 'fixed', { color: '#a87448' }),
+      shape('box', [-6.42, 0.55, 0], [0.06, 0.06, 14.9], 'fixed', { color: '#a87448' }),
+      shape('box', [6.42, 0.55, 0], [0.06, 0.06, 14.9], 'fixed', { color: '#a87448' }),
     ],
   } },
   fence: { label: '柵', defaultVariant: 'wood', variants: {
@@ -4847,18 +4872,18 @@ const part = (id, variant, at, extra) => Object.assign(
     scale: [1, 1, 1], ry: 0 }, extra || {});
 // プリセットは部品組み合わせの生成器。options で部品種別を差し替え、
 // shape (間口・奥行き・階高・屋根傾斜・ポーチ・出窓・塔) で形を変える。
-// 正面 z=-4 (入口・看板・ウィンドウ展示のアンカー) は固定し、
-// 奥行きは後ろへ、間口は敷地内 (最大9m) で左右へ広げる。
+// 正面 z=-8 (入口・看板・ウィンドウ展示のアンカー) は固定し、
+// 奥行きは後ろへ、間口は敷地内 (最大18m) で左右へ広げる。
 function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) {
   const o = options || {};
   const A = BUILDING_ANCHORS;
   const shape = normalizeHouseShape(shapeRaw);
   const lot = lotRaw || {};
-  const lotWidth = Number(lot.lotWidth) || 10.2;
-  const lotFront = Number(lot.lotFront) || 5.4;
-  const lotBack = Number(lot.lotBack) || 5.2;
+  const lotWidth = Number(lot.lotWidth) || 20.4;
+  const lotFront = Number(lot.lotFront) || 9.4;
+  const lotBack = Number(lot.lotBack) || 9.6;
   const W = shape.width, D = shape.depth, half = W / 2;
-  const front = -4, back = front + D, centerZ = front + D / 2;
+  const front = HOUSE_FRONT_Z, back = front + D, centerZ = front + D / 2;
   const nFloors = Math.min(MAX_BUILDING_FLOORS, Math.max(1, Math.trunc(floors) || 1));
   const totalH = floorBaseY(shape, nFloors + 1);
   const signY = clamp(shape.floorHeights[0] - 0.62, 2.55, A.sign.y);
@@ -4892,16 +4917,25 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
         [A.door.x, 0, A.frontZ]));
       parts.push(part('window', o.window || (preset === 'shop' ? 'large' : 'standard'),
         [A.windowDisplay.x, A.windowDisplay.y, front - 0.12]));
-      const rightX = Math.min(2.15, half - 0.8);
+      const rightX = Math.min(4.3, half - 0.8);
       if (shape.bayWindow !== 'none') {
         parts.push(part('baywindow', shape.bayWindow, [rightX, 0, front]));
       } else {
         parts.push(part('window', 'small', [rightX, 1.9, front - 0.12]));
       }
+      // 広い正面の両端にも窓を置き、壁面を空白のままにしない
+      for (const wx of [-half + 1.1, half - 1.1]) {
+        if (shape.tower === (wx < 0 ? 'left' : 'right')) continue;
+        parts.push(part('window', 'small', [wx, 1.9, front - 0.12]));
+      }
       parts.push(part('signboard', '', [A.sign.x, signY, A.sign.z - 0.02]));
       if (shape.porch !== 'none') {
         parts.push(part('porch', shape.porch, [0, 0, front]));
       }
+      parts.push(part('window', 'small', [-half - 0.12, 1.9, centerZ],
+        { ry: -Math.PI / 2 }));
+      parts.push(part('window', 'small', [half + 0.12, 1.9, centerZ],
+        { ry: Math.PI / 2 }));
     } else {
       const wy = baseY + h * 0.58;
       for (const wx of [-W * 0.31, 0, W * 0.31]) {
@@ -4941,7 +4975,7 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
         } else {
           at = [0, by, front - 0.08];
           ry = Math.PI;
-          room = lotFront - 4 - 0.18;
+          room = lotFront + HOUSE_FRONT_Z - 0.18;
         }
         // 張り出しは部品の奥行き約0.98m × scale。浅い場合は
         // ジュリエットバルコニーとして区画内に収める。
@@ -4991,8 +5025,8 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
       parts.push(part('roofterrace', 'standard', [
         0.2 - towerSign * 0.3, totalH + 0.36 * sy, centerZ,
       ], {
-        scale: [Math.max(0.55, (W - 0.7) / 6), 1,
-          Math.max(0.55, (D - 0.7) / 7)],
+        scale: [Math.max(0.55, (W - 0.7) / 13), 1,
+          Math.max(0.55, (D - 0.7) / 15)],
       }));
     }
   } else {
@@ -5004,18 +5038,23 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
   if (awning !== 'none' && shape.porch === 'none') {
     parts.push(part('awning', awning,
       [0, Math.min(2.62, shape.floorHeights[0] - 0.42), front - 0.55],
-      { scale: [W / 7, 1, 1] }));
+      { scale: [1, 1, 1] }));
   }
   const fence = o.fence || { gallery: 'none', cafe: 'wood',
     house: 'wood', shop: 'none' }[preset] || 'none';
   if (fence !== 'none') {
-    // 前面境界に沿わせ、中央の門 (幅2.2m) を空ける
-    const fx = (1.1 + lotWidth / 2) / 2;
-    const fScale = (lotWidth / 2 - 1.1) / 2.4;
-    parts.push(part('fence', fence, [-fx, 0, -lotFront + 0.06],
-      { scale: [fScale, 1, 1] }));
-    parts.push(part('fence', fence, [fx, 0, -lotFront + 0.06],
-      { scale: [fScale, 1, 1] }));
+    // 前面境界に沿わせ、中央の門 (幅2.2m) を空ける。
+    // 柵1枚を伸ばさず、人間らしい寸法のまま並べる。
+    const segLen = lotWidth / 2 - 1.1;
+    const count = Math.max(1, Math.round(segLen / 2.4));
+    const step = segLen / count;
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < count; i++) {
+        const fx = side * (1.1 + step * (i + 0.5));
+        parts.push(part('fence', fence, [fx, 0, -lotFront + 0.06],
+          { scale: [step / 2.4, 1, 1] }));
+      }
+    }
   }
   const chimney = o.chimney ||
     ((preset === 'house' || preset === 'cafe') ? 'standard' : 'none');
@@ -5071,21 +5110,24 @@ function resolveBuildingParts(data, plot) {
       const totalH = [1, 2, 3].slice(0, floors)
         .reduce((sum, f) => sum + floorHeightOf(ext.shape, f), 0);
       const sy = Math.max(0.55, ext.shape.roofHeight / 1.7);
-      const centerZ = -4 + ext.shape.depth / 2;
+      const centerZ = HOUSE_FRONT_Z + ext.shape.depth / 2;
       return { ...part,
         at: [0.2, totalH + 0.36 * sy, centerZ],
-        scale: [Math.max(0.55, (ext.shape.width - 0.7) / 6), 1,
-          Math.max(0.55, (ext.shape.depth - 0.7) / 7)] };
+        scale: [Math.max(0.55, (ext.shape.width - 0.7) / 13), 1,
+          Math.max(0.55, (ext.shape.depth - 0.7) / 15)] };
     }
     return part;
   });
-  if (hasShell && floors === 1 && !ext.shapeSet) {
+  if (hasShell && floors === 1 && !ext.shapeSet && !ext.legacyParts) {
     return { ext, parts: normalizeOutdoorParts(saved) };
   }
   const ui = exteriorUiOptions(ext);
   const base = buildPresetParts(ext.preset, ext.roofStyle,
     Object.assign({}, ext.options, ui), floors, ext.shape, plot);
-  if (floors > 1) return { ext, parts: normalizeOutdoorParts(base) };
+  // 旧寸法の部品列は選択だけ引き継ぎ、位置は新寸法の生成結果を使う
+  if (floors > 1 || ext.legacyParts) {
+    return { ext, parts: normalizeOutdoorParts(base) };
+  }
   const shellIds = ['foundation', 'step', 'wall', 'roof', 'door',
     'window', 'awning', 'signboard', 'porch', 'baywindow', 'tower',
     'roofterrace'];
@@ -5128,7 +5170,7 @@ function outdoorAreasOf(data, plot) {
       areas.push({
         kind: 'terrace', label: '屋上テラス', floor: floors,
         y: at[1] + 0.14, cx: at[0], cz: at[2],
-        hw: 3 * (scale[0] || 1), hd: 3.5 * (scale[2] || 1),
+        hw: 6.5 * (scale[0] || 1), hd: 7.5 * (scale[2] || 1),
         out: { x: 0, z: 0 }, wallX: at[0], wallZ: at[2],
       });
     }
@@ -5240,7 +5282,7 @@ function exteriorUiOptions(ext) {
   const o = ext.options || {};
   const savedBalcony = parts.find((x) => x.part === 'balcony');
   const derivedBalconyPosition = savedBalcony
-    ? (Math.abs(savedBalcony.at[0]) > 3 ? 'side'
+    ? (Math.abs(savedBalcony.at[0]) > 5 ? 'side'
       : savedBalcony.at[2] > 3 ? 'back' : 'front')
     : 'front';
   const derivedBalconySize = savedBalcony
@@ -5276,8 +5318,8 @@ function* buildTownInterior(plot, onGroup) {
   const data = state.rooms[plot.id];
   const floors = buildingFloors(data);
   const shape = houseShapeOf(data);
-  const half = shape.width / 2, back = -4 + shape.depth;
-  const centerZ = -4 + shape.depth / 2;
+  const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
+  const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
   const stair = stairGeom(shape);
   const g = new THREE.Group();
   g.position.set(plot.x, 0, plot.z);
@@ -5323,7 +5365,8 @@ function* buildTownInterior(plot, onGroup) {
         g.add(m);
       };
       slab(stair.xMin + half, shape.depth, (-half + stair.xMin) / 2, centerZ);
-      slab(0.95, stair.zTop + 4, stair.centerX, (-4 + stair.zTop) / 2);
+      slab(0.95, stair.zTop - HOUSE_FRONT_Z, stair.centerX,
+        (HOUSE_FRONT_Z + stair.zTop) / 2);
       slab(0.95, back - stair.zBottom, stair.centerX, (stair.zBottom + back) / 2);
       // 階段開口の手すり (木)
       g.add(boxSurf(0.07, 0.07, stair.zBottom - stair.zTop, 'wood', '#8a6544',
@@ -5350,7 +5393,7 @@ function* buildTownInterior(plot, onGroup) {
         new THREE.MeshBasicMaterial({
           map: signTexture(f + 'F', '', '#fff3df'), side: THREE.DoubleSide,
         }));
-      plate.position.set(-half + 0.6, baseY + floorH - 0.7, -3.8);
+      plate.position.set(-half + 0.6, baseY + floorH - 0.7, HOUSE_FRONT_Z + 0.2);
       g.add(plate);
     }
     yield* addFurniture(g, fd, baseY, shape, data);
@@ -5361,7 +5404,8 @@ function* buildTownInterior(plot, onGroup) {
       const door = new THREE.Mesh(new THREE.BoxGeometry(0.98, 2.04, 0.06),
         mat('#cfeaf5', { transparent: true, opacity: 0.55 }));
       if (area.out.z !== 0) {
-        door.position.set(0, baseY + 1.04, area.out.z < 0 ? -3.94 : back - 0.06);
+        door.position.set(0, baseY + 1.04,
+          area.out.z < 0 ? HOUSE_FRONT_Z + 0.06 : back - 0.06);
       } else {
         door.rotation.y = Math.PI / 2;
         door.position.set(area.out.x * (half - 0.06), baseY + 1.04, area.cz);
@@ -5485,7 +5529,7 @@ function updateTownInteriors(force) {
     if (!dg) continue;
     const ox = (district.origin && district.origin.x) || 0;
     const oz = (district.origin && district.origin.z) || 0;
-    dg.visible = Math.hypot(player.pos.x - ox, player.pos.z - oz) < 130;
+    dg.visible = Math.hypot(player.pos.x - ox, player.pos.z - oz) < 240;
   }
   // 移動先・入室状態に合わせて全体を並べ替える。家の中なら家の中の
   // もの全部を先頭へ、屋外なら近いものから。固定順で背景を先にしない。
@@ -5589,14 +5633,14 @@ function buildTownDoor(plot, data) {
   // 枠
   for (const fx of [-0.86, 0.86]) {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.5, 0.18), frameMat);
-    post.position.set(fx, 1.25, -4.02); post.castShadow = true; g.add(post);
+    post.position.set(fx, 1.25, HOUSE_FRONT_Z - 0.02); post.castShadow = true; g.add(post);
   }
   const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.16, 0.18), frameMat);
-  lintel.position.set(0, 2.52, -4.02); g.add(lintel);
+  lintel.position.set(0, 2.52, HOUSE_FRONT_Z - 0.02); g.add(lintel);
   const leaves = [];
   const makeLeaf = (hingeX, dir, width) => {
     const pivot = new THREE.Group();
-    pivot.position.set(hingeX, 0, -4.02);
+    pivot.position.set(hingeX, 0, HOUSE_FRONT_Z - 0.02);
     const leaf = new THREE.Mesh(new THREE.BoxGeometry(width, 2.36, 0.07),
       surfMat('wood', doorColor, width, 2.36));
     leaf.position.set(dir * width / 2, 1.18, 0);
@@ -5626,10 +5670,10 @@ function buildTownDoor(plot, data) {
     // 固定ガラスの袖壁
     const side = new THREE.Mesh(new THREE.BoxGeometry(0.62, 2.36, 0.06),
       surfMat('wood', doorColor, 0.62, 2.36));
-    side.position.set(-0.48, 1.18, -4.02); g.add(side);
+    side.position.set(-0.48, 1.18, HOUSE_FRONT_Z - 0.02); g.add(side);
     const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.5, 0.03),
       sharedMat('#cfeaf5', { roughness: 0.25 }));
-    sideGlass.position.set(-0.48, 1.45, -4.06); g.add(sideGlass);
+    sideGlass.position.set(-0.48, 1.45, HOUSE_FRONT_Z - 0.06); g.add(sideGlass);
   }
   const door = { plot, group: g, leaves, openness: 0, type };
   townDoors.push(door);
@@ -5647,7 +5691,7 @@ function updateTownDoors(dt) {
   for (const door of townDoors) {
     const dx = player.pos.x - door.plot.x, dz = player.pos.z - door.plot.z;
     if (dx * dx + dz * dz > 60 * 60 && door.openness <= 0) continue;
-    const doorPos = plotWorld(door.plot, 0, -4, 0);
+    const doorPos = plotWorld(door.plot, 0, HOUSE_FRONT_Z, 0);
     let nearest = Infinity;
     for (const pos of people) {
       const d = Math.hypot(pos.x - doorPos.x, pos.z - doorPos.z);
@@ -5781,7 +5825,7 @@ function buildTown(focus) {
     lot.rotation.x = -Math.PI / 2;
     lot.position.set(area.x, 0.004, area.z);
     g.add(lot);
-    for (let x = -area.w / 2 + 5.1; x < area.w / 2; x += 10.2) {
+    for (let x = -area.w / 2 + 10.2; x < area.w / 2; x += 20.4) {
       const line = new THREE.Mesh(new THREE.PlaneGeometry(0.18, area.d - 0.6),
         mat('#ffffff'));
       line.rotation.x = -Math.PI / 2;
@@ -5885,7 +5929,7 @@ function buildTown(focus) {
         }
       }
     }
-    for (let x = -44; x <= 44; x += 4) {
+    for (let x = TOWN_BOUNDS.minX + 4; x <= TOWN_BOUNDS.maxX - 4; x += 4) {
       if (isCentral && Math.abs(x) < TOWN_PLAZA.halfX + 1) continue;
       roadLines.push({
         pos: new THREE.Vector3(x, 0.02, street.z),
@@ -5894,7 +5938,7 @@ function buildTown(focus) {
       });
     }
     // 横断歩道 (東西レーンとの交差部)
-    for (const cx of [-43.5, 43.5]) {
+    for (const cx of [-TOWN_MARKET_LANE_X, TOWN_MARKET_LANE_X]) {
       for (let i = 0; i < 5; i++) {
         crosswalks.push({
           pos: new THREE.Vector3(cx - 1.6 + i * 0.8, 0.03, street.z),
@@ -5903,7 +5947,7 @@ function buildTown(focus) {
       }
     }
   }
-  for (const lx of [-43.5, 43.5]) {
+  for (const lx of [-TOWN_MARKET_LANE_X, TOWN_MARKET_LANE_X]) {
     // 市場レーンは砂利敷き
     const laneLen = TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ;
     const lane = new THREE.Mesh(new THREE.PlaneGeometry(5, laneLen),
@@ -6171,12 +6215,13 @@ function buildTown(focus) {
       const wallH = shape.floorHeights.slice(0, floors)
         .reduce((a, b) => a + b, 0);
       walls.push({
-        pos: plotWorld(plot, 0, -4 + shape.depth / 2, wallH / 2),
+        pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2, wallH / 2),
         ry: plot.rotY, sx: shape.width, sy: wallH, sz: shape.depth,
         color: ext.wallColor,
       });
       roofs.push({
-        pos: plotWorld(plot, 0, -4 + shape.depth / 2, wallH + shape.roofHeight / 2),
+        pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2,
+          wallH + shape.roofHeight / 2),
         ry: plot.rotY, sx: shape.width + 0.5, sy: shape.roofHeight,
         sz: shape.depth + 0.5, color: ext.roofColor,
       });
@@ -6374,7 +6419,7 @@ function* buildTownCell(cell) {
     lawn.receiveShadow = true;
     dg.add(lawn);
     yield;
-    for (let pz = -plot.lotFront + 0.4; pz < -4.05; pz += 0.58) {
+    for (let pz = -plot.lotFront + 0.4; pz < HOUSE_FRONT_Z - 0.05; pz += 0.58) {
       pushLocal(lotStones, plot, 0, 0.035, pz, 1.05, 0.06, 0.44, '#d8cfc0');
     }
     const hedgeColor = data.occupied ? '#5a9e7a' : '#8aa88e';
@@ -6747,19 +6792,40 @@ function buildChristmasTree(parent) {
   ];
   const greenMats = ['#17603a', '#1d7042', '#155734', '#207a49', '#17603a']
     .map((c) => sharedMat(c, { roughness: 0.82 }));
-  const ornaments = [], bulbs = [];
+  const ornaments = [], bulbs = [], snowPatches = [];
+  const undersideMat = sharedMat('#06301e', {
+    roughness: 0.96, side: THREE.DoubleSide,
+  });
   tiers.forEach((tier, ti) => {
     const cone = new THREE.Mesh(
-      new THREE.ConeGeometry(tier.r, tier.h, 22, 1), greenMats[ti]);
+      new THREE.ConeGeometry(tier.r, tier.h, 22, 1, true), greenMats[ti]);
+    cone.name = 'christmas-tree-tier';
     cone.position.y = tier.y; cone.castShadow = true;
     cone.receiveShadow = true; g.add(cone);
-    const snowCap = new THREE.Mesh(
-      new THREE.ConeGeometry(tier.r * 0.68, tier.h * 0.42, 22, 1),
-      sharedMat('#ffffff', {
-        roughness: 0.62, transparent: true, opacity: 0.88,
-      }));
-    snowCap.position.y = tier.y + tier.h * 0.30;
-    snowCap.castShadow = false; g.add(snowCap);
+    // 段の下側は平らな底面ではなく、中心へ上がる濃い緑の裏面にする。
+    // 下の段へ少し重なるため、下から見ても白い楕円や隙間にならない。
+    const undersideH = Math.min(0.42, tier.h * 0.22);
+    const underside = new THREE.Mesh(
+      new THREE.CylinderGeometry(tier.r * 0.30, tier.r * 0.995,
+        undersideH, 22, 1, true), undersideMat);
+    underside.name = 'christmas-tree-underside';
+    underside.position.y = tier.y - tier.h / 2 - 0.07 + undersideH / 2;
+    underside.receiveShadow = true; g.add(underside);
+    // 雪は一周する円錐にせず、葉の斜面上部へまだらに積もらせる。
+    // 一周させると下から見たときに段間の白い帯になるため。
+    const snowCount = 16 - ti * 2;
+    for (let i = 0; i < snowCount; i++) {
+      const t = seasonalRnd(ti * 2000 + i * 53 + 7);
+      const a = i * 2.399963 + ti * 0.9 + t * 0.45;
+      const frac = 0.50 + t * 0.34;
+      const yy = tier.y - tier.h / 2 + frac * tier.h;
+      const rr = tier.r * (1 - frac) + 0.06;
+      snowPatches.push({
+        pos: new THREE.Vector3(Math.sin(a) * rr, yy, Math.cos(a) * rr),
+        sx: 0.46 - ti * 0.04, sy: 0.09, sz: 0.27,
+        rx: Math.atan2(tier.r, tier.h) * 0.75, ry: a, order: 'YXZ',
+      });
+    }
     const count = 34 - ti * 4;
     for (let i = 0; i < count; i++) {
       const t = seasonalRnd(ti * 1000 + i * 37 + 11);
@@ -6788,6 +6854,11 @@ function buildChristmasTree(parent) {
       color: CHRISTMAS_COLORS[i % CHRISTMAS_COLORS.length],
     });
   }
+  const snowMesh = addInstanced(g, seasonalSphereGeo(),
+    sharedMat('#ffffff', {
+      roughness: 0.62, transparent: true, opacity: 0.92,
+    }), snowPatches, { castShadow: false });
+  if (snowMesh) snowMesh.name = 'christmas-tree-snow';
   addSeasonalOrnaments(g, ornaments);
   addSeasonalBulbs(g, bulbs);
   // 星は板を十字に組んで、どの向きからも星らしく見せる。
@@ -6865,7 +6936,7 @@ function buildChristmasSnowGround(parent) {
       }
     }
   }
-  for (const lx of [-43.5, 43.5]) {
+  for (const lx of [-TOWN_MARKET_LANE_X, TOWN_MARKET_LANE_X]) {
     addPlane(5.3, TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ, lx, 0, 0.042);
   }
   addPlane(TOWN_PLAZA.halfX * 2 + 0.4, TOWN_PLAZA.halfZ * 2 + 0.4,
@@ -6983,7 +7054,7 @@ function* buildChristmasCellDecor(cell) {
     const wallH = shape.floorHeights.slice(0, floors)
       .reduce((a, b) => a + b, 0);
     const ext = normalizeExterior(data.exterior, plot.num);
-    const roofCenterZ = -4 + shape.depth / 2;
+    const roofCenterZ = HOUSE_FRONT_Z + shape.depth / 2;
     if (ext.roofStyle === 'flat') {
       snowBoxes.push({
         pos: plotWorld(plot, 0, roofCenterZ, wallH + 0.34),
@@ -6999,18 +7070,18 @@ function* buildChristmasCellDecor(cell) {
       });
     }
     frontSnow.push({
-      pos: plotWorld(plot, 0, (-plot.lotFront - 4.02) / 2, 0.052),
+      pos: plotWorld(plot, 0, (-plot.lotFront + HOUSE_FRONT_Z - 0.02) / 2, 0.052),
       ry: plot.rotY, sx: plot.lotWidth - 0.18, sy: 0.025,
-      sz: Math.max(0.4, plot.lotFront - 4.02), color: '#f7fbff',
+      sz: Math.max(0.4, plot.lotFront + HOUSE_FRONT_Z - 0.02), color: '#f7fbff',
     });
     // 玄関脇のリースとリボン。看板・ウィンドウ展示・入口は塞がない。
-    const wreathPos = plotWorld(plot, 1.52, -4.18, 1.82);
+    const wreathPos = plotWorld(plot, 1.52, HOUSE_FRONT_Z - 0.18, 1.82);
     wreaths.push({
       pos: wreathPos, ry: plot.rotY + Math.PI,
       sx: 1, sy: 1, sz: 1, color: '#1d7042',
     });
     bows.push({
-      pos: plotWorld(plot, 1.52, -4.30, 1.42),
+      pos: plotWorld(plot, 1.52, HOUSE_FRONT_Z - 0.30, 1.42),
       ry: plot.rotY, sx: 0.34, sy: 0.16, sz: 0.08, color: '#c62828',
     });
     seasonalStats.wreaths++;
@@ -7021,7 +7092,7 @@ function* buildChristmasCellDecor(cell) {
       const lx = -shape.width / 2 + 0.25 +
         i / 14 * (shape.width - 0.5);
       bulbs.push({
-        pos: plotWorld(plot, lx, -4.24,
+        pos: plotWorld(plot, lx, HOUSE_FRONT_Z - 0.24,
           eaveY - Math.sin(i / 14 * Math.PI * 4) * 0.07),
         sx: 0.105, sy: 0.105, sz: 0.105,
         color: CHRISTMAS_COLORS[(i + plot.num) %
@@ -7032,7 +7103,7 @@ function* buildChristmasCellDecor(cell) {
       const y = 0.45 + i * 0.34;
       for (const lx of [-1.08, 1.08]) {
         bulbs.push({
-          pos: plotWorld(plot, lx, -4.22, y),
+          pos: plotWorld(plot, lx, HOUSE_FRONT_Z - 0.22, y),
           sx: 0.09, sy: 0.09, sz: 0.09,
           color: CHRISTMAS_COLORS[(i + plot.num + (lx > 0 ? 2 : 0)) %
             CHRISTMAS_COLORS.length],
@@ -7041,7 +7112,7 @@ function* buildChristmasCellDecor(cell) {
     }
     if (plot.num % 5 === 0) {
       const side = plot.num % 10 === 0 ? -1 : 1;
-      const base = plotWorld(plot, side * 3.25, -4.82, 0);
+      const base = plotWorld(plot, side * 5.5, HOUSE_FRONT_Z - 0.82, 0);
       snowmanBodies.push({
         pos: new THREE.Vector3(base.x, 0.42, base.z),
         sx: 0.82, sy: 0.76, sz: 0.82, color: '#ffffff',
@@ -7050,7 +7121,7 @@ function* buildChristmasCellDecor(cell) {
         pos: new THREE.Vector3(base.x, 1.08, base.z),
         sx: 0.52, sy: 0.50, sz: 0.52, color: '#ffffff',
       });
-      const face = plotWorld(plot, side * 3.25, -5.13, 1.08);
+      const face = plotWorld(plot, side * 5.5, HOUSE_FRONT_Z - 1.13, 1.08);
       carrots.push({
         pos: face, ry: plot.rotY + Math.PI, rx: Math.PI / 2,
         order: 'YXZ', sx: 0.8, sy: 0.8, sz: 0.8, color: '#ef7d1a',
@@ -7682,25 +7753,40 @@ function spawnTown() {
 }
 function teleportToBuilding(idOrNum, inside, floor) {
   if (tour.active) stopTour('');
+  // 移動したら場所メニューは閉じた状態にする (入室直後に室内が見える)
+  placeMenuOpen = false;
   const plot = typeof idOrNum === 'string' && idOrNum.startsWith('bld-')
     ? townPlotByBuildingId(idOrNum)
     : TOWN_PLOTS.find((pl) => pl.num === Number(idOrNum) || pl.roomId === String(idOrNum));
   if (!plot) return;
+  if (!townGroup) {
+    // 家直リンク (?building= / 旧 ?room=) 起動は spawnTown を通らず
+    // ここへ来る。街が無いままだと updateTownInteriors と
+    // queueLoadContextTargetAssets が室内を積めず、入室しても
+    // 壁・床・展示・家具が永久に出ない。状態取得が起動の800ms待ち
+    // より先に終わると reconcileBootStateLoad も bootPlayable 前で
+    // 捨てられ、誰も街を作らないため、移動の入口で必ず用意する。
+    showTown(player.pos);
+  }
   const data = state.rooms[plot.id];
   const targetFloor = inside
     ? clamp(Math.trunc(floor) || 1, 1, buildingFloors(data)) : 1;
   if (inside) {
-    player.pos.copy(plotWorld(plot, 0, -1.2,
+    // 入口から4.8m入った位置。広い室内と展示が前方に見渡せ、
+    // 三人称カメラも入口壁に張り付かず、姿が画面を埋めない。
+    player.pos.copy(plotWorld(plot, 0, HOUSE_FRONT_Z + 4.8,
       floorBaseY(houseShapeOf(data), targetFloor)));
     player.yaw = Math.atan2(-plot.front.x, -plot.front.z);
   } else {
-    player.pos.copy(plotFrontPos(plot, 6.6));
+    player.pos.copy(plotFrontPos(plot, plot.lotFront + 1.2));
     player.pos.y = 0;
     player.yaw = Math.atan2(-plot.front.x, -plot.front.z);
   }
   player.buildingFloor = targetFloor;
   player.stairBase = null;
-  camYaw = player.yaw; camPitch = 0.28;
+  camYaw = player.yaw;
+  camPitch = inside ? -0.02 : 0.28;
+  camDist = inside ? 4.8 : 6.2;
   placeNpcs();
   // 移動先の家の中のものを、積む前からキューの先頭へ入れる。
   refreshLoadContext(inside ? 'enter-house' : 'move-to-house-front', {
@@ -8599,7 +8685,7 @@ function canMoveTown(to) {
     }
   }
   for (const plot of TOWN_PLOTS) {
-    if (Math.abs(to.x - plot.x) > 7 || Math.abs(to.z - plot.z) > 8) continue;
+    if (Math.abs(to.x - plot.x) > 12 || Math.abs(to.z - plot.z) > 13) continue;
     const l = plotLocal(plot, to);
     // 敷地境界 (生垣・柵): 出入りは前面の門 (幅2.2m) からだけ。
     // 上階にいる間は家の中の判定に任せる。
@@ -8616,7 +8702,7 @@ function canMoveTown(to) {
     }
     const data = state.rooms[plot.id];
     const shape = houseShapeOf(data);
-    const half = shape.width / 2, back = -4 + shape.depth;
+    const half = shape.width / 2, back = HOUSE_FRONT_Z + shape.depth;
     {
       const curL = plotLocal(plot, player.pos);
       const areas = outdoorAreasOf(data, plot);
@@ -8634,7 +8720,7 @@ function canMoveTown(to) {
         Math.abs(player.pos.y - area.y) < 1.6 &&
         (area.out.z !== 0
           ? Math.abs(l.x - area.cx) < 0.48 &&
-            Math.abs(l.z - (area.out.z < 0 ? -4 : back)) < 0.55
+            Math.abs(l.z - (area.out.z < 0 ? HOUSE_FRONT_Z : back)) < 0.55
           : Math.abs(l.z - area.cz) < 0.48 &&
             Math.abs(l.x - area.out.x * half) < 0.55));
       if (balconyDoorway) return true;
@@ -8648,7 +8734,7 @@ function canMoveTown(to) {
           doorway = (inStairTop(curL) || curArea === area) &&
             (targetArea === area || inStairTop(l));
         } else if (area.out.z !== 0) {
-          const wallZ = area.out.z < 0 ? -4 : back;
+          const wallZ = area.out.z < 0 ? HOUSE_FRONT_Z : back;
           doorway = Math.abs((curL.x + l.x) / 2) < 0.48 &&
             ((curL.z - wallZ) * (l.z - wallZ) <= 0 ||
               Math.abs(l.z - wallZ) < PLAYER_R);
@@ -8663,22 +8749,22 @@ function canMoveTown(to) {
         return false; // 手すりの外へは出られない
       }
     }
-    if (l.z > -4.6 && l.z < back + 0.6 && Math.abs(l.x) < half + 0.6) {
+    if (l.z > HOUSE_FRONT_Z - 0.6 && l.z < back + 0.6 && Math.abs(l.x) < half + 0.6) {
       const floors = buildingFloors(data);
       const stair = stairGeom(shape);
       // 上階・階段の途中では入口ドアから出られない
-      if (player.pos.y > 0.5 && Math.abs(l.z + 4) < PLAYER_R) return false;
+      if (player.pos.y > 0.5 && Math.abs(l.z - HOUSE_FRONT_Z) < PLAYER_R) return false;
       // 入口壁 (ドア開口 |lx|<0.8 のみ通れる)
-      if (Math.abs(l.z + 4) < PLAYER_R && Math.abs(l.x) > 0.8 - PLAYER_R) return false;
+      if (Math.abs(l.z - HOUSE_FRONT_Z) < PLAYER_R && Math.abs(l.x) > 0.8 - PLAYER_R) return false;
       // 側壁・奥壁
-      if (l.z > -4 && Math.abs(Math.abs(l.x) - half) < PLAYER_R) return false;
+      if (l.z > HOUSE_FRONT_Z && Math.abs(Math.abs(l.x) - half) < PLAYER_R) return false;
       if (l.z > back - PLAYER_R && Math.abs(l.x) < half + 0.4) return false;
       // 家具 (いる階のものだけ。階段の途中では判定しない)
       const onFloor = clamp(player.buildingFloor || 1, 1, floors);
       const curL = plotLocal(plot, player.pos);
       const onStair = floors > 1 && curL.x >= stair.xMin &&
         curL.z > stair.zTop - 0.4 && curL.z < stair.zBottom + 0.4;
-      if (!onStair && l.z > -4 && l.z < back) {
+      if (!onStair && l.z > HOUSE_FRONT_Z && l.z < back) {
         for (const fp of furnitureFootprints(
           floorDataOf(data, onFloor), data, shape)) {
           if (Math.abs(l.x - fp.x) < fp.w / 2 + PLAYER_R - 0.08 &&
@@ -8686,7 +8772,7 @@ function canMoveTown(to) {
         }
       }
       // 階段帯へは下端・上端からだけ入れる (手すりを越えない)
-      if ((floors > 1 || outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace')) && l.z > -4 && l.z < back) {
+      if ((floors > 1 || outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace')) && l.z > HOUSE_FRONT_Z && l.z < back) {
         const cur = plotLocal(plot, player.pos);
         const inStair = (v) => v.x >= stair.xMin && v.z > stair.zTop - 0.4 &&
           v.z < stair.zBottom + 0.4;
@@ -8701,14 +8787,14 @@ function canMoveTown(to) {
 // 街での高さ: 建物内はいる階の床、階段では位置に応じて上下する
 function townPlotInside(pos) {
   for (const plot of TOWN_PLOTS) {
-    if (Math.abs(pos.x - plot.x) > 7 || Math.abs(pos.z - plot.z) > 8) continue;
+    if (Math.abs(pos.x - plot.x) > 11 || Math.abs(pos.z - plot.z) > 12) continue;
     const l = plotLocal(plot, pos);
     const data = state.rooms[plot.id];
     const shape = houseShapeOf(data);
     const area = outdoorAreaAt(data, plot, l, pos.y);
     if (area) return { plot, local: l, shape, area };
-    if (Math.abs(l.x) < shape.width / 2 && l.z > -4 &&
-        l.z < -4 + shape.depth) return { plot, local: l, shape };
+    if (Math.abs(l.x) < shape.width / 2 && l.z > HOUSE_FRONT_Z &&
+        l.z < HOUSE_FRONT_Z + shape.depth) return { plot, local: l, shape };
   }
   return null;
 }
@@ -8817,7 +8903,7 @@ function detectLocation() {
     // 建物の前
     let best = null, bestDist = 4.4;
     for (const plot of TOWN_PLOTS) {
-      const door = plotFrontPos(plot, 4);
+      const door = plotFrontPos(plot, 8);
       const d = Math.hypot(p.x - door.x, p.z - door.z);
       if (d < bestDist) { bestDist = d; best = plot; }
     }
@@ -9162,6 +9248,15 @@ const tour = {
 };
 function updateCameraView() {
   const headPos = player.pos.clone().add(new THREE.Vector3(0, 1.55, 0));
+  // 室内では視野を広げ、入った直後から室内と展示が見渡せるようにする。
+  // 屋外は通常の視野へ戻す (通常／クリスマス両ステージ共通)。
+  const insideForFov = townPlotInside(player.pos);
+  const targetFov = insideForFov && !insideForFov.area ? 72 : 58;
+  if (Math.abs(camera.fov - targetFov) > 0.05) {
+    camera.fov += (targetFov - camera.fov) * 0.35;
+    if (Math.abs(camera.fov - targetFov) <= 0.05) camera.fov = targetFov;
+    camera.updateProjectionMatrix();
+  }
   if (player.firstPerson) {
     camera.position.copy(headPos);
     camera.lookAt(headPos.clone().add(new THREE.Vector3(
@@ -9186,7 +9281,8 @@ function updateCameraView() {
         Math.abs(local.x - headLocal.x) < 1.2 ? 0.9 : 0;
       const clamped = plotWorld(inside.plot,
         clamp(local.x + shoulder, -shape.width / 2 + 0.35, shape.width / 2 - 0.35),
-        clamp(local.z, -3.65, -4 + shape.depth - 0.35),
+        clamp(local.z, HOUSE_FRONT_Z + 0.35,
+          HOUSE_FRONT_Z + shape.depth - 0.35),
         camera.position.y);
       camera.position.x = clamped.x;
       camera.position.z = clamped.z;
@@ -9218,10 +9314,10 @@ function buildTownTourSteps() {
   const streetPoint = (plot) => new THREE.Vector3(plot.x, 0, plot.streetZ);
   const travelTo = (plot, prevPlot) => {
     if (prevPlot && prevPlot.streetZ !== plot.streetZ) {
-      steps.push(tourStep(new THREE.Vector3(42, 0, prevPlot.streetZ), {
+      steps.push(tourStep(new THREE.Vector3(TOWN_MARKET_LANE_X, 0, prevPlot.streetZ), {
         firstPerson: tour.prevFirstPerson,
       }));
-      steps.push(tourStep(new THREE.Vector3(42, 0, plot.streetZ), {
+      steps.push(tourStep(new THREE.Vector3(TOWN_MARKET_LANE_X, 0, plot.streetZ), {
         firstPerson: tour.prevFirstPerson,
       }));
     }
@@ -9229,7 +9325,7 @@ function buildTownTourSteps() {
       firstPerson: tour.prevFirstPerson,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
-    steps.push(tourStep(plotFrontPos(plot, 6.6), {
+    steps.push(tourStep(plotFrontPos(plot, plot.lotFront + 1.2), {
       lookAt: plotWorld(plot, 0, 0, 1.6),
       firstPerson: tour.prevFirstPerson,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
@@ -9245,11 +9341,11 @@ function buildTownTourSteps() {
     if (!buildingHasExhibits(data)) continue;
     travelTo(plot, prevPlot);
     prevPlot = plot;
-    steps.push(tourStep(plotWorld(plot, 0, -4.7, 0), {
+    steps.push(tourStep(plotWorld(plot, 0, HOUSE_FRONT_Z - 0.7, 0), {
       firstPerson: tour.prevFirstPerson, arriveDist: 0.45, speedFactor: 0.5,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
-    steps.push(tourStep(plotWorld(plot, 0, -3.1, 0), {
+    steps.push(tourStep(plotWorld(plot, 0, HOUSE_FRONT_Z + 3.2, 0), {
       firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
       label: plot.address + ' ' + houseNameOf(data, plot.id) + ' に入りました',
@@ -9268,7 +9364,8 @@ function buildTownTourSteps() {
         const nx = Math.sin(spot.ry), nz = Math.cos(spot.ry);
         const vx = clamp(spot.x + nx * 2.3, -shape.width / 2 + 0.6,
           shape.width / 2 - 0.6);
-        const vz = clamp(spot.z + nz * 2.3, -3.3, -4 + shape.depth - 0.7);
+        const vz = clamp(spot.z + nz * 2.3, HOUSE_FRONT_Z + 0.7,
+          HOUSE_FRONT_Z + shape.depth - 0.7);
         steps.push(tourStep(plotWorld(plot, vx, vz, baseY), {
           lookAt: plotWorld(plot, spot.x, spot.z, baseY + 1.72),
           dwell: 2.8, firstPerson: true,
@@ -9322,11 +9419,11 @@ function buildTownTourSteps() {
       exhibitSteps(f);
     }
     while (currentTourFloor > 1) { stairDown(currentTourFloor); currentTourFloor--; }
-    steps.push(tourStep(plotWorld(plot, 0, -3.1, 0), {
+    steps.push(tourStep(plotWorld(plot, 0, HOUSE_FRONT_Z + 3.2, 0), {
       firstPerson: true, arriveDist: 0.45, speedFactor: 0.5,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
-    steps.push(tourStep(plotFrontPos(plot, 6.6), {
+    steps.push(tourStep(plotFrontPos(plot, plot.lotFront + 1.2), {
       firstPerson: tour.prevFirstPerson, arriveDist: 0.55, speedFactor: 0.55,
       destinationKind: 'room', destinationId: plot.id, destinationFloor: 1,
     }));
@@ -9610,7 +9707,10 @@ function fillPlaceMenu(body) {
       '</div>';
   }
   body.querySelectorAll('[data-jump-building]').forEach((b) =>
-    b.addEventListener('click', () => teleportToBuilding(Number(b.dataset.jumpBuilding))));
+    b.addEventListener('click', () => {
+      closeModal();
+      teleportToBuilding(Number(b.dataset.jumpBuilding));
+    }));
   body.querySelectorAll('[data-exhibit]').forEach((b) =>
     b.addEventListener('click', () => { placeMenuOpen = false; openExhibit({
       kind: loc.kind === 'building' ? 'room' : loc.kind,
@@ -9625,12 +9725,20 @@ function fillPlaceMenu(body) {
     loc.kind === 'building' ? 'room' : loc.kind, loc.id,
     loc.kind === 'room' ? (loc.floor || player.buildingFloor) : 1); });
   body.querySelectorAll('[data-goto-floor]').forEach((b) =>
-    b.addEventListener('click', () =>
-      teleportToBuilding(loc.id, true, Number(b.dataset.gotoFloor))));
+    b.addEventListener('click', () => {
+      closeModal();
+      teleportToBuilding(loc.id, true, Number(b.dataset.gotoFloor));
+    }));
   const enter = $('panelEnterBuilding');
-  if (enter) enter.addEventListener('click', () => teleportToBuilding(Number(loc.id), true));
+  if (enter) enter.addEventListener('click', () => {
+    closeModal();
+    teleportToBuilding(Number(loc.id), true);
+  });
   const exit = $('panelExitBuilding');
-  if (exit) exit.addEventListener('click', () => teleportToBuilding(Number(loc.id), false));
+  if (exit) exit.addEventListener('click', () => {
+    closeModal();
+    teleportToBuilding(Number(loc.id), false);
+  });
   const goBooth = $('panelGoBooth');
   if (goBooth) goBooth.addEventListener('click', () => {
     const def = STALL_DEFS.find((d) => d.id === loc.id);
@@ -10027,15 +10135,15 @@ async function openEdit(kind, id, editFloor) {
                 '"></label>';
               return '<fieldset class="ex"><legend>家の形</legend>' +
                 '<div class="grid2">' +
-                range('shapeWidth', '間口の幅', 6.4, 9, 0.2, shape.width, 'm') +
-                range('shapeDepth', '奥行き', 6.4, 8.4, 0.2, shape.depth, 'm') +
+                range('shapeWidth', '間口の幅', 12.8, 18, 0.2, shape.width, 'm') +
+                range('shapeDepth', '奥行き', 12.8, 16.8, 0.2, shape.depth, 'm') +
                 range('shapeHeight1', '1Fの高さ', 2.8, 4.2, 0.1,
                   shape.floorHeights[0], 'm') +
                 range('shapeHeight2', '2Fの高さ', 2.8, 4.2, 0.1,
                   shape.floorHeights[1], 'm') +
                 range('shapeHeight3', '3Fの高さ', 2.8, 4.2, 0.1,
                   shape.floorHeights[2], 'm') +
-                range('shapeRoofHeight', '屋根の高さ・傾斜', 0.7, 2.6, 0.1,
+                range('shapeRoofHeight', '屋根の高さ・傾斜', 0.7, 3.4, 0.1,
                   shape.roofHeight, 'm') +
                 sel('shapePorch', '玄関ポーチ', [['none', 'なし'],
                   ['standard', '標準'], ['wide', 'ワイド']], shape.porch) +
@@ -10342,6 +10450,7 @@ async function openEdit(kind, id, editFloor) {
         planter: String(formData.get('extPlanter') || 'none'),
       };
       const shape = normalizeHouseShape({
+        v: 2,
         width: Number(formData.get('shapeWidth')),
         depth: Number(formData.get('shapeDepth')),
         floorHeights: [Number(formData.get('shapeHeight1')),
@@ -10369,7 +10478,7 @@ async function openEdit(kind, id, editFloor) {
         target.interior.furniture = kept;
       }
       draft.exterior = normalizeExterior({
-        v: 2,
+        v: 3,
         preset,
         wallMaterial: String(formData.get('extWallMaterial') || ''),
         roofMaterial: String(formData.get('extRoofMaterial') || ''),

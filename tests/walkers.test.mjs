@@ -28,10 +28,10 @@ for (const [id, route] of Object.entries(WALKER_ROUTES)) {
       // 家の敷地 (中心から前後左右) に入らない
       const dx = Math.abs(at.x - plot.x);
       const dz = Math.abs(at.z - plot.z);
-      assert.ok(!(dx < 4.6 && dz < 5.2),
+      assert.ok(!(dx < 10.2 && dz < 10),
         id + ' 家' + plot.id + 'の敷地に入らない ' + JSON.stringify(at));
     }
-    assert.ok(Math.abs(at.x) < 46 && Math.abs(at.z) < 80, id + ' 街の範囲内');
+    assert.ok(Math.abs(at.x) < 88 && Math.abs(at.z) < 142, id + ' 街の範囲内');
   }
   // 歩く区間と止まる区間の両方がある
   let moving = 0, dwell = 0;

@@ -79,12 +79,15 @@ function customizeChecks() {
     unknownThing: { evil: true }, tier: 'paid',
   });
   assert.deepEqual(shape, {
-    v: 1, width: 9, depth: 6.4, floorHeights: [4.2, 2.8, 3.4],
-    roofHeight: 2.6, porch: 'none', bayWindow: 'round', tower: 'left',
+    v: 2, width: 18, depth: 12.8, floorHeights: [4.2, 2.8, 3.4],
+    roofHeight: 3.4, porch: 'none', bayWindow: 'round', tower: 'left',
     tier: 'free',
   });
-  assert.equal(sanitizeHouseShape(null).width, 7);
-  assert.equal(sanitizeHouseShape('garbage').depth, 8);
+  assert.equal(sanitizeHouseShape(null).width, 14);
+  assert.equal(sanitizeHouseShape('garbage').depth, 16);
+  // 旧寸法は縦横2倍へ移行する
+  assert.equal(sanitizeHouseShape({ v: 1, width: 7, depth: 8 }).width, 14);
+  assert.equal(sanitizeHouseShape({ v: 1, width: 7, depth: 8 }).depth, 16);
 
   // 家具: 未知を捨て、同じ家具の複数配置を許し、未設定 null と
   // 「家具なし」空配列を区別する (配置対応で複数置けるようになった)
@@ -94,25 +97,25 @@ function customizeChecks() {
     { id: 'sofa', slot: 'back-left', tier: 'paid' },
     { id: 'sofa' }, { id: 'jacuzzi-2099' }, 'rug', null,
   ]), [
-    { uid: 'f1-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
-    { uid: 'f2-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
-    { uid: 'f3-rug', id: 'rug', slot: 'center', tier: 'free', variant: 'round-red' },
+    { v: 2, uid: 'f1-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
+    { v: 2, uid: 'f2-sofa', id: 'sofa', slot: 'back-left', tier: 'free', variant: 'green' },
+    { v: 2, uid: 'f3-rug', id: 'rug', slot: 'center', tier: 'free', variant: 'round-red' },
   ]);
 
   // 外観: 形・新しい部品選択・ポーチ/出窓/塔の部品列を保持する
   const ext = sanitizeExterior({
-    preset: 'house', roofStyle: 'hip',
-    shape: { width: 8, depth: 7, floorHeights: [3, 3.2, 3.4],
+    v: 3, preset: 'house', roofStyle: 'hip',
+    shape: { v: 2, width: 16, depth: 14, floorHeights: [3, 3.2, 3.4],
       roofHeight: 2, porch: 'wide', bayWindow: 'square', tower: 'right' },
     options: { door: 'single', balcony: 'iron', chimney: 'standard',
       lamp: 'gas', planter: 'none', awning: 'none' },
     parts: [
-      { part: 'porch', variant: 'wide', at: [0, 0, -4], scale: [1, 1, 1], ry: 0 },
-      { part: 'baywindow', variant: 'square', at: [2, 0, -4], scale: [1, 1, 1], ry: 0 },
-      { part: 'tower', variant: 'segment', at: [3, 0, -3.7], scale: [1, 1, 1], ry: 0 },
+      { part: 'porch', variant: 'wide', at: [0, 0, -8], scale: [1, 1, 1], ry: 0 },
+      { part: 'baywindow', variant: 'square', at: [4, 0, -8], scale: [1, 1, 1], ry: 0 },
+      { part: 'tower', variant: 'segment', at: [6, 0, -7.7], scale: [1, 1, 1], ry: 0 },
     ],
   });
-  assert.equal(ext.shape.width, 8);
+  assert.equal(ext.shape.width, 16);
   assert.equal(ext.shape.porch, 'wide');
   assert.equal(ext.options.door, 'single');
   assert.equal(ext.options.lamp, 'gas');
@@ -149,7 +152,7 @@ function customizeChecks() {
     exhibits: [{ title: '作品' }],
   });
   const merged = mergePreservedSpace(current, oldSave);
-  assert.equal(merged.exterior.shape.width, 8.2);
+  assert.equal(merged.exterior.shape.width, 16.4); // 旧8.2mが2倍へ移行
   assert.equal(merged.exterior.shape.tower, 'left');
   assert.equal(merged.exterior.options.door, 'single');
   assert.equal(merged.exterior.options.lamp, 'gas');

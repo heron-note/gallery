@@ -30,6 +30,15 @@ assert.match(app, /g\.name = 'christmas-stage'/);
 assert.match(app, /if \(seasonalStage === 'christmas'\) \{\n    buildChristmasBase\(g\);/);
 assert.match(app, /function buildChristmasTree\(parent\)/);
 assert.match(app, /centralTreeHeight = 9\.9/);
+// ツリーの段下と雪の裏側が白く見えないよう、底面のない葉・雪と
+// 濃い緑の裏面で段同士をつなぐ。
+assert.match(app, /new THREE\.ConeGeometry\(tier\.r, tier\.h, 22, 1, true\)/);
+assert.match(app, /christmas-tree-underside/);
+assert.match(app, /sharedMat\('#06301e'/);
+assert.match(app, /snowPatches\.push/);
+assert.match(app, /christmas-tree-snow/);
+assert.doesNotMatch(app, /ConeGeometry\(tier\.r \* 0\.68/);
+assert.doesNotMatch(app, /ConeGeometry\(tier\.r \* 0\.475/);
 assert.match(app, /function buildChristmasSnowGround\(parent\)/);
 assert.match(app, /道路・歩道・市場レーン・中央公園/);
 assert.match(app, /function buildSnowman\(/);
