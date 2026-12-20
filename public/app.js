@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-smooth1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-smooth1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-smooth1';
+} from './town-layout.js?v=20261220-furn1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-furn1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-furn1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261220-smooth1';
+} from './town-life.js?v=20261220-furn1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-smooth1';
+} from './avatar-catalog.js?v=20261220-furn1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-smooth1';
+} from './asset-manifest.js?v=20261220-furn1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-smooth1';
+} from './seasonal-stage.js?v=20261220-furn1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-smooth1';
+const BOOT_VERSION = '20261220-furn1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1979,8 +1979,8 @@ function buildClouds() {
   }
 }
 
-// 雨・雪の粒子。室内に入り込まないよう、プレイヤーの周りの
-// 輪の範囲に降らせ、窓の外でも見えるようにする。
+// 雨・雪の粒子。プレイヤーの周りの輪の範囲に降らせる。
+// 室内では updateSky が粒子自体を止めるため、部屋の中には降らない。
 function makePrecipitation(count, seedStart, size, color, opacity) {
   const rnd = seededRandom(seedStart);
   const positions = new Float32Array(count * 3);
@@ -2080,6 +2080,11 @@ function updateSky(dt, elapsed) {
     seasonalStage === 'christmas' ? 'snow' : '');
   currentSky = sky;
   const w = sky.weather;
+  // 屋外の天候を室内へ持ち込まない。ベランダ・屋上テラスは屋外として
+  // そのまま降らせ、屋根のある室内では雨・雪の粒子を止め、霧も効かせない。
+  // 外へ出た次のフレームで通常の天候表示へ戻る。
+  const weatherInside = townPlotInside(player.pos);
+  const indoorWeatherSuppressed = !!(weatherInside && !weatherInside.area);
   // 表示する天候の見た目を、このフレームの描画前に用意する。
   ensureWeatherVisuals(w);
   const day = sky.daylight;
@@ -2108,9 +2113,16 @@ function updateSky(dt, elapsed) {
   const baseNear = 90;
   const baseFar = 220;
   scene.fog.color.copy(_skyHorizon);
-  scene.fog.near = baseNear * (1 - w.fog * 0.82) * (1 - w.rain * 0.35);
-  scene.fog.far = baseFar * (1 - w.fog * 0.62) * (1 - w.rain * 0.3) *
-    (1 - night * 0.12);
+  if (indoorWeatherSuppressed) {
+    // 室内の壁・展示・家具へ霧を掛けない。scene.fog自体を外すと
+    // マテリアルの再生成が起きるため、十分遠くへ逃がす。
+    scene.fog.near = 1000;
+    scene.fog.far = 2000;
+  } else {
+    scene.fog.near = baseNear * (1 - w.fog * 0.82) * (1 - w.rain * 0.35);
+    scene.fog.far = baseFar * (1 - w.fog * 0.62) * (1 - w.rain * 0.3) *
+      (1 - night * 0.12);
+  }
   // 太陽と月の位置
   _sunDir.set(
     Math.cos(sky.sunAltitude) * Math.sin(sky.sunAzimuth),
@@ -2265,8 +2277,8 @@ function updateSky(dt, elapsed) {
     }
     attr.needsUpdate = true;
   };
-  updatePrecip(rainPoints, w.rain, 17, 0);
-  updatePrecip(snowPoints, w.snow, 2.6, 0.55);
+  updatePrecip(rainPoints, indoorWeatherSuppressed ? 0 : w.rain, 17, 0);
+  updatePrecip(snowPoints, indoorWeatherSuppressed ? 0 : w.snow, 2.6, 0.55);
   if (weatherVisualStats) {
     weatherVisualStats.rainVisible = !!(rainPoints && rainPoints.visible);
     weatherVisualStats.snowVisible = !!(snowPoints && snowPoints.visible);
@@ -2276,6 +2288,10 @@ function updateSky(dt, elapsed) {
       ? cloudSprites[0].material.opacity : 0;
     weatherVisualStats.fogNear = scene.fog.near;
     weatherVisualStats.fogFar = scene.fog.far;
+    weatherVisualStats.indoorWeatherSuppressed = indoorWeatherSuppressed;
+    weatherVisualStats.outdoorRainAmount = w.rain;
+    weatherVisualStats.outdoorSnowAmount = w.snow;
+    weatherVisualStats.outdoorFogAmount = w.fog;
   }
   // 濡れた道と水たまり
   for (const [material, base] of wetMaterials) {
@@ -4148,23 +4164,23 @@ const stairProgressOf = (shape, lz) => {
   return clamp((st.zBottom - lz) / (st.zBottom - st.zTop), 0, 1);
 };
 // 展示8枠の位置 (家ローカル座標): 奥2 + 左右各2 + 入口内側2。
-// 間口・奥行きが変わっても壁に沿って並ぶ。
+// 窓と重ならない位置に固定する。正面はドア両脇の内側へ寄せ、
+// ウィンドウ展示・出窓・上階正面窓を避ける。右壁は側面窓と階段を
+// 避けるため、窓より手前に2枠を並べる。保存データの順番は変えない。
 function exhibitSpots(shape) {
   const half = shape.width / 2;
   const back = HOUSE_FRONT_Z + shape.depth;
   const centerZ = HOUSE_FRONT_Z + shape.depth / 2;
   const backX = Math.min(3.6, half - 1.1);
-  const frontX = Math.min(4.3, half - 1.05);
+  const frontX = 2.45;
   const sideOff = Math.min(3.2, shape.depth / 2 - 1.4);
   return [
     { x: -backX, z: back - 0.14, ry: Math.PI },
     { x: backX, z: back - 0.14, ry: Math.PI },
     { x: -half + 0.14, z: centerZ - sideOff, ry: Math.PI / 2 },
     { x: -half + 0.14, z: centerZ + sideOff, ry: Math.PI / 2 },
-    { x: half - 0.14, z: centerZ - sideOff, ry: -Math.PI / 2 },
-    // 右壁の奥側は階段帯なので、2つ目は階段の手前へ置く。
-    { x: half - 0.14, z: Math.min(centerZ + sideOff, stairGeom(shape).zTop - 1.35),
-      ry: -Math.PI / 2 },
+    { x: half - 0.14, z: centerZ - 3.55, ry: -Math.PI / 2 },
+    { x: half - 0.14, z: centerZ - 1.75, ry: -Math.PI / 2 },
     { x: -frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
     { x: frontX, z: HOUSE_FRONT_Z + 0.14, ry: 0 },
   ];
@@ -4260,6 +4276,7 @@ function* addFurniture(g, fd, baseY, shape, data) {
   };
   for (const item of items) {
     fg = new THREE.Group();
+    fg.userData.furnitureUid = item.uid || '';
     fg.position.set(item.x, baseY, item.z);
     fg.rotation.y = item.ry || 0;
     g.add(fg);
@@ -4692,7 +4709,7 @@ function gableRoofGeo() {
 const BUILDING_ANCHORS = {
   width: 14, depth: 16, height: 3.4, frontZ: HOUSE_FRONT_Z,
   door: { x: 0, width: 1.6, height: 2.4 },
-  windowDisplay: { x: -4, y: 1.75, z: HOUSE_FRONT_Z - 0.22, w: 1.95, h: 1.3 },
+  windowDisplay: { x: -4.55, y: 1.75, z: HOUSE_FRONT_Z - 0.22, w: 1.95, h: 1.3 },
   sign: { x: 0, y: 3.0, z: HOUSE_FRONT_Z - 0.18, w: 3.7, h: 1.05 },
 };
 const shape = (geo, at, scale, colorRole, extra) =>
@@ -4994,17 +5011,27 @@ function buildPresetParts(preset, roofStyle, options, floors, shapeRaw, lotRaw) 
     if (f === 1) {
       parts.push(part('door', o.door || (preset === 'house' ? 'single' : 'double'),
         [A.door.x, 0, A.frontZ]));
-      parts.push(part('window', o.window || (preset === 'shop' ? 'large' : 'standard'),
-        [A.windowDisplay.x, A.windowDisplay.y, front - 0.12]));
+      const displayWindow = o.window ||
+        (preset === 'shop' ? 'large' : 'standard');
+      const displayWindowWidth = {
+        standard: 2.3, large: 2.7, round: 1.5, small: 1.25,
+      }[displayWindow] || 2.3;
+      parts.push(part('window', displayWindow,
+        [A.windowDisplay.x, A.windowDisplay.y, front - 0.12],
+        // 大きい窓でも室内の正面展示へ被らない幅に収める。
+        { scale: [Math.min(1, 2.3 / displayWindowWidth), 1, 1] }));
       const rightX = Math.min(4.3, half - 0.8);
       if (shape.bayWindow !== 'none') {
         parts.push(part('baywindow', shape.bayWindow, [rightX, 0, front]));
       } else {
         parts.push(part('window', 'small', [rightX, 1.9, front - 0.12]));
       }
-      // 広い正面の両端にも窓を置き、壁面を空白のままにしない
+      // 広い正面の両端にも窓を置く。ただしウィンドウ展示・出窓・
+      // 室内展示と重なる幅では出さない。
       for (const wx of [-half + 1.1, half - 1.1]) {
         if (shape.tower === (wx < 0 ? 'left' : 'right')) continue;
+        if (wx < 0 && wx + 0.625 >= -5.78) continue;
+        if (wx > 0 && wx - 0.625 <= 5.35) continue;
         parts.push(part('window', 'small', [wx, 1.9, front - 0.12]));
       }
       parts.push(part('signboard', '', [A.sign.x, signY, A.sign.z - 0.02]));
@@ -5183,9 +5210,42 @@ function resolveBuildingPartsUncached(data, plot) {
   const floors = buildingFloors(data);
   // 1階建てではバルコニーを表示しない (選択自体は保持され、
   // 2階以上へ増築すると戻る)。屋上テラスは平面型屋根のときだけ。
-  const saved = (ext.parts || []).filter((p) => PART_CATALOG[p.part] &&
+  const normalizeWindowParts = (list) => list.filter((p) => {
+    if (p.part !== 'window') return true;
+    const at = p.at || [0, 0, 0];
+    const frontWindow = Math.abs(at[2] - (HOUSE_FRONT_Z - 0.12)) < 0.35 &&
+      at[1] < floorHeightOf(ext.shape, 1) + 0.5;
+    if (!frontWindow) return true;
+    const half = ext.shape.width / 2;
+    // 既存の正面端の窓がウィンドウ展示・出窓・室内展示へ
+    // 重なる場合は表示しない (保存データ自体は書き換えない)。
+    if (Math.abs(at[0]) >= half - 1.6) {
+      if (at[0] < 0 && at[0] + 0.625 >= -5.78) return false;
+      if (at[0] > 0 && at[0] - 0.625 <= 5.35) return false;
+    }
+    return true;
+  }).map((p) => {
+    if (p.part !== 'window') return p;
+    const at = p.at || [0, 0, 0];
+    const frontWindow = Math.abs(at[2] - (HOUSE_FRONT_Z - 0.12)) < 0.35 &&
+      at[1] < floorHeightOf(ext.shape, 1) + 0.5;
+    // 既存のウィンドウ展示の窓は、室内の正面展示へ被らない位置へ寄せる。
+    if (frontWindow && at[0] < -2.8 && at[0] > -5.2) {
+      const width = { standard: 2.3, large: 2.7, round: 1.5, small: 1.25 }[
+        p.variant] || 2.3;
+      const scale = Array.isArray(p.scale) ? [...p.scale] : [1, 1, 1];
+      scale[0] = Math.min(scale[0] || 1, 2.3 / width);
+      return { ...p,
+        at: [BUILDING_ANCHORS.windowDisplay.x,
+          BUILDING_ANCHORS.windowDisplay.y, HOUSE_FRONT_Z - 0.12],
+        scale };
+    }
+    return p;
+  });
+  const saved = normalizeWindowParts((ext.parts || []).filter((p) =>
+    PART_CATALOG[p.part] &&
     !(floors < 2 && p.part === 'balcony') &&
-    !(ext.roofStyle !== 'flat' && p.part === 'roofterrace'));
+    !(ext.roofStyle !== 'flat' && p.part === 'roofterrace')));
   const hasShell = saved.some((p) => p.part === 'wall') &&
     saved.some((p) => p.part === 'roof');
   // 保存済み部品は1階建て前提のものがあり得るため、増築時は
@@ -8121,11 +8181,389 @@ function refreshPlayerAvatar() {
 
 
 /* ---------------- 家具配置モード ----------------
-   編集画面で家具を1つ選ぶと、編集画面を伏せて部屋の中でその家具を
-   見ながら位置を決められる。最初は自分の目の前に出し、奥まった
-   決め位置へ勝手に置かない。ドラッグかボタンで動かし、回転・確定・
-   取消ができる。置けない場所では理由を出し、確定できない。 */
+   自分の家の中で「家具」ボタンから直接始める。設定画面は経由しない。
+   家具を1つ選ぶと部屋の中で半透明で出し、ドラッグかボタンで動かし、
+   回転・確定・取消ができる。確定した時点でそのまま保存する。
+   置けない場所では理由を出し、確定できない。 */
 let furniturePlacement = null;
+let furniturePaletteContext = null;
+let furniturePaletteSaving = false;
+let furnitureMenuCategory = 'relax';
+let furnitureMenuSelectedId = 'sofa';
+let furnitureMenuSelectedVariant = 'green';
+let furnitureActionContext = null;
+const FURNITURE_MENU_CATEGORIES = [
+  { id: 'relax', label: 'くつろぐ', items: ['sofa', 'chair', 'bed', 'rug'] },
+  { id: 'work', label: '机・収納', items: ['table', 'bookshelf'] },
+  { id: 'decor', label: '飾る・灯り', items: ['plant', 'lamp'] },
+];
+function isFurnitureOwner(id) {
+  if (followMode.active || !authUser || !authUser.sessionToken) return false;
+  return authUser.roomId === id ||
+    (!!authUser.superuser && myHouseRoomId() === id);
+}
+function currentFurnitureContext() {
+  const loc = detectLocation();
+  if (loc.kind !== 'room' || loc.area || !isFurnitureOwner(loc.id)) {
+    return null;
+  }
+  return { id: loc.id,
+    floor: clamp(loc.floor || player.buildingFloor || 1, 1,
+      buildingFloors(state.rooms[loc.id])) };
+}
+function furnitureItemsForContext(context) {
+  const data = state.rooms[context.id];
+  return furnitureOf(floorDataOf(data, context.floor), data,
+    houseShapeOf(data)).map((it) => ({ ...it }));
+}
+async function saveFurnitureItems(context, items, message) {
+  if (furniturePaletteSaving) return false;
+  furniturePaletteSaving = true;
+  refreshFurniturePalette();
+  refreshFurnitureActionBar();
+  try {
+    const draft = JSON.parse(JSON.stringify(state.rooms[context.id]));
+    draft.building = normalizeBuilding(draft.building);
+    let target = draft;
+    if (context.floor > 1) {
+      if (!draft.building.upper[String(context.floor)]) {
+        draft.building.upper[String(context.floor)] = emptyFloorData();
+      }
+      target = draft.building.upper[String(context.floor)];
+    }
+    target.interior = Object.assign({}, target.interior || {}, {
+      furniture: normalizeFurniture(items),
+    });
+    const saved = await saveSharedSpace('room', context.id, draft);
+    if (!saved) return false;
+    refreshScene();
+    locationInfo = detectLocation();
+    renderRoomPanel();
+    if (message) toast(message);
+    return true;
+  } finally {
+    furniturePaletteSaving = false;
+    refreshFurniturePalette();
+    refreshFurnitureActionBar();
+  }
+}
+function furnitureSampleImage(id, variantId) {
+  const item = FURNITURE_CATALOG[id];
+  const variant = item.variants[variantId] ||
+    item.variants[Object.keys(item.variants)[0]];
+  const c = variant.color, a = variant.accent;
+  const shapes = {
+    rug: variantId === 'square-blue'
+      ? '<rect x="55" y="62" width="150" height="82" rx="8" fill="' + c + '"/><rect x="78" y="78" width="104" height="50" rx="6" fill="' + a + '"/>'
+      : '<ellipse cx="130" cy="104" rx="88" ry="46" fill="' + c + '"/><ellipse cx="130" cy="104" rx="58" ry="28" fill="' + a + '"/>',
+    table: variantId === 'round-white'
+      ? '<ellipse cx="130" cy="72" rx="78" ry="24" fill="' + c + '" stroke="' + a + '" stroke-width="5"/><rect x="122" y="88" width="16" height="58" fill="' + a + '"/><ellipse cx="130" cy="150" rx="42" ry="9" fill="' + a + '"/>'
+      : '<rect x="48" y="62" width="164" height="18" rx="5" fill="' + c + '"/><path d="M62 80v68M198 80v68M82 80v52M178 80v52" stroke="' + a + '" stroke-width="10"/>',
+    chair: '<rect x="82" y="34" width="96" height="76" rx="10" fill="' + c + '"/><rect x="72" y="104" width="116" height="18" rx="7" fill="' + c + '"/><path d="M84 122v42M176 122v42" stroke="' + a + '" stroke-width="10"/>',
+    sofa: '<rect x="42" y="58" width="176" height="66" rx="18" fill="' + a + '"/><rect x="34" y="88" width="38" height="58" rx="14" fill="' + a + '"/><rect x="188" y="88" width="38" height="58" rx="14" fill="' + a + '"/><rect x="72" y="96" width="54" height="38" rx="9" fill="' + c + '"/><rect x="134" y="96" width="54" height="38" rx="9" fill="' + c + '"/>',
+    plant: '<path d="M130 112c0-34-28-38-42-66M130 112c2-42 28-48 42-78M130 112V42" stroke="#4a7a52" stroke-width="8" fill="none"/><circle cx="82" cy="48" r="24" fill="' + c + '"/><circle cx="178" cy="40" r="27" fill="' + c + '"/><circle cx="130" cy="34" r="25" fill="' + c + '"/><path d="M96 112h68l-10 52H106z" fill="' + a + '"/>',
+    lamp: '<path d="M92 42h76l24 58H68z" fill="' + c + '" stroke="' + a + '" stroke-width="5"/><rect x="124" y="100" width="12" height="52" fill="' + a + '"/><ellipse cx="130" cy="158" rx="46" ry="9" fill="' + a + '"/>',
+    bookshelf: '<rect x="58" y="28" width="144" height="140" rx="6" fill="' + c + '"/><path d="M58 74h144M58 120h144" stroke="' + a + '" stroke-width="8"/><path d="M78 44v26M98 40v30M122 46v24M150 40v30M176 44v26M84 90v26M112 86v30M142 90v26M170 86v30M92 134v28M124 130v32M158 134v28" stroke="#c94f6d" stroke-width="13"/>',
+    bed: '<rect x="48" y="48" width="164" height="34" rx="8" fill="' + a + '"/><rect x="48" y="82" width="164" height="58" rx="10" fill="#fff6ea"/><rect x="48" y="104" width="164" height="42" rx="9" fill="' + c + '"/><rect x="62" y="86" width="58" height="24" rx="8" fill="#fff"/>',
+  };
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 190">' +
+    '<rect width="260" height="190" rx="18" fill="#f7ecd4"/>' +
+    '<ellipse cx="130" cy="164" rx="96" ry="13" fill="#e3d2b2"/>' +
+    (shapes[id] || shapes.chair) + '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+function furniturePaletteEl() {
+  let palette = document.getElementById('furniturePalette');
+  if (palette) return palette;
+  palette = document.createElement('section');
+  palette.id = 'furniturePalette';
+  palette.className = 'hidden';
+  palette.setAttribute('aria-label', '家具メニュー');
+  document.body.appendChild(palette);
+  return palette;
+}
+function closeFurniturePalette() {
+  furniturePaletteContext = null;
+  furniturePaletteEl().classList.add('hidden');
+  document.body.classList.remove('furniture-palette-open');
+}
+function openFurniturePalette(context) {
+  const current = context || currentFurnitureContext();
+  if (!current) {
+    toast('家具は自分の家の中で置き直せます');
+    return false;
+  }
+  if (modalIsOpen()) closeModal();
+  closeFurnitureActionBar();
+  furniturePaletteContext = { ...current };
+  furniturePaletteEl().classList.remove('hidden');
+  document.body.classList.add('furniture-palette-open');
+  refreshFurniturePalette();
+  return true;
+}
+function startFurnitureAdjustment(context, item, currentItems) {
+  startFurniturePlacement({
+    plot: townPlotById(context.id), data: state.rooms[context.id],
+    floor: context.floor, shape: houseShapeOf(state.rooms[context.id]),
+    item: { ...item },
+    others: currentItems.filter((o) => o.uid !== item.uid),
+    returnContext: context,
+    mode: 'adjust',
+    onDone: async (placed) => saveFurnitureItems(context,
+      currentItems.map((o) => o.uid === placed.uid ? placed : o),
+      FURNITURE_CATALOG[placed.id].label + 'の位置を決めました'),
+  });
+}
+function refreshFurniturePalette() {
+  const palette = furniturePaletteEl();
+  if (!furniturePaletteContext) {
+    palette.classList.add('hidden');
+    document.body.classList.remove('furniture-palette-open');
+    return;
+  }
+  const current = currentFurnitureContext();
+  if (!current || current.id !== furniturePaletteContext.id ||
+      current.floor !== furniturePaletteContext.floor) {
+    closeFurniturePalette();
+    return;
+  }
+  const context = furniturePaletteContext;
+  const items = furnitureItemsForContext(context);
+  const category = FURNITURE_MENU_CATEGORIES.find(
+    (c) => c.id === furnitureMenuCategory) || FURNITURE_MENU_CATEGORIES[0];
+  if (!category.items.includes(furnitureMenuSelectedId)) {
+    furnitureMenuSelectedId = category.items[0];
+  }
+  const selected = FURNITURE_CATALOG[furnitureMenuSelectedId];
+  if (!selected.variants[furnitureMenuSelectedVariant]) {
+    furnitureMenuSelectedVariant = Object.keys(selected.variants)[0];
+  }
+  const disabled = furniturePaletteSaving ? ' disabled' : '';
+  palette.innerHTML =
+    '<div class="furniture-palette-head"><strong>家具メニュー（' +
+    context.floor + 'F）</strong>' +
+    '<button type="button" id="furniturePaletteClose">閉じる</button></div>' +
+    '<div class="furniture-menu-tabs" role="tablist">' +
+    FURNITURE_MENU_CATEGORIES.map((c) =>
+      '<button type="button" role="tab" data-furniture-category="' + c.id +
+      '" class="' + (c.id === category.id ? 'active' : '') + '"' + disabled +
+      '>' + c.label + '</button>').join('') + '</div>' +
+    '<div class="furniture-menu-items">' +
+    category.items.map((fid) =>
+      '<button type="button" data-furniture-select="' + fid + '" class="' +
+      (fid === furnitureMenuSelectedId ? 'active' : '') + '"' + disabled +
+      '>' + FURNITURE_CATALOG[fid].label + '</button>').join('') + '</div>' +
+    '<div class="furniture-sample">' +
+    '<img id="furnitureSampleImage" alt="' + selected.label + 'のサンプル画像" src="' +
+    furnitureSampleImage(furnitureMenuSelectedId,
+      furnitureMenuSelectedVariant) + '">' +
+    '<div class="furniture-sample-side"><strong>' + selected.label +
+    '</strong><label>種類<select id="furnitureMenuVariant"' + disabled + '>' +
+    Object.entries(selected.variants).map(([vid, variant]) =>
+      '<option value="' + vid + '"' +
+      (vid === furnitureMenuSelectedVariant ? ' selected' : '') + '>' +
+      variant.label + '</option>').join('') + '</select></label>' +
+    '<button type="button" id="furnitureMenuInstall" class="primary"' +
+    disabled + '>この家具を設置する</button>' +
+    '<span class="muted">設置しながら移動と向き変更ができます（' +
+    items.length + ' / ' + FURNITURE_MAX + '点）</span></div></div>' +
+    '<h3>設置済みの家具</h3>' +
+    '<p class="furniture-palette-note">部屋の家具をタップすると、' +
+    '移動・向き変更・撤去ができます。</p>' +
+    (items.length ? items.map((item, i) =>
+      '<div class="furniture-palette-row"><strong>' +
+      escapeHtml(FURNITURE_CATALOG[item.id].label) + '</strong>' +
+      '<select data-palette-existing-variant="' + i + '" aria-label="' +
+      escapeHtml(FURNITURE_CATALOG[item.id].label) + 'の種類"' + disabled + '>' +
+      Object.entries(FURNITURE_CATALOG[item.id].variants)
+        .map(([vid, variant]) => '<option value="' + vid + '"' +
+          (furnitureVariantOf(item) === vid ? ' selected' : '') + '>' +
+          variant.label + '</option>').join('') + '</select>' +
+      '<button type="button" data-palette-move="' + i + '"' + disabled +
+      '>移動</button>' +
+      '<button type="button" class="danger" data-palette-remove="' + i + '"' +
+      disabled + '>撤去</button></div>').join('')
+      : '<p class="muted">家具は置かれていません。</p>');
+  palette.querySelector('#furniturePaletteClose')
+    .addEventListener('click', closeFurniturePalette);
+  palette.querySelectorAll('[data-furniture-category]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      furnitureMenuCategory = btn.dataset.furnitureCategory;
+      const next = FURNITURE_MENU_CATEGORIES.find(
+        (c) => c.id === furnitureMenuCategory);
+      furnitureMenuSelectedId = next.items[0];
+      furnitureMenuSelectedVariant = Object.keys(
+        FURNITURE_CATALOG[furnitureMenuSelectedId].variants)[0];
+      refreshFurniturePalette();
+    });
+  });
+  palette.querySelectorAll('[data-furniture-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      furnitureMenuSelectedId = btn.dataset.furnitureSelect;
+      furnitureMenuSelectedVariant = Object.keys(
+        FURNITURE_CATALOG[furnitureMenuSelectedId].variants)[0];
+      refreshFurniturePalette();
+    });
+  });
+  palette.querySelector('#furnitureMenuVariant')
+    .addEventListener('change', (e) => {
+      furnitureMenuSelectedVariant = e.target.value;
+      refreshFurniturePalette();
+    });
+  palette.querySelector('#furnitureMenuInstall')
+    .addEventListener('click', () => {
+      const currentItems = furnitureItemsForContext(context);
+      if (currentItems.length >= FURNITURE_MAX) {
+        toast('家具は' + FURNITURE_MAX + '点までです');
+        return;
+      }
+      const fid = furnitureMenuSelectedId;
+      const variant = furnitureMenuSelectedVariant;
+      closeFurniturePalette();
+      startFurniturePlacement({
+        plot: townPlotById(context.id), data: state.rooms[context.id],
+        floor: context.floor, shape: houseShapeOf(state.rooms[context.id]),
+        item: {
+          v: 2,
+          uid: 'f' + Date.now().toString(36) +
+            Math.floor(Math.random() * 1e6).toString(36),
+          id: fid, slot: FURNITURE_CATALOG[fid].slot,
+          variant, ry: 0, tier: 'free',
+        },
+        others: currentItems,
+        returnContext: context,
+        mode: 'install',
+        onDone: async (placed) => {
+          const nextItems = [...currentItems, placed];
+          const saved = await saveFurnitureItems(context, nextItems,
+            FURNITURE_CATALOG[fid].label +
+            'を設置しました。そのまま移動・向き変更できます');
+          if (saved) startFurnitureAdjustment(context, placed, nextItems);
+          return saved;
+        },
+      });
+    });
+  palette.querySelectorAll('[data-palette-move]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const currentItems = furnitureItemsForContext(context);
+      const item = currentItems[Number(btn.dataset.paletteMove)];
+      if (!item) return;
+      closeFurniturePalette();
+      startFurnitureAdjustment(context, item, currentItems);
+    });
+  });
+  palette.querySelectorAll('[data-palette-remove]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const currentItems = furnitureItemsForContext(context);
+      const item = currentItems[Number(btn.dataset.paletteRemove)];
+      if (!item) return;
+      await saveFurnitureItems(context,
+        currentItems.filter((o) => o.uid !== item.uid),
+        FURNITURE_CATALOG[item.id].label + 'を撤去しました');
+    });
+  });
+  palette.querySelectorAll('[data-palette-existing-variant]')
+    .forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const currentItems = furnitureItemsForContext(context);
+        const item = currentItems[Number(sel.dataset.paletteExistingVariant)];
+        if (!item) return;
+        item.variant = sel.value;
+        await saveFurnitureItems(context, currentItems,
+          FURNITURE_CATALOG[item.id].label + 'の種類を変えました');
+      });
+    });
+}
+function furnitureActionBarEl() {
+  let bar = document.getElementById('furnitureActionBar');
+  if (bar) return bar;
+  bar = document.createElement('section');
+  bar.id = 'furnitureActionBar';
+  bar.className = 'hidden';
+  bar.setAttribute('aria-label', '設置済み家具の操作');
+  document.body.appendChild(bar);
+  return bar;
+}
+function closeFurnitureActionBar() {
+  furnitureActionContext = null;
+  furnitureActionBarEl().classList.add('hidden');
+  document.body.classList.remove('furniture-action-open');
+}
+function openFurnitureActionBar(context, uid) {
+  if (!currentFurnitureContext()) return false;
+  closeFurniturePalette();
+  furnitureActionContext = { ...context, uid };
+  furnitureActionBarEl().classList.remove('hidden');
+  document.body.classList.add('furniture-action-open');
+  refreshFurnitureActionBar();
+  return !!furnitureActionContext;
+}
+function refreshFurnitureActionBar() {
+  const bar = furnitureActionBarEl();
+  if (!furnitureActionContext) {
+    bar.classList.add('hidden');
+    document.body.classList.remove('furniture-action-open');
+    return;
+  }
+  const context = furnitureActionContext;
+  const current = currentFurnitureContext();
+  const items = current ? furnitureItemsForContext(context) : [];
+  const item = items.find((o) => o.uid === context.uid);
+  if (!current || current.id !== context.id ||
+      current.floor !== context.floor || !item) {
+    closeFurnitureActionBar();
+    return;
+  }
+  const disabled = furniturePaletteSaving ? ' disabled' : '';
+  bar.innerHTML = '<strong>' +
+    escapeHtml(FURNITURE_CATALOG[item.id].label) + '</strong>' +
+    '<button type="button" id="furnitureActionMove"' + disabled +
+    '>移動</button>' +
+    '<button type="button" id="furnitureActionRotate"' + disabled +
+    '>向き変更</button>' +
+    '<button type="button" id="furnitureActionRemove" class="danger"' +
+    disabled + '>撤去</button>' +
+    '<button type="button" id="furnitureActionClose">閉じる</button>';
+  bar.querySelector('#furnitureActionClose')
+    .addEventListener('click', closeFurnitureActionBar);
+  bar.querySelector('#furnitureActionMove').addEventListener('click', () => {
+    const currentItems = furnitureItemsForContext(context);
+    const currentItem = currentItems.find((o) => o.uid === context.uid);
+    if (!currentItem) return;
+    closeFurnitureActionBar();
+    startFurnitureAdjustment(context, currentItem, currentItems);
+  });
+  bar.querySelector('#furnitureActionRotate')
+    .addEventListener('click', async () => {
+      const currentItems = furnitureItemsForContext(context);
+      const currentItem = currentItems.find((o) => o.uid === context.uid);
+      if (!currentItem) return;
+      const cand = { ...currentItem, ry: Math.atan2(
+        Math.sin((currentItem.ry || 0) + Math.PI / 4),
+        Math.cos((currentItem.ry || 0) + Math.PI / 4)) };
+      const data = state.rooms[context.id];
+      const reason = furniturePlacementReason(cand,
+        currentItems.filter((o) => o.uid !== cand.uid),
+        houseShapeOf(data), context.floor);
+      if (reason) {
+        toast('その向きにはできません（' + reason + '）');
+        return;
+      }
+      await saveFurnitureItems(context,
+        currentItems.map((o) => o.uid === cand.uid ? cand : o),
+        FURNITURE_CATALOG[cand.id].label + 'の向きを変えました');
+    });
+  bar.querySelector('#furnitureActionRemove')
+    .addEventListener('click', async () => {
+      const currentItems = furnitureItemsForContext(context);
+      const currentItem = currentItems.find((o) => o.uid === context.uid);
+      if (!currentItem) return;
+      const saved = await saveFurnitureItems(context,
+        currentItems.filter((o) => o.uid !== currentItem.uid),
+        FURNITURE_CATALOG[currentItem.id].label + 'を撤去しました');
+      if (saved) closeFurnitureActionBar();
+    });
+}
 function furniturePlacementBar() {
   let bar = document.getElementById('furniturePlaceBar');
   if (bar) return bar;
@@ -8211,17 +8649,28 @@ function syncFurniturePlacement() {
   });
   const label = FURNITURE_CATALOG[p.item.id].label;
   document.getElementById('furniturePlaceTitle').textContent =
-    label + 'の位置を決めてください';
+    p.mode === 'install'
+      ? label + 'を設置しています'
+      : label + 'を移動・向き変更しています';
   const status = document.getElementById('furniturePlaceStatus');
   status.textContent = ok
-    ? 'この場所に置けます。「ここに置く」で確定します。'
+    ? (p.mode === 'install'
+      ? 'この場所に設置できます。移動と向き変更をしてから「設置する」で確定します。'
+      : 'この場所に置けます。移動と向き変更をしてから「ここに置く」で確定します。')
     : 'ここには置けません（' + p.reason + '）';
   status.classList.toggle('ng', !ok);
-  document.getElementById('furniturePlaceConfirm').disabled = !ok;
+  const confirmBtn = document.getElementById('furniturePlaceConfirm');
+  confirmBtn.textContent = p.mode === 'install' ? '設置する' : 'ここに置く';
+  confirmBtn.disabled = !ok;
+  document.getElementById('furniturePlaceCancel').textContent =
+    p.mode === 'adjust' ? '完了' : '取消';
 }
 function startFurniturePlacement(opts) {
-  if (furniturePlacement) endFurniturePlacement(false);
-  const { plot, data, floor, shape, others, onDone } = opts;
+  if (furniturePlacement) {
+    void endFurniturePlacement(false, { returnPalette: false });
+  }
+  const { plot, data, floor, shape, others, onDone, returnContext } = opts;
+  const mode = opts.mode || 'adjust';
   const item = { ...opts.item };
   const baseY = floorBaseY(shape, floor);
   // 配置する家具が画面の中で見える立ち位置へ移ってから始める。
@@ -8280,6 +8729,21 @@ function startFurniturePlacement(opts) {
       if (found) { item.x = found.x; item.z = found.z; }
     }
   }
+  // 既存家具を動かす間は元の家具を隠し、半透明の1点だけを見せる。
+  const hiddenOriginals = [];
+  if (item.uid && townGroup) {
+    const itemWorld0 = plotWorld(plot, item.x, item.z, baseY);
+    townGroup.traverse((o) => {
+      if (o.userData && o.userData.furnitureUid === item.uid && o.visible) {
+        const world = new THREE.Vector3();
+        o.getWorldPosition(world);
+        if (world.distanceTo(itemWorld0) < 0.12) {
+          o.visible = false;
+          hiddenOriginals.push(o);
+        }
+      }
+    });
+  }
   // 見本の家具を部屋の中に出す (半透明。確定するまで保存しない)。
   const ghost = new THREE.Group();
   ghost.position.set(plot.x, 0, plot.z);
@@ -8302,10 +8766,11 @@ function startFurniturePlacement(opts) {
     new THREE.LineBasicMaterial({ color: '#2e9e62' }));
   ghost.add(ring);
   scene.add(ghost);
-  furniturePlacement = { plot, floor, shape, item, others, baseY,
-    ghost, ghostItem, ring, onDone, reason: '', dragging: false };
-  // 編集画面は伏せるだけ (入力途中の内容を消さない)。
-  $('modalOverlay').classList.add('hidden');
+  furniturePlacement = { plot, floor, shape, item, others, baseY, mode,
+    ghost, ghostItem, ring, onDone, returnContext, hiddenOriginals,
+    reason: '', dragging: false };
+  closeFurniturePalette();
+  closeFurnitureActionBar();
   document.body.classList.add('furniture-placing');
   furniturePlacementBar().classList.remove('hidden');
   syncFurniturePlacement();
@@ -8319,17 +8784,28 @@ function startFurniturePlacement(opts) {
   }
   updateCameraView(1);
 }
-function endFurniturePlacement(confirmed) {
+async function endFurniturePlacement(confirmed, opts) {
   const p = furniturePlacement;
-  if (!p) return;
+  if (!p) return false;
   furniturePlacement = null;
   scene.remove(p.ghost);
   disposeGroup(p.ghost);
+  for (const original of p.hiddenOriginals || []) original.visible = true;
   furniturePlacementBar().classList.add('hidden');
   document.body.classList.remove('furniture-placing');
-  $('modalOverlay').classList.remove('hidden');
-  if (confirmed && !p.reason && p.onDone) p.onDone({ ...p.item });
-  else if (!confirmed) toast('配置を取り消しました');
+  let saved = false;
+  if (confirmed && !p.reason && p.onDone) {
+    saved = await p.onDone({ ...p.item });
+  } else if (!confirmed) {
+    toast(p.mode === 'adjust'
+      ? '移動・向き変更を終えました' : '設置を取り消しました');
+  }
+  // 設置直後に調整モードへ移った場合は、家具メニューを重ねて開かない。
+  if (!furniturePlacement &&
+      (!opts || opts.returnPalette !== false) && p.returnContext) {
+    openFurniturePalette(p.returnContext);
+  }
+  return saved;
 }
 
 /* ---------------- エモーション / 座る ---------------- */
@@ -8761,7 +9237,7 @@ const NPC_DEFS = [
       'ここは街です。中央公園と5つの通りに家が並んでいます。家に入ると展示が見られます。',
       '額縁をクリックすると展示の詳細とリンクが開きます。',
       '左上の表示が今いる場所です。メニューボタンで家の一覧や屋台へ行けます。',
-      '自分の家では、設定ボタンから展示・BGM・看板・家具・外観を変えられます。',
+      '自分の家では、「家具」ボタンから家具メニューを開いて設置できます。置いた家具をタップすると移動・向き変更・撤去もできます。展示・BGM・看板・外観は設定ボタンから変えられます。',
       'Googleログインすると、地図から空き家を選んで自分の家を持てます。',
       'チャットは左下のボタンから。近くにいる人に届きます。',
       '再生ボタンの自動巡回では、展示のある家を順に眺めます。手動操作で止まります。',
@@ -10865,6 +11341,27 @@ function renderRoomPanel() {
     settingsBtn.classList.toggle('hidden',
       !(data && canEditSpace(editKind, loc.id)));
   }
+  const furnitureBtn = $('btnPlaceFurniture');
+  const furnitureHere = loc.kind === 'room' && !loc.area &&
+    isFurnitureOwner(loc.id);
+  if (furnitureBtn) {
+    furnitureBtn.classList.toggle('hidden',
+      !furnitureHere || !!furniturePlacement);
+  }
+  if (furniturePaletteContext &&
+      (!furnitureHere || furniturePaletteContext.id !== loc.id ||
+       furniturePaletteContext.floor !==
+         clamp(loc.floor || player.buildingFloor || 1, 1,
+           buildingFloors(data)))) {
+    closeFurniturePalette();
+  }
+  if (furnitureActionContext &&
+      (!furnitureHere || furnitureActionContext.id !== loc.id ||
+       furnitureActionContext.floor !==
+         clamp(loc.floor || player.buildingFloor || 1, 1,
+           buildingFloors(data)))) {
+    closeFurnitureActionBar();
+  }
   if (placeMenuOpen) openPlaceMenu();
 }
 function openPlaceMenu() {
@@ -10988,6 +11485,10 @@ function fillPlaceMenu(body) {
   if (cb) cb.addEventListener('click', () => copyText(buildingDirectLink(loc.id), '家直リンクをコピーしました'));
 }
 $('btnPlaceMenu').addEventListener('click', openPlaceMenu);
+$('btnPlaceFurniture').addEventListener('click', () => {
+  if (furniturePaletteContext) closeFurniturePalette();
+  else openFurniturePalette();
+});
 $('btnPlaceSettings').addEventListener('click', () => {
   const loc = locationInfo;
   const editKind = loc.kind === 'building' ? 'room'
@@ -11063,7 +11564,10 @@ $('modalClose').addEventListener('click', closeModal);
 $('modalOverlay').addEventListener('click', (e) => { if (e.target === $('modalOverlay')) closeModal(); });
 addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (furniturePlacement) endFurniturePlacement(false);
+  if (furniturePlacement) {
+    void endFurniturePlacement(false, { returnPalette: false });
+  } else if (furnitureActionContext) closeFurnitureActionBar();
+  else if (furniturePaletteContext) closeFurniturePalette();
   else closeModal();
 });
 
@@ -11162,7 +11666,8 @@ function openHelp() {
     '<p><b>増築と家の形</b>: 自分の家は3階建てまで増築でき、間口・奥行き・階の高さ・屋根の形・ポーチ・出窓・バルコニーも変えられます。階段は家の中の右壁沿いで、各階に展示8枠があります。</p>' +
     '<p><b>時間と天候</b>: 実時間1時間でアプリ内1日が進みます。夜はガス灯と窓明かり、星空が見えます。天候も晴れ・曇り・雨・雪・霧と移り変わります。</p>' +
     '<p><b>エモーションと座る</b>: 右下の顔ボタンから手を振る・おじぎ・ダンス等ができます。ベンチや椅子に近づくと「座る」ボタンが出ます。家のドアは近づくと開きます。</p>' +
-    '<p><b>編集</b>: 自分の家では設定ボタンから展示8枠・BGM・看板・壁紙・家具・外観・形と階数を設定できます。素材と部品は選んで使えます。</p>' +
+     '<p><b>家具</b>: 自分の家の中で「家具」ボタンを押すと、部屋の中で家具を選んで置く・動かす・外すことができます。</p>' +
+    '<p><b>編集</b>: 展示8枠・BGM・看板・壁紙・外観・形と階数は設定ボタンから変えられます。素材と部品は選んで使えます。</p>' +
     '<p><a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a> ／ ' +
     '<a href="/terms" target="_blank" rel="noopener">利用条件</a></p>');
 }
@@ -11204,6 +11709,7 @@ async function openEdit(kind, id, editFloor) {
   // 読み込み中は保存できる欄自体を出さないので、本体なしのまま
   // 保存して素材を消すこともない。
   placeMenuOpen = false;
+  closeFurniturePalette();
   const generation = openModal(editTitle,
     '<p class="muted">展示や曲の内容を読み込んでいます…</p>');
   setModalLoadContext('edit', kind, id, floor);
@@ -11251,7 +11757,7 @@ async function openEdit(kind, id, editFloor) {
   const shownUrl = (u) => (/^\/api\//.test(u || '') ? '' : (u || ''));
   const urlPlaceholder = (u) => (/^\/api\//.test(u || '') ? '設定済み（変更する場合のみ入力）' : 'https://...');
   let html = '<form class="edit" id="editForm">' +
-    '<p class="free-note">素材・部品・家具は選んで使えます。</p>' +
+     '<p class="free-note">素材・部品は選んで使えます。家具は部屋の中の「家具」ボタンから置き直します。</p>' +
     '<div class="grid2">' +
     '<label>' + (kind === 'room' ? '家の名前' : '屋台名') +
     '<input type="text" name="name" value="' +
@@ -11288,26 +11794,6 @@ async function openEdit(kind, id, editFloor) {
             brick: 'レンガ（アクセント壁）', wood: '木板（アクセント壁）',
           }) +
         '</div>';
-      if (isRoom) {
-        out += '<fieldset class="ex"><legend>家具の配置（' + floor +
-          'F）</legend>' +
-          '<div class="check-grid">' +
-          Object.entries(FURNITURE_CATALOG).map(([fid, item]) =>
-            '<div class="furniture-pick"><label>' + item.label +
-            '<select data-variant-for="' + fid + '">' +
-            Object.entries(item.variants).map(([vid, v]) =>
-              '<option value="' + vid + '">' + v.label + '</option>').join('') +
-            '</select></label>' +
-            '<button type="button" class="btn furniture-add" ' +
-            'data-add-furniture="' + fid + '">＋ 配置する</button></div>').join('') +
-          '</div><p class="muted" id="furnitureStatus" aria-live="polite"></p>' +
-          '<div id="furnitureList" class="furniture-list"></div>' +
-          '<input type="hidden" name="furnitureJson" id="furnitureJson" value="">' +
-          '<p class="muted">「配置する」を押すと、部屋の中で家具を' +
-          '見ながら1つずつ位置を決められます。置かれている家具も' +
-          '「位置を決める」で同じように動かせます。' +
-          '展示・階段・入口を塞ぐ場所には置けません。</p></fieldset>';
-      }
       return out;
     })() +
     (isRoom
@@ -11503,128 +11989,6 @@ async function openEdit(kind, id, editFloor) {
     });
   }
   syncExteriorControls();
-  // 家具配置: 追加・移動・回転・削除。位置は家ローカル座標で保存する。
-  if (isRoom) {
-    const shapeNow = houseShapeOf(data);
-    let furnitureItems = furnitureOf(fd, data, shapeNow)
-      .map((it) => ({ ...it }));
-    const listEl = $('furnitureList');
-    const jsonEl = $('furnitureJson');
-    const furnitureStatus = (msg) => {
-      const el = $('furnitureStatus');
-      if (el) {
-        el.textContent = msg;
-        el.scrollIntoView({ block: 'nearest' });
-      }
-      toast(msg);
-    };
-    const syncFurniture = () => {
-      jsonEl.value = JSON.stringify(furnitureItems);
-      listEl.innerHTML = furnitureItems.length
-        ? furnitureItems.map((it, i) =>
-            '<div class="furniture-row"><span class="furniture-name">' +
-            escapeHtml(FURNITURE_CATALOG[it.id].label) +
-            ' <span class="muted">(' + Number(it.x).toFixed(1) + ', ' +
-            Number(it.z).toFixed(1) + ')</span></span>' +
-            '<select data-furn-variant="' + i + '" aria-label="バリエーション">' +
-            Object.entries(FURNITURE_CATALOG[it.id].variants)
-              .map(([vid, v]) => '<option value="' + vid + '"' +
-                (furnitureVariantOf(it) === vid ? ' selected' : '') + '>' +
-                v.label + '</option>').join('') + '</select>' +
-            '<span class="furniture-btns">' +
-            [['place', '位置を決める'], ['rotate', '回転'], ['remove', '外す']]
-              .map(([act, label]) =>
-                '<button type="button" class="btn furniture-btn" data-furn="' +
-                i + '" data-act="' + act + '">' + label + '</button>').join('') +
-            '</span></div>').join('')
-        : '<p class="muted">家具は置かれていません。</p>';
-      listEl.querySelectorAll('[data-furn]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const i = Number(btn.dataset.furn);
-          const act = btn.dataset.act;
-          const item = furnitureItems[i];
-          if (!item) return;
-          if (act === 'remove') {
-            furnitureItems.splice(i, 1);
-            syncFurniture();
-            return;
-          }
-          if (act === 'place') {
-            startFurniturePlacement({
-              plot: townPlotById(id), data, floor, shape: shapeNow,
-              item: { ...item },
-              others: furnitureItems.filter((o) => o.uid !== item.uid),
-              onDone: (placed) => {
-                furnitureItems[i] = placed;
-                syncFurniture();
-                furnitureStatus(FURNITURE_CATALOG[placed.id].label +
-                  'の位置を決めました。保存すると部屋に反映されます');
-              },
-            });
-            return;
-          }
-          const cand = { ...item };
-          if (act === 'rotate') {
-            cand.ry = Math.atan2(
-              Math.sin((cand.ry || 0) + Math.PI / 4),
-              Math.cos((cand.ry || 0) + Math.PI / 4));
-          }
-          cand.x = Math.round(cand.x * 100) / 100;
-          cand.z = Math.round(cand.z * 100) / 100;
-          const others = furnitureItems.filter((o) => o.uid !== item.uid);
-          const reason = furniturePlacementReason(cand, others, shapeNow, floor);
-          if (reason) {
-            furnitureStatus('その向きでは置けません（' + reason + '）');
-            return;
-          }
-          furnitureItems[i] = cand;
-          syncFurniture();
-        });
-      });
-      listEl.querySelectorAll('[data-furn-variant]').forEach((sel) => {
-        sel.addEventListener('change', () => {
-          const item = furnitureItems[Number(sel.dataset.furnVariant)];
-          if (!item) return;
-          item.variant = sel.value;
-          syncFurniture();
-          furnitureStatus(FURNITURE_CATALOG[item.id].label + 'を「' +
-            FURNITURE_CATALOG[item.id].variants[sel.value].label +
-            '」に変えます。保存すると反映されます');
-        });
-      });
-    };
-    form.querySelectorAll('[data-add-furniture]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (furnitureItems.length >= FURNITURE_MAX) {
-          furnitureStatus('家具は' + FURNITURE_MAX + '点までです');
-          return;
-        }
-        const fid = btn.dataset.addFurniture;
-        const variantSel = form.querySelector(
-          '[data-variant-for="' + fid + '"]');
-        const variant = variantSel ? variantSel.value
-          : Object.keys(FURNITURE_CATALOG[fid].variants)[0];
-        // 奥まった決め位置へ置かず、部屋の中で見ながら位置を決める。
-        startFurniturePlacement({
-          plot: townPlotById(id), data, floor, shape: shapeNow,
-          item: {
-            uid: 'f' + Date.now().toString(36) +
-              Math.floor(Math.random() * 1e6).toString(36),
-            id: fid, variant, ry: 0, tier: 'free',
-          },
-          others: furnitureItems.slice(),
-          onDone: (placed) => {
-            furnitureItems.push(placed);
-            syncFurniture();
-            furnitureStatus(FURNITURE_CATALOG[fid].label + '「' +
-              FURNITURE_CATALOG[fid].variants[variant].label +
-              '」の位置を決めました。保存すると部屋に置かれます');
-          },
-        });
-      });
-    });
-    syncFurniture();
-  }
   form.querySelectorAll('input[type=range]').forEach((input) => {
     input.addEventListener('input', () => {
       const out = form.querySelector('[data-range-out="' + input.name + '"]');
@@ -11681,10 +12045,8 @@ async function openEdit(kind, id, editFloor) {
     target.interior = normalizeInterior({
       floorMaterial: String(formData.get('floorMaterial') || ''),
       wallMaterial: String(formData.get('interiorWallMaterial') || ''),
-      furniture: isRoom
-        ? normalizeFurniture(JSON.parse(
-            String(formData.get('furnitureJson') || '[]')))
-        : (fd.interior ? fd.interior.furniture : null),
+      // 家具は部屋の中で直接置き直す。設定保存では今の配置を保持する。
+      furniture: fd.interior ? fd.interior.furniture : null,
     }, isRoom ? Number(id) : 1);
     if (isRoom) {
       const preset = String(formData.get('extPreset') || 'gallery');
@@ -12857,6 +13219,8 @@ let drag = null;
 renderer.domElement.addEventListener('pointerdown', (e) => {
   // 家具配置中は、家具そのものを掴んだらドラッグで動かす。
   if (furniturePlacement) {
+    updateCameraView(1);
+    camera.updateMatrixWorld(true);
     const ndc = new THREE.Vector2(
       (e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
@@ -12902,6 +13266,9 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const wasClick = drag.moved < 7;
   drag = null;
   if (followMode.active || !wasClick) return;
+  updateCameraView(1);
+  camera.updateMatrixWorld(true);
+  if (townGroup) townGroup.updateMatrixWorld(true);
   const ndc = new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   const omochi = walkers.find((w) => w.def.id === 'omochi');
@@ -12912,6 +13279,52 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     if (walkerHits.length && walkerHits[0].distance < 16) {
       tapWalker(omochi);
       return;
+    }
+  }
+  // 設置済み家具のタップ操作はオーナーだけに出す。家具メニューを
+  // 開いている間や配置中は、背後の家具を誤って選ばない。
+  if (!furniturePlacement && !furniturePaletteContext && townGroup) {
+    const context = currentFurnitureContext();
+    if (context) {
+      const items = furnitureItemsForContext(context);
+      const byUid = new Map(items.map((item) => [item.uid, item]));
+      const plot = townPlotById(context.id);
+      const shape = houseShapeOf(state.rooms[context.id]);
+      const baseY = floorBaseY(shape, context.floor);
+      const furnitureHits = raycaster.intersectObject(townGroup, true)
+        .filter((hit) => {
+          if (hit.distance >= 18) return false;
+          // 非表示の当たり判定・仮置き・透明なクリック面を、
+          // 見えている家具より手前にある物として扱わない。
+          let node = hit.object;
+          while (node) {
+            if (!node.visible) return false;
+            node = node.parent;
+          }
+          const materials = Array.isArray(hit.object.material)
+            ? hit.object.material : [hit.object.material];
+          return materials.some((material) => material && material.visible &&
+            (material.opacity == null || material.opacity > 0.03));
+        });
+      // 一番手前に見えている物だけを対象にする。壁・展示・別の家具の
+      // 向こう側にある家具をタップしたことにしない。
+      const hit = furnitureHits[0];
+      if (hit) {
+        let node = hit.object;
+        while (node && !(node.userData && node.userData.furnitureUid)) {
+          node = node.parent;
+        }
+        const item = node ? byUid.get(node.userData.furnitureUid) : null;
+        if (item) {
+          const world = new THREE.Vector3();
+          node.getWorldPosition(world);
+          const expected = plotWorld(plot, item.x, item.z, baseY);
+          if (world.distanceTo(expected) <= 0.12) {
+            openFurnitureActionBar(context, item.uid);
+            return;
+          }
+        }
+      }
     }
   }
   const hits = raycaster.intersectObjects(clickables, false);
@@ -13398,6 +13811,8 @@ function setAuthUser(u) {
       : (u && u.needsHouse ? '地図から空き家を選んで家を持つ' : 'ログインして家を持つ');
     homeBtn.setAttribute('aria-label', homeBtn.title);
   }
+  // ログイン状態が変わったら、家具ボタンの表示もその場で合わせる。
+  try { renderRoomPanel(); } catch (e) { /* 初期化前は次回表示で合わせる */ }
 }
 function decodeJwtPayload(token) {
   try {
@@ -14876,6 +15291,7 @@ window.__galleryPerf = {
   }),
   frames: () => frameStats.summary(),
   placementState: () => furniturePlacement ? {
+    mode: furniturePlacement.mode,
     item: { ...furniturePlacement.item },
     reason: furniturePlacement.reason,
     floor: furniturePlacement.floor,
@@ -14883,6 +15299,7 @@ window.__galleryPerf = {
   } : null,
   openEditForTest: (id, floor) => {
     authUser = { accountId: 'test', roomId: id, superuser: true, sessionToken: 'test' };
+    renderRoomPanel();
     return openEdit('room', id, floor || 1);
   },
   updateCamera: (dt) => { updateCameraView(dt == null ? 1 / 60 : dt); return camera.position.toArray(); },
