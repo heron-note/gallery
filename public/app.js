@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-furn1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-furn1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-furn1';
+} from './town-layout.js?v=20261221-follow1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-follow1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-follow1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261220-furn1';
+} from './town-life.js?v=20261221-follow1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-furn1';
+} from './avatar-catalog.js?v=20261221-follow1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-furn1';
+} from './asset-manifest.js?v=20261221-follow1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-furn1';
+} from './seasonal-stage.js?v=20261221-follow1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-furn1';
+const BOOT_VERSION = '20261221-follow1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -480,7 +480,7 @@ function restorePlayerView(snapshot) {
   if (player.avatar) {
     player.avatar.position.copy(player.pos);
     player.avatar.rotation.y = player.yaw;
-    player.avatar.visible = !player.firstPerson;
+    syncPlayerAvatarVisibility();
   }
 }
 setBootProgress(18, '空と街の骨組みを用意しています…');
@@ -509,6 +509,14 @@ const followMode = {
   target: null, targetPos: null, targetYaw: 0, targetCamYaw: 0, targetPitch: 0.32,
   targetCamDist: 6.2, touring: false, waiting: false,
 };
+// 追従側のローカルキャラは出さない。追従中は操作側のキャラだけを
+// 1体表示し、同じ人が操作側と追従側で2体に見えないようにする。
+function playerAvatarShouldShow() {
+  return !followMode.active && !player.firstPerson;
+}
+function syncPlayerAvatarVisibility() {
+  if (player.avatar) player.avatar.visible = playerAvatarShouldShow();
+}
 let pendingFollowToken = '';
 let pendingFollowAuthToken = '';
 // ログインが切り替わったら世代を進める。旧セッションで始めた取得の
@@ -1349,14 +1357,16 @@ async function loadState() {
       putDbProfile(profile, db.requestToken);
     } else if (db.status === 'unauthorized') {
       if (db.reason === 'session-replaced' && db.followToken) {
-        // 後勝ちで置き換えられた: 初期化後に追従・録画モードへ入る
-        pendingFollowToken = db.followToken;
-        pendingFollowAuthToken = db.requestToken || '';
+        // 後勝ちで置き換えられた: 初期化後に追従・録画モードへ入る。
+        // setAuthUser(null) は古い追従予約を消すため、予約はその後に置く。
+        // ここで消えるとゲスト在室になり、同じ人が2体表示されてしまう。
         const cache = readAccountCache(authUser);
         if (cache && !preservePersonal()) {
           applyPersonal(normalizePersonal(cache).profile);
         }
         setAuthUser(null);
+        pendingFollowToken = db.followToken;
+        pendingFollowAuthToken = '';
       } else {
         authSessionExpired = true;
         const cache = readAccountCache(authUser);
@@ -1426,7 +1436,7 @@ function reconcileBootStateLoad() {
   if (player.avatar) {
     player.avatar.position.copy(player.pos);
     player.avatar.rotation.y = player.yaw;
-    player.avatar.visible = !player.firstPerson;
+    syncPlayerAvatarVisibility();
   }
   locationInfo = detectLocation();
   renderRoomPanel();
@@ -3028,9 +3038,10 @@ function buildAvatar(cfg) {
     shin.position.y = -0.26;
     const shinMesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, 0.18, 8, 16),
       mat(covered ? coverColor : skin));
-    shinMesh.position.y = -0.08; shinMesh.scale.z = 1.08; shin.add(shinMesh);
+    shinMesh.position.y = -0.045; shinMesh.scale.z = 1.08; shin.add(shinMesh);
     const shoeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 14), mat(shoe));
-    shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.215, 0.045);
+    // 靴底はアバター原点より下へ出さない。室内床面へめり込ませない。
+    shoeMesh.scale.set(0.095, 0.055, 0.15); shoeMesh.position.set(0, -0.18, 0.045);
     shin.add(shoeMesh);
     shin.userData.mesh = shinMesh;
     shin.userData.shoe = shoeMesh;
@@ -3940,7 +3951,8 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   let armLZ = -0.32, armRZ = 0.32;
   let foreLX = -0.12, foreRX = -0.12;
   let headX = 0, headZ = 0, bodyX = 0, bodyY = moving
-    ? Math.abs(Math.sin(phase)) * 0.045 : Math.sin(t * 1.8) * 0.012;
+    ? Math.abs(Math.sin(phase)) * 0.045
+    : (Math.sin(t * 1.8) + 1) * 0.006;
   let spinY = 0;
   let armDirect = false; // 拍手は補間の遅れで手が合わなくなるため直接当てる
   const id = emote && emote.id;
@@ -4092,8 +4104,8 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
   for (const shin of [p.shinL, p.shinR]) {
     if (!shin || !shin.userData.mesh || !shin.userData.shoe) continue;
     shin.userData.mesh.scale.y = 1 + chairSitAmt * 0.48;
-    shin.userData.mesh.position.y = -0.08 - chairSitAmt * 0.089;
-    shin.userData.shoe.position.y = -0.215 - chairSitAmt * 0.205;
+    shin.userData.mesh.position.y = -0.045 - chairSitAmt * 0.114;
+    shin.userData.shoe.position.y = -0.18 - chairSitAmt * 0.23;
   }
   // スカート: 円錐を大きく傾けると前が跳ね上がるため、少しだけ前へ倒し、
   // 前後の広がりを抑えて太ももの上にかぶせる。
@@ -4436,7 +4448,7 @@ function* addInteriorRoom(g, fd, baseY, height, occupied, opts) {
     const floorMesh = planeSurf(W, D, interior.floorMaterial,
       occupied ? '#ffffff' : '#c9ced4');
     floorMesh.rotation.x = -Math.PI / 2;
-    floorMesh.position.set(0, baseY + (o.floorY == null ? 0.03 : o.floorY), centerZ);
+    floorMesh.position.set(0, baseY + (o.floorY == null ? 0.01 : o.floorY), centerZ);
     g.add(floorMesh);
     yield;
   }
@@ -5573,7 +5585,7 @@ function* buildTownInterior(plot, onGroup) {
     // 2階以上は床スラブが床なので平面は張らない。
     // 家具より展示プレビューを先に出す。家具は額縁の後で生成する。
     yield* addInteriorRoom(g, fd, baseY, floorH, data.occupied, {
-      floor: f === 1, floorY: 0.03, frontFull: f > 1,
+      floor: f === 1, floorY: 0.01, frontFull: f > 1,
       ceilingOpening: f < floors ||
         (f === floors && outdoorAreasOf(data, plot)
           .some((area) => area.kind === 'terrace')),
@@ -8175,7 +8187,7 @@ function refreshPlayerAvatar() {
   player.avatar = buildAvatar(state.avatar);
   player.avatar.position.copy(player.pos);
   player.avatar.rotation.y = player.yaw;
-  player.avatar.visible = !player.firstPerson;
+  syncPlayerAvatarVisibility();
   scene.add(player.avatar);
 }
 
@@ -11013,7 +11025,7 @@ function updateCameraView(dt = 1) {
 }
 function setFirstPerson(on) {
   player.firstPerson = !!on;
-  if (player.avatar) player.avatar.visible = !player.firstPerson;
+  if (player.avatar) syncPlayerAvatarVisibility();
   $('btnCamera').classList.toggle('active', player.firstPerson);
   // 次の描画フレームや裏側の読み込みを待たず、その場で視点を変える。
   updateCameraView();
@@ -12619,7 +12631,24 @@ function updateRemoteUsers(dt, t) {
     // ポーリングの一時的な欠落で消さないよう、7秒見えなくなったら消す
     if (now - u.lastSeenAt > 7000) { removeRemoteUser(u); continue; }
     if (!u.avatar) continue;
-    u.avatar.visible = u.floor === presenceFloor() && (u.zone || '') === presenceZone();
+    const isFollowTarget = followMode.active && followMode.target &&
+      u.sessionId === followMode.target.sessionId;
+    u.avatar.visible = u.floor === presenceFloor() &&
+      (u.zone || '') === presenceZone() &&
+      !(isFollowTarget && player.firstPerson);
+    if (isFollowTarget) {
+      // 操作側の1体だけを、追従カメラの中心位置へ正確に合わせる。
+      u.pos.copy(player.pos);
+      u.targetPos.copy(player.pos);
+      u.yaw = player.yaw;
+      u.targetYaw = player.yaw;
+      u.phase = player.phase;
+      u.moving = player.moving;
+      u.emote = playerEmote.id ? {
+        id: playerEmote.id, startedAt: playerEmote.startedAt,
+        seatId: playerEmote.seatId || null,
+      } : null;
+    }
     const dist = u.pos.distanceTo(u.targetPos);
     if (dist > 6) u.pos.copy(u.targetPos); // 階移動・ジャンプは補間しない
     else u.pos.lerp(u.targetPos, Math.min(1, dt * 7));
@@ -12627,7 +12656,7 @@ function updateRemoteUsers(dt, t) {
     dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     u.yaw += dy * Math.min(1, dt * 10);
     const moving = u.moving || dist > 0.06;
-    if (moving) u.phase += dt * 7.5;
+    if (moving && !isFollowTarget) u.phase += dt * 7.5;
     u.avatar.position.copy(u.pos);
     u.avatar.rotation.y = u.yaw;
     animateAvatar(u.avatar, u.phase, moving, dt, t,
@@ -12689,7 +12718,8 @@ function pollMultiSoon() {
   setTimeout(() => { pollMulti(); }, 30);
 }
 async function pollMulti() {
-  if (loginLoadPaused()) {
+  if (loginLoadPaused() || (pendingFollowToken && !followMode.active)) {
+    // 追従へ入る直前にゲストとして在室すると、同じ人が2体になる。
     clearTimeout(multiTimer);
     multiTimer = setTimeout(pollMulti, 220);
     return;
@@ -12746,6 +12776,7 @@ async function pollMulti() {
       }
       followMode.waiting = data.follow.status === 'waiting';
       if (data.follow.target) applyFollowTarget(data.follow.target);
+      else if (followMode.waiting) clearFollowTargetAvatar();
       updateFollowBar();
     }
     if (typeof data.stateRev === 'number') {
@@ -12823,7 +12854,15 @@ function startMulti() {
 
 /* ---------------- 追従・録画モード ----------------
    後勝ちで置き換えられた旧端末は操作できず、操作側の視点と動きを追う。
-   在室はしないため同一アカウントのアバターは2体にならない。 */
+   追従側は在室せずローカルキャラも出さないため、表示されるのは
+   操作側の1体だけになる。 */
+function clearFollowTargetAvatar() {
+  const targetId = followMode.target && followMode.target.sessionId;
+  const targetUser = targetId && remoteUsers.get(targetId);
+  if (targetUser) removeRemoteUser(targetUser);
+  followMode.target = null;
+  followMode.touring = false;
+}
 function updateFollowBar() {
   const bar = $('followBar');
   if (!bar) return;
@@ -12855,6 +12894,10 @@ async function enterFollowMode(token, requestAuthToken) {
   followMode.targetCamYaw = camYaw;
   followMode.targetPitch = camPitch;
   followMode.targetCamDist = camDist;
+  syncPlayerAvatarVisibility();
+  playerBubble.bubbleUntil = 0;
+  const ownBubble = bubbleEls.get(playerBubble);
+  if (ownBubble) ownBubble.classList.add('hidden');
   if (tour.active) stopTour('');
   Object.keys(keys).forEach((k) => { keys[k] = false; });
   multiChatQueue.length = 0;
@@ -12879,15 +12922,16 @@ async function exitFollowMode(message) {
   // 通信待ちでゲスト表示や操作再開を遅らせない。位置・向き・
   // 視点は applyLocalGuestProfile の再生成でも保たれる。
   const gate = beginSwitchGate('follow-exit');
+  clearFollowTargetAvatar();
   followMode.active = false;
   followMode.token = '';
   followMode.hideUi = false;
-  followMode.target = null;
   updateFollowBar();
   // 既にログインしていたら、その姿をゲストへ戻さない。
   if (exitAuthGeneration === authGeneration && !currentAuthToken()) {
     applyLocalGuestProfile();
   }
+  syncPlayerAvatarVisibility();
   renderRoomPanel();
   if (message) toast(message, 5200);
   await presentSwitchGate(gate);
@@ -12919,6 +12963,9 @@ function applyFollowTarget(target) {
     Math.hypot(player.pos.x - target.x, player.pos.z - target.z) > 8;
   const gate = (avatarChanged || viewChanged) && !loginSwitchGate
     ? beginSwitchGate('follow-target') : null;
+  if (followMode.target && followMode.target.sessionId !== target.sessionId) {
+    clearFollowTargetAvatar();
+  }
   followMode.target = target;
   followMode.touring = target.touring === true;
   if (target.floor !== presenceFloor()) {
@@ -12955,6 +13002,14 @@ function applyFollowTarget(target) {
     state.avatar = Object.assign({}, state.avatar, target.avatar);
     refreshPlayerAvatar();
   }
+  // ローカルキャラは隠したまま、操作側本人だけを1体表示する。
+  syncPlayerAvatarVisibility();
+  upsertRemoteUser({
+    sessionId: target.sessionId, name: target.name, avatar: target.avatar,
+    floor: target.floor, x: target.x, y: target.y || 0, z: target.z,
+    zone: target.zone || '', yaw: target.yaw, moving: target.moving,
+    emote: target.emote || null,
+  });
   locationInfo = detectLocation();
   renderRoomPanel();
   updateBgmForLocation();
@@ -13034,7 +13089,9 @@ function showBubble(who, text, ms) {
 const playerBubble = { pos: player.pos, bubbleUntil: 0, isPlayer: true };
 function updateBubbles() {
   const now = performance.now();
-  const all = [playerBubble, ...npcs, ...walkers, ...remoteUsers.values()];
+  const all = followMode.active
+    ? [...npcs, ...walkers, ...remoteUsers.values()]
+    : [playerBubble, ...npcs, ...walkers, ...remoteUsers.values()];
   for (const who of all) {
     const el = bubbleEls.get(who);
     if (!el) continue;
@@ -13536,6 +13593,9 @@ function drawMinimap(t) {
   mm.fillStyle = '#7a5ac8';
   for (const u of remoteUsers.values()) {
     if (u.floor !== TOWN_FLOOR || (u.zone || '') !== presenceZone()) continue;
+    // 追従先は赤い現在地マーカーと重なるため、紫の点では二重に出さない。
+    if (followMode.active && followMode.target &&
+        u.sessionId === followMode.target.sessionId) continue;
     mm.beginPath(); mm.arc(mx(u.pos.x), mz(u.pos.z), 3.4, 0, 7); mm.fill();
   }
   mm.fillStyle = '#5a9e7a';
@@ -15277,6 +15337,24 @@ window.__galleryPerf = {
     provider: authUser.provider || '',
   } : null,
   location: () => ({ ...locationInfo }),
+  followState: () => {
+    const targetId = followMode.target && followMode.target.sessionId;
+    const targetUser = targetId ? remoteUsers.get(targetId) : null;
+    return {
+      active: followMode.active, waiting: followMode.waiting,
+      localAvatarVisible: !!(player.avatar && player.avatar.visible),
+      targetSessionId: targetId || '',
+      targetName: targetUser ? targetUser.name : '',
+      targetAvatarVisible: !!(targetUser && targetUser.avatar &&
+        targetUser.avatar.visible),
+      targetAvatarCount: targetId
+        ? [...remoteUsers.values()].filter((u) => u.sessionId === targetId).length
+        : 0,
+      firstPerson: player.firstPerson,
+      pos: player.pos.toArray(),
+      targetPos: targetUser ? targetUser.pos.toArray() : null,
+    };
+  },
   loginSwitch: () => lastLoginSwitchStats,
   switchGate: () => lastLoginSwitchStats,
   playerView: () => ({

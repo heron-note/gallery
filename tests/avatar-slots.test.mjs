@@ -76,7 +76,11 @@ assert.match(app, /const hip = -1\.32 \* chairAmt \+ -1\.5 \* floorAmt;/);
 assert.match(app, /const knee = 1\.26 \* chairAmt \+ 0\.06 \* floorAmt;/);
 assert.match(app, /bodyY = bodyY \* \(1 - amt\) - floorAmt \* 0\.44;/);
 assert.match(app, /shin\.userData\.mesh\.scale\.y = 1 \+ chairSitAmt \* 0\.48;/);
-assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.215 - chairSitAmt \* 0\.205;/);
+assert.match(app, /shin\.userData\.shoe\.position\.y = -0\.18 - chairSitAmt \* 0\.23;/);
+// 立位の靴底とすね下端は原点より下へ出さず、室内床面へめり込ませない。
+assert.match(app, /shoeMesh\.position\.set\(0, -0\.18, 0\.045\)/);
+assert.match(app, /shinMesh\.position\.y = -0\.045;/);
+assert.match(app, /floor: f === 1, floorY: 0\.01,/);
 // エモーション: 押した直後にポップアップを閉じ、姿が隠れない。
 assert.match(app, /bar\.classList\.add\('hidden'\);/);
 // ハートは単純な平面形を頭上から10個、ひとつずつ登場させて

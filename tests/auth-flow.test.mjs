@@ -171,6 +171,9 @@ async function httpChecks() {
   assert.equal(m.data.follow.target.pitch, 0.5);
   assert.equal(m.data.follow.target.firstPerson, true);
   assert.equal(m.data.follow.target.touring, true);
+  assert.equal(m.data.follow.target.sessionId, 'device-two');
+  assert.equal(m.data.peers.some((p) => p.sessionId === 'device-two'), false,
+    '操作側は追従先としてだけ渡し、通常の他ユーザー表示と二重にしない');
   assert.equal(m.data.chatRejected, 'follow-readonly');
   // 追従トークンは操作権限に転用できない
   r = await api('/api/profile', { token: followToken });
