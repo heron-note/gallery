@@ -255,6 +255,15 @@ for (let i = 0; i < 40; i++) {
   assert.equal(skyStateAt(t, 'snow').weather.label, '雪');
 }
 assert.ok(app.includes("seasonalStage === 'christmas' ? 'snow' : ''"));
+// 室内では屋外の雨・雪・霧を持ち込まない。ベランダ／屋上は屋外扱い。
+for (const needle of [
+  'const indoorWeatherSuppressed = !!(weatherInside && !weatherInside.area);',
+  'scene.fog.near = 1000;',
+  'scene.fog.far = 2000;',
+  'updatePrecip(rainPoints, indoorWeatherSuppressed ? 0 : w.rain, 17, 0);',
+  'updatePrecip(snowPoints, indoorWeatherSuppressed ? 0 : w.snow, 2.6, 0.55);',
+  'weatherVisualStats.indoorWeatherSuppressed = indoorWeatherSuppressed;',
+]) assert.ok(app.includes(needle), needle);
 // すぐに到達できない位置・入っていない室内は読み込まない。
 for (const needle of [
   '入っていない室内は、近くを通るだけでは読み込まない',
@@ -273,8 +282,8 @@ for (const needle of [
 for (const needle of [
   "extPreset.addEventListener('change'",
   '展示・BGM・家具はそのまま残ります',
-  'data-variant-for',
-  'data-furn-variant',
+  'furnitureMenuVariant',
+  'data-palette-existing-variant',
   'furnitureVariantOf(item)',
   'function outdoorAreasOf(data, plot, resolvedParts)',
   "label: 'ベランダ'",

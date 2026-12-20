@@ -129,6 +129,7 @@ button{touch-action:manipulation}
   border:1px solid rgba(255,255,255,.6);background:rgba(255,251,243,.72);
   box-shadow:0 4px 14px rgba(43,36,56,.14);font:inherit;font-size:13px;
   font-weight:800;color:var(--ink);cursor:pointer}
+#btnPlaceFurniture{background:rgba(23,104,94,.92);color:#fff}
 #btnPlaceSettings{background:rgba(224,120,86,.88);color:#fff}
 #placeActions button.hidden{display:none}
 @media (max-width:640px){
@@ -449,3 +450,99 @@ body.furniture-placing #topbar,body.furniture-placing #placeActions{
 body.furniture-placing #emoteWrap,body.furniture-placing #btnChatFab{
   display:none}
 body.furniture-placing .joystick{bottom:calc(118px + env(safe-area-inset-bottom))}
+
+/* 家具パレット: 設定画面ではなく、自分の家の中で直接開く。
+   移動・視点スティック (下64pxから112px) と重ならないよう、
+   その上へ置き、部屋は上半分で見えるままにする。 */
+#furniturePalette{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(188px + env(safe-area-inset-bottom));z-index:39;
+  width:min(560px,calc(100vw - 12px));max-height:min(44dvh,390px);
+  box-sizing:border-box;overflow:auto;overscroll-behavior:contain;
+  background:rgba(255,251,243,.97);border:1px solid var(--line);
+  border-radius:16px;padding:10px;box-shadow:0 10px 32px rgba(43,36,56,.28)}
+#furniturePalette.hidden{display:none}
+.furniture-palette-head{display:flex;align-items:center;gap:8px}
+.furniture-palette-head strong{flex:1;font-size:15px}
+.furniture-palette-head button,.furniture-palette-card button,
+.furniture-palette-row button{min-height:38px;padding:6px 10px;
+  border:1px solid var(--line);border-radius:10px;background:#fff;
+  font:inherit;font-size:13px;font-weight:800;cursor:pointer;
+  touch-action:manipulation}
+.furniture-palette-head button{background:#efe7da}
+.furniture-palette-note{margin:4px 0 8px;font-size:12px;font-weight:700;
+  color:#17685e}
+.furniture-palette h3{margin:10px 0 6px;font-size:13px}
+.furniture-palette-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.furniture-palette-card{display:grid;gap:5px;padding:7px;border:1px solid var(--line);
+  border-radius:12px;background:#fff}
+.furniture-palette-card strong{font-size:13px;text-align:center}
+.furniture-palette-card select,.furniture-palette-row select{min-width:0;width:100%;
+  min-height:34px;border:1px solid var(--line);border-radius:8px;background:#fff;
+  font:inherit;font-size:12px}
+.furniture-palette-card button{background:#17685e;border-color:#17685e;color:#fff}
+.furniture-palette-row{display:grid;grid-template-columns:minmax(72px,1fr) minmax(92px,1.2fr) auto auto;
+  align-items:center;gap:6px;padding:6px 0;border-top:1px solid var(--line)}
+.furniture-palette-row strong{font-size:13px}
+.furniture-palette-row .danger{color:#b3261e}
+body.furniture-palette-open #emoteWrap,body.furniture-palette-open #btnChatFab{
+  display:none}
+@media (max-width:640px){
+  #furniturePalette{bottom:calc(184px + env(safe-area-inset-bottom));
+    max-height:min(46dvh,390px);padding:8px}
+  .furniture-palette-grid{grid-template-columns:repeat(4,1fr);gap:5px}
+  .furniture-palette-card{padding:5px}
+  .furniture-palette-card button{padding:6px 2px}
+  .furniture-palette-row{grid-template-columns:minmax(58px,.8fr) minmax(82px,1.2fr) auto auto}
+  .furniture-palette-row button{padding:6px 7px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  #furniturePalette{bottom:calc(150px + env(safe-area-inset-bottom));
+    max-height:calc(100dvh - 178px)}
+}
+
+/* 家具メニュー: 項目ごとに整理し、選んだ家具のサンプル画像を見て設置する */
+.furniture-menu-tabs{display:flex;gap:6px;margin:8px 0}
+.furniture-menu-tabs button,.furniture-menu-items button{
+  min-height:38px;padding:6px 12px;border:1px solid var(--line);
+  border-radius:999px;background:#fff;font:inherit;font-size:13px;
+  font-weight:800;cursor:pointer;touch-action:manipulation}
+.furniture-menu-tabs button.active,.furniture-menu-items button.active{
+  background:#17685e;border-color:#17685e;color:#fff}
+.furniture-menu-items{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.furniture-sample{display:grid;grid-template-columns:minmax(150px,1.25fr) minmax(130px,1fr);
+  gap:10px;align-items:center;padding:8px;border:1px solid var(--line);
+  border-radius:14px;background:#fff}
+.furniture-sample img{display:block;width:100%;aspect-ratio:260/190;
+  object-fit:contain;border-radius:12px;background:#f7ecd4}
+.furniture-sample-side{display:grid;gap:8px}
+.furniture-sample-side strong{font-size:16px}
+.furniture-sample-side label{display:grid;gap:4px;font-size:12px;font-weight:800}
+.furniture-sample-side select{min-height:38px;border:1px solid var(--line);
+  border-radius:9px;background:#fff;font:inherit}
+.furniture-sample-side button{min-height:42px;padding:7px 10px;
+  border:1px solid #17685e;border-radius:11px;background:#17685e;color:#fff;
+  font:inherit;font-weight:800;cursor:pointer;touch-action:manipulation}
+.furniture-sample-side button:disabled{opacity:.45;cursor:default}
+#furnitureActionBar{position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(188px + env(safe-area-inset-bottom));z-index:41;
+  width:min(520px,calc(100vw - 12px));box-sizing:border-box;
+  display:flex;align-items:center;gap:6px;padding:8px;
+  background:rgba(255,251,243,.97);border:1px solid var(--line);
+  border-radius:16px;box-shadow:0 10px 32px rgba(43,36,56,.28)}
+#furnitureActionBar.hidden{display:none}
+#furnitureActionBar strong{flex:1;padding-left:6px;font-size:15px}
+#furnitureActionBar button{min-height:40px;padding:6px 11px;
+  border:1px solid var(--line);border-radius:11px;background:#fff;
+  font:inherit;font-size:13px;font-weight:800;cursor:pointer;
+  touch-action:manipulation;white-space:nowrap}
+#furnitureActionBar button.danger{color:#b3261e}
+body.furniture-action-open #emoteWrap,body.furniture-action-open #btnChatFab{
+  display:none}
+@media (max-width:640px){
+  .furniture-sample{grid-template-columns:minmax(132px,1.15fr) minmax(118px,1fr);gap:7px;padding:6px}
+  #furnitureActionBar{bottom:calc(184px + env(safe-area-inset-bottom));gap:4px;padding:6px}
+  #furnitureActionBar button{padding:6px 8px}
+}
+@media (max-height:480px) and (orientation:landscape){
+  #furnitureActionBar{bottom:calc(150px + env(safe-area-inset-bottom))}
+}

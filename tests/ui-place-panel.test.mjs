@@ -164,6 +164,51 @@ assert.ok(app.includes('次の描画フレームや裏側の読み込みを待�
 assert.ok(css.includes('button{touch-action:manipulation}'),
   'スマホ・タブレットでボタン操作を遅らせない');
 
+// 家具は設定画面ではなく、自分の家の中で直接置き直す
+assert.ok(html.includes('id="btnPlaceFurniture"'), '部屋の中に家具ボタン');
+assert.ok(app.includes("openFurniturePalette()"), '家具パレットを直接開く');
+assert.ok(app.includes('FURNITURE_MENU_CATEGORIES'), '家具メニューは項目ごとに整理する');
+assert.ok(app.includes("label: 'くつろぐ'"), '家具カテゴリがある');
+assert.ok(app.includes("label: '机・収納'"), '家具カテゴリがある');
+assert.ok(app.includes("label: '飾る・灯り'"), '家具カテゴリがある');
+assert.ok(app.includes('furnitureSampleImage'), '項目選択でサンプル画像を見る');
+assert.ok(app.includes('id="furnitureSampleImage"'), 'サンプル画像要素がある');
+assert.ok(app.includes('この家具を設置する'), 'サンプルから設置できる');
+assert.ok(app.includes("mode: 'install'"), '設置モードがある');
+assert.ok(app.includes('startFurnitureAdjustment(context, placed, nextItems)'),
+  '設置直後に移動・向き変更へ移る');
+assert.ok(app.includes('data-palette-move'), '既存家具もメニューから動かす');
+assert.ok(app.includes('function isFurnitureOwner(id)'),
+  '家具操作はオーナー判定を通す');
+assert.ok(app.includes('authUser.roomId === id'),
+  'オーナー以外には家具操作を出さない');
+assert.ok(app.includes('openFurnitureActionBar(context, item.uid)'),
+  '設置済み家具タップで操作を出す');
+assert.ok(app.includes("id=\"furnitureActionMove\""), 'タップから移動できる');
+assert.ok(app.includes("id=\"furnitureActionRotate\""), 'タップから向き変更できる');
+assert.ok(app.includes("id=\"furnitureActionRemove\""), 'タップから撤去できる');
+assert.ok(!app.includes('data-add-furniture'),
+  '設定画面に家具配置入口を残さない');
+assert.ok(!app.includes('家具の配置（'), '設定画面に家具配置欄を残さない');
+assert.ok(app.includes('家具は部屋の中で直接置き直す'),
+  '設定保存で家具を保持する');
+assert.ok(css.includes('#furniturePalette{position:fixed'),
+  '家具パレットは部屋の中に出す');
+assert.ok(css.includes('bottom:calc(188px'),
+  '家具パレットはスティックと重ならない');
+
+// 窓と展示フレームを重ねない
+assert.ok(app.includes('const frontX = 2.45;'),
+  '正面展示はウィンドウ展示・出窓を避ける');
+assert.ok(app.includes('z: centerZ - 1.75'),
+  '右壁展示は側面窓と階段を避ける');
+assert.ok(app.includes('windowDisplay: { x: -4.55'),
+  'ウィンドウ展示は正面展示から離す');
+assert.ok(app.includes('Math.min(1, 2.3 / displayWindowWidth)'),
+  '大きい窓でも正面展示へ被らない');
+assert.ok(app.includes('normalizeWindowParts'),
+  '既存の家の窓も表示時に重なりを避ける');
+
 console.log('ui-place-panel tests passed');
 
 // プレビューのキャラが自動で上へ逃げない

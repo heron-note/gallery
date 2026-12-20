@@ -165,11 +165,12 @@ assert.ok(app.includes('lotHedgeStems'));
 assert.ok(app.includes('insideLot'));
 assert.ok(app.includes('plot.lotWidth / 2'));
 // 家具カタログ (オブジェクト) の編集画面参照が壊れていない
-assert.ok(app.includes('Object.entries(FURNITURE_CATALOG)'));
+assert.ok(app.includes('FURNITURE_MENU_CATEGORIES'));
+assert.ok(app.includes('furnitureSampleImage(furnitureMenuSelectedId,'));
 assert.ok(!app.includes('FURNITURE_CATALOG.map'));
 assert.ok(!app.includes('FURNITURE_CATALOG\n            .filter'));
 // 全素材無料の表示
-assert.ok(app.includes('素材・部品・家具は選んで使えます'));
+assert.ok(app.includes('素材・部品は選んで使えます。家具は部屋の中の「家具」ボタンから置き直します'));
 // 屋上テラスから室内へ降りられる: 階段開口の判定が定義され、
 // 現在地・移動先の両方でテラス判定から外れていること。
 // (未定義のまま呼ぶと屋上テラスの家で移動が止まる)
