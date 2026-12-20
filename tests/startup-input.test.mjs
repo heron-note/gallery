@@ -162,4 +162,30 @@ function segment(source, start, end) {
   assert.ok(initTail.includes('scheduleBootStateRetry()'));
 }
 
+// 家直リンク (?building=01 / 旧 ?room=01) からすぐ入室しても室内が出る。
+// 直リンク起動は spawnTown を通らず teleportToBuilding へ来る。状態取得が
+// 起動の800ms待ちより先に終わると reconcileBootStateLoad は
+// bootPlayable 前で捨てられるため、移動の入口で街の存在を保証しないと
+// townGroup が null のまま室内・展示が永久に積まれない (2026-12-20実測)。
+{
+  const init = segment(app, '(async function init() {', '\n})().catch');
+  assert.ok(init.includes('teleportToBuilding(buildingPlot.buildingId);'),
+    '家直リンクは対象の家へ移動する');
+  assert.ok(init.includes('teleportToBuilding(num);'),
+    '旧部屋直リンクも対象の家へ移動する');
+  const teleport = segment(app,
+    'function teleportToBuilding(idOrNum, inside, floor) {',
+    '// 自分の家へはいつでも移動できる');
+  assert.ok(teleport.includes('if (!townGroup) {'),
+    '街がまだ無い移動では街を用意する');
+  assert.ok(teleport.indexOf('showTown(player.pos);') >= 0 &&
+    teleport.indexOf('showTown(player.pos);') <
+      teleport.indexOf('updateTownInteriors(true);'),
+    '室内を積む前に街を用意する');
+  const reconcile = segment(app, 'function reconcileBootStateLoad() {',
+    'function scheduleBootStateRetry()');
+  assert.ok(reconcile.includes('if (!bootPlayable) return;'),
+    '前提: 取得が早いと差し替えは捨てられる (だから移動側で保証する)');
+}
+
 console.log('startup-input tests passed');

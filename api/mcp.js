@@ -147,7 +147,7 @@ export const MCP_TOOLS = [
       roomId: roomArg, floor: { type: 'integer' },
       floorMaterial: { type: 'string' }, wallMaterial: { type: 'string' },
       wallColor: { type: 'string' } } } },
-  { name: 'set_furniture', description: '家具配置を丸ごと差し替える (配列 {id,x,z,ry} 最大24。空配列で家具なし)',
+  { name: 'set_furniture', description: '家具配置を丸ごと差し替える (配列 {id,x,z,ry} 最大24。空配列で家具なし。座標は現在の家寸法、標準14m×16mで x -7〜7、z -8〜8)',
     inputSchema: { type: 'object', required: ['furniture'], properties: {
       roomId: roomArg, floor: { type: 'integer' },
       furniture: { type: 'array' } } } },
@@ -426,8 +426,13 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
       dataUrl: '', hasDataUrl: false };
     detail.floor = clampFloor(args.floor);
   } else if (name === 'set_exterior') {
-    space.exterior = { ...(space.exterior || {}),
-      ...(args.exterior && typeof args.exterior === 'object' ? args.exterior : {}) };
+    const extIn = args.exterior && typeof args.exterior === 'object'
+      ? args.exterior : {};
+    // MCPで今指定された形・部品は現在の家寸法の座標として扱う
+    space.exterior = { ...(space.exterior || {}), ...extIn, v: 3,
+      shape: extIn.shape && typeof extIn.shape === 'object'
+        ? { ...extIn.shape, v: 2 }
+        : (space.exterior && space.exterior.shape) };
     detail.keys = Object.keys(args.exterior || {});
   } else if (name === 'set_interior') {
     const floor = clampFloor(args.floor);
@@ -446,7 +451,8 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
     detail.floor = floor;
   } else if (name === 'set_furniture') {
     const floor = clampFloor(args.floor);
-    const furniture = Array.isArray(args.furniture) ? args.furniture : [];
+    const furniture = (Array.isArray(args.furniture) ? args.furniture : [])
+      .map((f) => (f && typeof f === 'object' ? { ...f, v: 2 } : f));
     if (floor <= 1) {
       space.interior = { ...(space.interior || {}), furniture };
     } else {

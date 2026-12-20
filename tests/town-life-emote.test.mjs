@@ -69,23 +69,25 @@ assert.notEqual(seasonalLeafColor('sakura', '#f2c4d4', 7), '#f2c4d4');
 assert.equal(seasonalLeafColor('ginkgo', '#8ab85e', 11), '#e3c84e');
 
 // 家具配置
-const shape = { width: 7, depth: 8 };
-const chair = { uid: 'a', id: 'chair', x: -2, z: 0.5, ry: 0 };
+const shape = { width: 14, depth: 16 };
+const chair = { uid: 'a', id: 'chair', x: -4, z: 0.5, ry: 0 };
 assert.equal(furniturePlacementOk(chair, [], shape, 1), true);
-assert.equal(furniturePlacementOk({ ...chair, x: 0, z: -3 }, [], shape, 1), false, '入口動線');
-assert.equal(furniturePlacementOk({ ...chair, x: 3.2, z: 0 }, [], shape, 1), false, '階段/壁');
+assert.equal(furniturePlacementOk({ ...chair, x: 0, z: -6 }, [], shape, 1), false, '入口動線');
+assert.equal(furniturePlacementOk({ ...chair, x: 6.4, z: 5 }, [], shape, 1), false, '階段/壁');
 assert.equal(furniturePlacementOk(chair, [{ ...chair, uid: 'b' }], shape, 1), false, '重なり');
 const spot = findFurnitureSpot('bookshelf', [chair], shape, 1);
 assert.ok(spot && furniturePlacementOk(spot, [chair], shape, 1));
 // 複数配置と旧形式移行、旧クライアント保存で配置が消えない
 const placed = sanitizeFurniture([
+  // 旧座標は家が縦横2倍になった分だけ相対位置を保って移行する
   { uid: 'c1', id: 'chair', x: -2, z: 0.5, ry: 0 },
-  { uid: 'c2', id: 'chair', x: -1.2, z: 0.5, ry: 1.57 },
+  { v: 2, uid: 'c2', id: 'chair', x: -2.4, z: 1, ry: 1.57 },
   { id: 'table', slot: 'center' },
   { id: 'unknown-thing', x: 0, z: 0 },
 ]);
 assert.equal(placed.length, 3);
-assert.equal(placed[0].x, -2);
+assert.equal(placed[0].x, -4);
+assert.equal(placed[1].x, -2.4);
 assert.equal(placed[2].slot, 'center');
 const existing = sanitizeSpace({
   name: '家', interior: { furniture: placed },

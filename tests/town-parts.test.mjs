@@ -13,19 +13,19 @@ function unitChecks() {
   const old = sanitizeExterior({
     wallColor: '#AABBCC', roofColor: '#112233', roofStyle: 'hip',
   });
-  assert.equal(old.v, 2);
+  assert.equal(old.v, 3);
   assert.equal(old.wallColor, '#aabbcc');
   assert.equal(old.roofStyle, 'hip');
   assert.equal(old.parts, null);
 
   // 部品列: 既知部品は保持、未知部品は捨てる、範囲外は丸める
   const ext = sanitizeExterior({
-    preset: 'cafe', wallColor: '#fff0d6', roofColor: '#e07856',
+    v: 3, preset: 'cafe', wallColor: '#fff0d6', roofColor: '#e07856',
     roofStyle: 'gable',
     parts: [
-      { part: 'wall', variant: '', color: '', at: [0, 1.7, 4], scale: [7, 3.4, 0.2], ry: 0 },
-      { part: 'awning', variant: 'striped', color: '#ff0000', at: [0, 2.62, -4.55], scale: [1, 1, 1], ry: 0 },
-      { part: 'seasonal-wreath-2099', variant: 'x', at: [0, 2, -4], scale: [1, 1, 1], ry: 0 },
+      { part: 'wall', variant: '', color: '', at: [0, 1.7, 8], scale: [14, 3.4, 0.2], ry: 0 },
+      { part: 'awning', variant: 'striped', color: '#ff0000', at: [0, 2.62, -8.55], scale: [1, 1, 1], ry: 0 },
+      { part: 'seasonal-wreath-2099', variant: 'x', at: [0, 2, -8], scale: [1, 1, 1], ry: 0 },
       { part: 'fence', variant: 'bad variant!', color: 'red', at: [99, -5, 0], scale: [99, 0, 1], ry: 99 },
       'garbage',
       null,
@@ -36,8 +36,8 @@ function unitChecks() {
   assert.equal(ext.parts[1].variant, 'striped');
   assert.equal(ext.parts[2].variant, '');
   assert.equal(ext.parts[2].color, '');
-  assert.deepEqual(ext.parts[2].at, [6, -1, 0]);
-  assert.deepEqual(ext.parts[2].scale, [8, 0.1, 1]);
+  assert.deepEqual(ext.parts[2].at, [11, -1, 0]);
+  assert.deepEqual(ext.parts[2].scale, [16, 0.1, 1]);
   assert.ok(Math.abs(ext.parts[2].ry - Math.PI) < 1e-9);
 
   // 質感ID: 既知は保持、未知は '' (自動割り当て) になる
@@ -98,6 +98,7 @@ function unitChecks() {
 
   // 部品数が多すぎても上限で切る
   const many = sanitizeExterior({
+    v: 3,
     parts: Array.from({ length: 300 }, () => ({ part: 'planter', at: [0, 0, 0] })),
   });
   assert.equal(many.parts.length, 96);
@@ -107,7 +108,7 @@ function unitChecks() {
     name: 'テスト部屋', owner: '誰か', occupied: true, sign: '看板',
     wallColor: '#efe6d8',
     exterior: {
-      v: 2, preset: 'shop', wallColor: '#ddeeff', roofColor: '#445566',
+      v: 3, preset: 'shop', wallColor: '#ddeeff', roofColor: '#445566',
       roofStyle: 'flat',
       parts: [{ part: 'roof', variant: 'flat', at: [0, 0, 0], scale: [1, 1, 1], ry: 0 }],
     },
@@ -123,7 +124,7 @@ function unitChecks() {
   assert.ok(appJs.includes("openModal('家一覧'"));
   assert.ok(!appJs.includes("openModal('建物一覧'"));
   // 看板: 板 (3.84x1.19) は文字面 (3.7x1.05) より四辺 0.07 大きい額縁で、
-  // 板前面 z=-4.14 は文字面 z=-4.18 より後ろ (重なって茶色が透けない)
+  // 板前面は文字面 z=-8.18 より後ろ (重なって茶色が透けない)
   const board = appJs.match(
     /shape\('box', \[0, 0, ([\d.]+)\], \[([\d.]+), ([\d.]+), ([\d.]+)\], 'fixed', \{ color: '#a87f63' \}\)/);
   assert.ok(board, 'signboard shape found');
@@ -140,7 +141,7 @@ function unitChecks() {
     assert.ok(surfJs.includes(id + ': {'), 'surface def: ' + id);
   }
   const [, oz, bw, bh, bt] = board.map(Number);
-  const signZ = -4.18, partZ = signZ - 0.02;
+  const signZ = -8.18, partZ = signZ - 0.02;
   const boardFrontZ = partZ + oz - bt / 2;
   assert.ok(boardFrontZ > signZ, 'board front behind text plane');
   assert.ok(Math.abs((bw - 3.7) / 2 - 0.07) < 1e-9, 'uniform side frame');

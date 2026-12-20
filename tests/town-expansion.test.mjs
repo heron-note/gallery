@@ -23,13 +23,13 @@ function layoutChecks() {
   const extended = [
     ...TOWN_DISTRICTS,
     {
-      id: 'north', name: '北地区', origin: { x: 0, z: -116 },
+      id: 'north', name: '北地区', origin: { x: 0, z: -190 },
       streets: [
-        { id: 'kita', name: 'きた通り', z: 0, roomStart: 76, rowOffset: 8 },
+        { id: 'kita', name: 'きた通り', z: 0, roomStart: 76, rowOffset: 14 },
         {
-          id: 'mori', name: 'もり通り', z: -26, rowOffset: 8,
+          id: 'mori', name: 'もり通り', z: -52, rowOffset: 14,
           lots: [
-            { side: 'north', x: -9, addressNum: 1, roomId: '91' },
+            { side: 'north', x: -20, addressNum: 1, roomId: '91' },
             { side: 'south', x: 0, addressNum: 2, roomId: '92', buildingId: 'bld-custom-1' },
           ],
         },
@@ -80,9 +80,9 @@ function buildingChecks() {
   const existing = sanitizeSpace({
     name: '家', occupied: true,
     exterior: {
-      preset: 'cafe', wallColor: '#fff0d6', roofColor: '#e07856',
+      v: 3, preset: 'cafe', wallColor: '#fff0d6', roofColor: '#e07856',
       roofStyle: 'gable',
-      parts: [{ part: 'wall', at: [0, 5.1, 4], scale: [7, 3.4, 0.2] }],
+      parts: [{ part: 'wall', at: [0, 5.1, 8], scale: [14, 3.4, 0.2] }],
     },
     building: { floors: 1, upper: { 2: { exhibits: [{ title: '保持される' }] } } },
     exhibits: [{ title: '1F作品' }],
@@ -97,7 +97,7 @@ function buildingChecks() {
   assert.equal(merged.building.upper['2'].exhibits[0].title, '保持される');
   assert.equal(merged.exterior.preset, 'cafe');
   assert.equal(merged.exterior.parts[0].at[1], 5.1); // 2階の壁の高さが通る
-  assert.deepEqual(merged.exterior.parts[0].scale, [7, 3.4, 0.2]);
+  assert.deepEqual(merged.exterior.parts[0].scale, [14, 3.4, 0.2]);
 
   // upper の一部だけ送っても、省略した階は消えない
   const partial = mergePreservedSpace(
