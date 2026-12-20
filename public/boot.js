@@ -7,7 +7,7 @@
 // 本体がまだ来ていなくてもここで受け付け、本体が使えるように
 // なった時点でそのまま引き継ぐ。ロードが終わった直後から上部の
 // ボタンも含めて全て効く。
-const VERSION = '20261220-xmas1';
+const VERSION = '20261220-loadfix1';
 const bar = document.getElementById('bootBarFill');
 const label = document.getElementById('bootLabel');
 const percent = document.getElementById('bootPercent');
@@ -110,7 +110,30 @@ window.addEventListener('keyup', (event) => {
 }, true);
 
 window.__setBootProgress(8, '街の入口を開いています…');
-import('./app.js?v=' + VERSION).catch((err) => {
+// 本体や依存モジュールの取得が一時的に失敗しても、エラー画面で
+// 固定しない。キャッシュを避けるクエリを変えて自動で再試行する。
+// 版数は index / boot / app / app が読む全モジュールで必ず揃える。
+// 揃っていないと、端末に残った旧モジュールと新本体が組み合わさり、
+// 新しい export が無いために起動そのものが失敗する。
+async function loadAppWithRetry() {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const suffix = attempt === 1 ? '' : '&retry=' + attempt + '-' + Date.now();
+      return await import('./app.js?v=' + VERSION + suffix);
+    } catch (err) {
+      lastError = err;
+      console.error('boot attempt ' + attempt + ' failed', err);
+      if (attempt < 3) {
+        window.__setBootProgress(12,
+          '読み込みを再試行しています… (' + attempt + '/3)');
+        await new Promise((resolve) => setTimeout(resolve, attempt * 700));
+      }
+    }
+  }
+  throw lastError;
+}
+loadAppWithRetry().catch((err) => {
   console.error('boot failed', err);
   if (label) {
     label.textContent = '読み込みに失敗しました。通信を確認して再読み込みしてください。';
@@ -120,6 +143,12 @@ import('./app.js?v=' + VERSION).catch((err) => {
   const retry = document.getElementById('bootRetry');
   if (retry) {
     retry.classList.remove('hidden');
-    retry.addEventListener('click', () => location.reload());
+    retry.addEventListener('click', () => {
+      // 通常の再読み込みでは古い index / boot が残る場合があるため、
+      // クエリを変えて入口から取り直す。
+      const url = new URL(location.href);
+      url.searchParams.set('reload', String(Date.now()));
+      location.replace(url.toString());
+    });
   }
 });

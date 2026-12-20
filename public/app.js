@@ -1,26 +1,26 @@
 import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, buildTownPlots, townBounds,
-} from './town-layout.js?v=20261218-tree1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261218-tree1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261218-tree1';
+} from './town-layout.js?v=20261220-loadfix1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-loadfix1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-loadfix1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots,
-} from './town-life.js?v=20261218-tree1';
+} from './town-life.js?v=20261220-loadfix1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261218-tree1';
+} from './avatar-catalog.js?v=20261220-loadfix1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261218-tree1';
+} from './asset-manifest.js?v=20261220-loadfix1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261218-tree1';
+} from './seasonal-stage.js?v=20261220-loadfix1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -30,7 +30,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261218-tree1';
+const BOOT_VERSION = '20261220-loadfix1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -1165,6 +1165,8 @@ let state = normalizeState(null);
 let storageMode = 'seed'; // 'neon' | 'local' | 'seed'
 let bootStateLoadPromise = null;
 let bootStateLoadDone = false;
+let bootStateServerLoaded = false;
+let bootStateRetryTimer = 0;
 let bootPersonalDirty = false;
 let bootGuestProfile = null;
 const bootEditedSpaces = new Set();
@@ -1273,6 +1275,7 @@ async function loadState() {
     if (data.database) {
       state = normalizeState(data.state);
       storageMode = 'neon';
+      bootStateServerLoaded = true;
     } else if (local) {
       state = normalizeState(local);
       storageMode = 'local';
@@ -1421,6 +1424,14 @@ function reconcileBootStateLoad() {
   }
 }
 
+function scheduleBootStateRetry() {
+  if (bootStateServerLoaded || bootStateRetryTimer) return;
+  bootStateRetryTimer = setTimeout(() => {
+    bootStateRetryTimer = 0;
+    if (!bootStateServerLoaded) refreshSharedState(sharedStateRev);
+  }, 3000);
+}
+
 function startBootStateLoad() {
   if (!bootStateLoadPromise) {
     bootStateLoadPromise = loadState()
@@ -1428,6 +1439,9 @@ function startBootStateLoad() {
       .then(() => {
         bootStateLoadDone = true;
         reconcileBootStateLoad();
+        // 初期取得に失敗しても代替状態で街へ入って操作できる。
+        // サーバー状態は後から取り直して差し替える。
+        scheduleBootStateRetry();
       });
   }
   return bootStateLoadPromise;
@@ -10910,7 +10924,7 @@ async function refreshSharedState(rev) {
     const res = await fetch('/api/state?view=bootstrap', { cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
-    if (!data.ok || !data.state) return;
+    if (!data.ok || !data.state || !data.database) return;
     const personal = personalFromState();
     const normalized = normalizeState(data.state);
     state.rooms = normalized.rooms;
@@ -10920,11 +10934,13 @@ async function refreshSharedState(rev) {
     fullSpaceLoaded.clear();
     fullSpaceRetryAt.clear();
     sharedStateRev = Number(data.state.rev) || rev;
+    bootStateServerLoaded = true;
+    storageMode = 'neon';
     refreshScene();
     syncLoadContextFromLocation('shared-state-refresh');
     window.__galleryPerfLastSharedRefreshMs =
       Math.round(performance.now() - startedAt);
-  } catch (e) { /* 次のポーリングで再試行 */ }
+  } catch (e) { /* 下の再試行予約で取り直す */ }
   finally {
     sharedStateRefreshInFlight = false;
     if (sharedStateRefreshPendingRev != null &&
@@ -10932,7 +10948,12 @@ async function refreshSharedState(rev) {
       const pending = sharedStateRefreshPendingRev;
       sharedStateRefreshPendingRev = null;
       refreshSharedState(pending);
-    } else sharedStateRefreshPendingRev = null;
+    } else {
+      sharedStateRefreshPendingRev = null;
+      // 初期取得がまだ成功していない間は、版数が変わらなくても
+      // 取り直し続ける。代替状態のまま固定しない。
+      scheduleBootStateRetry();
+    }
   }
 }
 function pollMultiSoon() {
@@ -11000,7 +11021,8 @@ async function pollMulti() {
       updateFollowBar();
     }
     if (typeof data.stateRev === 'number') {
-      if (sharedStateRev === null) sharedStateRev = Number(state.rev) || data.stateRev;
+      if (!bootStateServerLoaded) refreshSharedState(data.stateRev);
+      else if (sharedStateRev === null) sharedStateRev = Number(state.rev) || data.stateRev;
       else if (data.stateRev !== sharedStateRev) refreshSharedState(data.stateRev);
       else if (sharedStateRefreshPendingRev != null) {
         refreshSharedState(sharedStateRefreshPendingRev);
@@ -11052,7 +11074,10 @@ function queueMultiChat(text) {
   clearTimeout(multiTimer);
   pollMulti();
 }
+let multiStarted = false;
 function startMulti() {
+  if (multiStarted) return;
+  multiStarted = true;
   pollMulti();
   addEventListener('pagehide', () => {
     try {
@@ -12899,6 +12924,10 @@ async function openLogin() {
     '<label>ID<input type="text" name="loginId" required autocomplete="username"></label>' +
     '<label>パスワード<input type="password" name="password" required autocomplete="current-password"></label>' +
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
+    '<p class="muted">ID・パスワードをお持ちでない方は、' +
+    '<a href="https://note.com/nifty_sheep7386" target="_blank" rel="noopener">へろんのnote</a>' +
+    'のDMで、希望する表示名を添えて申し込んでください。' +
+    'こちらでアカウントを作成し、ID・パスワードをお渡しします。</p>' +
     '<div id="loginOtherMethods">' +
     '<p class="muted">ほかのログイン方法を読み込んでいます…</p></div>' +
     '<p class="muted hidden" id="loginProgress" role="status"></p>' +
@@ -13399,4 +13428,13 @@ window.__galleryPerf = {
   } else if (!modalIsOpen()) {
     setTimeout(() => toast('ドラッグで視点、WASD／スティックで移動。額縁クリックで展示を開きます', 4600), 600);
   }
-})();
+})().catch((err) => {
+  // 初期化の途中で失敗してもロード画面に固定しない。街と操作を
+  // 先に開き、状態取得は後追いの再試行で差し替える。
+  console.error('init failed; opening town with fallback state', err);
+  try { spawnTown(); } catch (e) { console.error('spawnTown fallback failed', e); }
+  try { animate(); } catch (e) { console.error('animate fallback failed', e); }
+  finishBoot();
+  startMulti();
+  scheduleBootStateRetry();
+});

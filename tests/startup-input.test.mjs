@@ -72,7 +72,7 @@ function segment(source, start, end) {
 // 初期取得が遅くても待たずに最初の画面を出し、描画フレーム待ちで
 // ロード完了を遅らせない。
 {
-  const init = segment(app, '(async function init() {', '\n})();');
+  const init = segment(app, '(async function init() {', '\n})().catch');
   assert.ok(init.includes('startBootStateLoad()'));
   assert.ok(init.includes('Promise.race(['));
   assert.ok(init.includes('setTimeout(resolve, 800)'));
@@ -125,6 +125,41 @@ function segment(source, start, end) {
     'インスタンス全体の境界で画面外を除外する');
   assert.ok(app.includes('{ castShadow: false }'),
     '簡略表示は影の描画対象にしない');
+}
+
+// 版数は index / boot / app / app が読む全モジュールで揃える。
+// 揃っていないと端末に残った旧モジュールと新本体が組み合わさり、
+// 新しい export が無いために起動そのものが失敗する (2026-12-20)。
+{
+  const bootVersion = boot.match(/const VERSION = '([^']+)'/)[1];
+  assert.ok(index.includes('/style.css?v=' + bootVersion));
+  assert.ok(index.includes('/boot.js?v=' + bootVersion));
+  assert.ok(app.includes("const BOOT_VERSION = '" + bootVersion + "'"));
+  const imports = [...app.matchAll(/from '\.\/([a-z-]+\.js)\?v=([^']+)'/g)];
+  assert.ok(imports.length >= 7, 'app の依存モジュール import がある');
+  for (const [, file, version] of imports) {
+    assert.equal(version, bootVersion,
+      file + ' の版数が boot と揃っている');
+  }
+  // 本体取得の一時失敗は自動再試行し、エラー画面で固定しない。
+  assert.ok(boot.includes('loadAppWithRetry'));
+  assert.ok(boot.includes('attempt <= 3'));
+  assert.ok(boot.includes("url.searchParams.set('reload'"),
+    '再読み込みは入口から取り直す');
+}
+
+// 状態取得が失敗しても代替状態で入り、後からサーバー状態へ差し替える。
+{
+  assert.ok(app.includes('bootStateServerLoaded = true'));
+  assert.ok(app.includes('scheduleBootStateRetry()'));
+  assert.ok(app.includes('if (!bootStateServerLoaded) refreshSharedState(data.stateRev)'),
+    '初期取得が未成功なら版数が同じでも取り直す');
+  assert.ok(app.includes('!data.database) return'),
+    'DB未接続の代替応答を初期取得成功にしない');
+  const initTail = app.slice(app.lastIndexOf('})().catch((err) => {'));
+  assert.ok(initTail.includes('finishBoot()'),
+    '初期化失敗でもロード画面に固定しない');
+  assert.ok(initTail.includes('scheduleBootStateRetry()'));
 }
 
 console.log('startup-input tests passed');

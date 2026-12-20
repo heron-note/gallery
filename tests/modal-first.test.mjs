@@ -95,6 +95,10 @@ function segment(start, end) {
     'ID・パスワード欄は取得前から使える');
   assert.ok(beforeFetch.includes('ほかのログイン方法を読み込んでいます…'),
     'ほかのログイン方法は読み込み中と分かる');
+  assert.ok(beforeFetch.includes('https://note.com/nifty_sheep7386') &&
+    beforeFetch.includes('のDMで、希望する表示名を添えて申し込んでください') &&
+    beforeFetch.includes('こちらでアカウントを作成し、ID・パスワードをお渡しします'),
+    'ID・パスワードはnoteのDM申し込みを受けてこちらで作成すると案内する');
   const guard = login.indexOf('if (!modalStillCurrent(generation)) return;');
   const fill = login.indexOf("const other = $('loginOtherMethods');");
   assert.ok(fetching < guard && guard < fill,
