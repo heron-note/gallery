@@ -2,26 +2,26 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261220-sofa1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-sofa1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-sofa1';
+} from './town-layout.js?v=20261220-wall1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261220-wall1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261220-wall1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
   furniturePlacementOk, findFurnitureSpot, doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261220-sofa1';
+} from './town-life.js?v=20261220-wall1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261220-sofa1';
+} from './avatar-catalog.js?v=20261220-wall1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261220-sofa1';
+} from './asset-manifest.js?v=20261220-wall1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261220-sofa1';
+} from './seasonal-stage.js?v=20261220-wall1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -31,7 +31,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261220-sofa1';
+const BOOT_VERSION = '20261220-wall1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -6292,7 +6292,7 @@ function buildTown(focus) {
   }
   // 簡略表示: 色だけの家・屋根・芝生・看板板 (質感生成なし)
   for (const cell of townCells) {
-    const walls = [], roofs = [], lawns = [];
+    const walls = [], roofs = [], flatRoofs = [], lawns = [];
     for (const plot of cell.plots) {
       const data = state.rooms[plot.id];
       const ext = normalizeExterior(data.exterior, plot.num);
@@ -6305,12 +6305,23 @@ function buildTown(focus) {
         ry: plot.rotY, sx: shape.width, sy: wallH, sz: shape.depth,
         color: ext.wallColor,
       });
-      roofs.push({
-        pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2,
-          wallH + shape.roofHeight / 2),
-        ry: plot.rotY, sx: shape.width + 0.5, sy: shape.roofHeight,
-        sz: shape.depth + 0.5, color: ext.roofColor,
-      });
+      if (ext.roofStyle === 'flat') {
+        // 陸屋根の簡略表示も平らにする。切妻で代用すると、詳細表示が
+        // 出るまでの間、屋上テラスとカメラの間を屋根が塞いでしまう。
+        flatRoofs.push({
+          pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2,
+            wallH + 0.18),
+          ry: plot.rotY, sx: shape.width + 0.3, sy: 0.36,
+          sz: shape.depth + 0.2, color: ext.roofColor,
+        });
+      } else {
+        roofs.push({
+          pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2,
+            wallH + shape.roofHeight / 2),
+          ry: plot.rotY, sx: shape.width + 0.5, sy: shape.roofHeight,
+          sz: shape.depth + 0.5, color: ext.roofColor,
+        });
+      }
       const lotCenterZ = (plot.lotBack - plot.lotFront) / 2;
       lawns.push({
         pos: plotWorld(plot, 0, lotCenterZ, 0.02), ry: plot.rotY,
@@ -6333,6 +6344,7 @@ function buildTown(focus) {
     addInstanced(cell.placeholder, unitBoxGeo(), white, walls);
     addInstanced(cell.placeholder, gableRoofGeo(),
       sharedMat('#ffffff', { side: THREE.DoubleSide }), roofs);
+    addInstanced(cell.placeholder, unitBoxGeo(), white, flatRoofs);
     addInstanced(cell.placeholder, unitBoxGeo(), white, lawns);
   }
 
@@ -8897,18 +8909,37 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; highlightJoyKeys(); });
 
-const PLAYER_R = 0.35;
+// キャラクターの見た目の半径。頭・髪は約0.46m、耳・腕・スカートは
+// 約0.52mまで張り出し、身長倍率で最大1.08倍になる。壁・家具・
+// 手すりには、この見た目が触れる手前で止まる。中心だけを壁面から
+// 0.35m離す旧判定では、内壁面までの距離が0.23mしかなく、体が
+// 半分めり込んで見えた。
+const AVATAR_VISUAL_R = 0.57;
+// 内壁の表示面は構造上の壁面より室内側へ0.12m出ている。
+const WALL_FACE_OFFSET = 0.12;
+const PLAYER_R = AVATAR_VISUAL_R + WALL_FACE_OFFSET;
+// 手すりの表示面は歩ける範囲の縁より少し内側にある。
+const RAILING_INSET = AVATAR_VISUAL_R + 0.13;
 function canMoveTown(to) {
   if (to.x < TOWN_BOUNDS.minX || to.x > TOWN_BOUNDS.maxX ||
       to.z < TOWN_BOUNDS.minZ || to.z > TOWN_BOUNDS.maxZ) return false;
-  if (Math.hypot(to.x - TOWN_PLAZA.x, to.z - TOWN_PLAZA.z) <
-      TOWN_PLAZA.fountainRadius) return false; // 噴水
+  // 当たり判定の帯へ入る動きだけを止める。既に帯の中・縁にいる
+  // 場合は、帯に沿う動きと外へ出る動きを通す。移動先だけを見て
+  // 帯の中を一律に拒否すると、壁際・手すり際で小さい一歩が
+  // すべて帯の中に残り、前後左右とも止まったままになる。
+  const circleBlocked = (cx, cz, radius) => {
+    const curDist = Math.hypot(player.pos.x - cx, player.pos.z - cz);
+    const toDist = Math.hypot(to.x - cx, to.z - cz);
+    return toDist < radius && toDist < curDist - 1e-6;
+  };
+  if (circleBlocked(TOWN_PLAZA.x, TOWN_PLAZA.z,
+      TOWN_PLAZA.fountainRadius)) return false; // 噴水
   for (const stall of TOWN_STALLS) {
-    if (Math.hypot(to.x - stall.x, to.z - stall.z) < 1.25) return false;
+    if (circleBlocked(stall.x, stall.z, 1.25)) return false;
   }
   if (seasonalStage === 'christmas') {
     for (const c of seasonalCollisionCircles) {
-      if (Math.hypot(to.x - c.x, to.z - c.z) < c.r + PLAYER_R) return false;
+      if (circleBlocked(c.x, c.z, c.r + AVATAR_VISUAL_R)) return false;
     }
   }
   for (const plot of TOWN_PLOTS) {
@@ -8943,13 +8974,25 @@ function canMoveTown(to) {
         Math.abs(l.x - area.cx) <= area.hw - 0.3 &&
         Math.abs(l.z - area.cz) <= area.hd - 0.3 &&
         Math.abs(player.pos.y - area.y) < 1.6) || null;
-      const balconyDoorway = areas.find((area) => area.kind === 'balcony' &&
-        Math.abs(player.pos.y - area.y) < 1.6 &&
-        (area.out.z !== 0
-          ? Math.abs(l.x - area.cx) < 0.64 &&
-            Math.abs(l.z - (area.out.z < 0 ? HOUSE_FRONT_Z : back)) < 0.55
-          : Math.abs(l.z - area.cz) < 0.64 &&
-            Math.abs(l.x - area.out.x * half) < 0.55));
+      // ベランダの出入口でも、手すりへ見た目が入る位置までは
+      // 進めない。横方向は側面手すりの手前、奥行き方向は正面
+      // 手すりの手前までだけを通す。
+      const balconyDoorway = areas.find((area) => {
+        if (area.kind !== 'balcony' ||
+            Math.abs(player.pos.y - area.y) >= 1.6) return false;
+        const lateralLimit = Math.max(0.2,
+          (area.out.z !== 0 ? area.hw : area.hd) - RAILING_INSET);
+        const outwardLimit = Math.max(0.18,
+          (area.out.z !== 0 ? area.hd : area.hw) * 2 - 0.24 -
+            RAILING_INSET);
+        const outward = area.out.z !== 0
+          ? (l.z - (area.out.z < 0 ? HOUSE_FRONT_Z : back)) * area.out.z
+          : (l.x - area.out.x * half) * area.out.x;
+        const lateral = area.out.z !== 0
+          ? Math.abs(l.x - area.cx) : Math.abs(l.z - area.cz);
+        return lateral <= lateralLimit &&
+          outward >= -0.75 && outward <= outwardLimit;
+      });
       if (balconyDoorway) return true;
       if (curArea || targetArea) {
         const area = targetArea || curArea;
@@ -8971,32 +9014,121 @@ function canMoveTown(to) {
             ((curL.x - wallX) * (l.x - wallX) <= 0 ||
               Math.abs(l.x - wallX) < PLAYER_R);
         }
-        if (curArea && targetArea && curArea === targetArea) return true;
-        if (doorway && (targetArea || curArea)) return true;
+        // 手すり際では、見た目が手すりに触れる手前で止まる。
+        // 既にその位置より外側・開口の縁にいる場合は、四辺の
+        // どれへもこれ以上深く入らない動きだけを通す。これで
+        // 手すりに沿う動きと内側へ戻る動きは止まらず、階段を
+        // 登り切った直後にも引っかからない。
+        const inFullArea = (v) => Math.abs(v.x - area.cx) <= area.hw &&
+          Math.abs(v.z - area.cz) <= area.hd;
+        const sideDepths = (v, inset) => {
+          const depths = [
+            (area.cx - area.hw + inset) - v.x,
+            v.x - (area.cx + area.hw - inset),
+            (area.cz - area.hd + inset) - v.z,
+            v.z - (area.cz + area.hd - inset),
+          ];
+          // ベランダの壁側は手すりではなく出入口。壁側へ戻る
+          // 動きを手すり判定で止めない。
+          if (area.kind === 'balcony') {
+            const wallSide = area.out.z !== 0
+              ? (area.out.z < 0 ? 3 : 2)
+              : (area.out.x < 0 ? 1 : 0);
+            depths[wallSide] = -1e9;
+          }
+          return depths;
+        };
+        const notDeeper = (inset) => {
+          const curDepths = sideDepths(curL, inset);
+          return sideDepths(l, inset).every((depth, i) =>
+            depth <= Math.max(curDepths[i], 0) + 1e-6);
+        };
+        if (curArea === area && inFullArea(l) &&
+            notDeeper(RAILING_INSET)) return true;
+        // 手すりの外側・開口の縁にいる場合も、内側へ戻る動きと
+        // 縁に沿う動きは通す。外へ深く入る動きだけを止める。
+        if (sideDepths(curL, 0).some((depth) => depth > 0) &&
+            notDeeper(0) &&
+            Math.abs(player.pos.y - area.y) < 1.9) return true;
+        if (curArea && targetArea && curArea === targetArea &&
+            notDeeper(RAILING_INSET)) return true;
+        // 出入口判定で、手すりへ見た目が入る位置まで出して
+        // しまわない。開口の中か、手すりの手前だけを通す。
+        if (doorway && (targetArea || curArea) &&
+            notDeeper(RAILING_INSET) &&
+            (area.kind !== 'terrace' || inFullArea(l) ||
+             isTerraceStairOpening(data, l))) return true;
         // 階段の途中・開口の縁では、テラス判定と階段判定の境目で
         // 止まらない。開口へ戻る／テラスへ出る動きは通す。
         if (area.kind === 'terrace' && player.stairBase !== null &&
-            l.x >= stair.xMin - 0.75 && l.x <= stair.xMax + 0.25 &&
+            l.x >= stair.xMin - 0.75 &&
+            l.x <= half - PLAYER_R + 0.04 &&
             l.z > stair.zTop - 1.0 && l.z < stair.zBottom + 0.75) return true;
         if (area.kind === 'terrace' && curArea === area &&
             isTerraceStairOpening(data, l) &&
+            l.x <= half - PLAYER_R + 0.04 &&
             Math.abs(player.pos.y - area.y) < 1.9) return true;
         return false; // 手すりの外へは出られない
       }
     }
-    if (l.z > HOUSE_FRONT_Z - 0.6 && l.z < back + 0.6 && Math.abs(l.x) < half + 0.6) {
+    if (l.z > HOUSE_FRONT_Z - PLAYER_R - 0.1 &&
+        l.z < back + PLAYER_R + 0.1 &&
+        Math.abs(l.x) < half + PLAYER_R + 0.1) {
       const floors = buildingFloors(data);
       const stair = stairGeom(shape);
-      // 上階・階段の途中では入口ドアから出られない
-      if (player.pos.y > 0.5 && Math.abs(l.z - HOUSE_FRONT_Z) < PLAYER_R) return false;
-      // 入口壁 (ドア開口 |lx|<0.8 のみ通れる)
-      if (Math.abs(l.z - HOUSE_FRONT_Z) < PLAYER_R && Math.abs(l.x) > 0.8 - PLAYER_R) return false;
-      // 側壁・奥壁
-      if (l.z > HOUSE_FRONT_Z && Math.abs(Math.abs(l.x) - half) < PLAYER_R) return false;
-      if (l.z > back - PLAYER_R && Math.abs(l.x) < half + 0.4) return false;
+      const curL = plotLocal(plot, player.pos);
+      // 壁の判定帯では、帯へ深く入る動きと壁面を越える動きだけを
+      // 止める。既に壁際・判定帯の中にいる場合は、壁に沿う動きと
+      // 室内へ戻る動きを通す。階段は右壁沿いにあり、登り切った
+      // 直後に壁際へ寄ると、従来は前後左右の小さい一歩まで
+      // すべて判定帯の中に残って移動できなくなっていた。
+      const bandBlocked = (curDepth, toDepth, curIn, toIn) =>
+        toIn && toDepth > 1e-6 &&
+        (!curIn || toDepth > curDepth + 1e-6);
+      // 入口壁 (ドア開口のみ通れる)。ドア枠の内側は中心から
+      // ±0.78mで、見た目が枠に触れる手前までしか寄れない。
+      // 上階・階段の途中ではドア開口からも出られない。
+      {
+        const doorCenterLimit = 0.78 - AVATAR_VISUAL_R;
+        const curDepth = PLAYER_R - Math.abs(curL.z - HOUSE_FRONT_Z);
+        const toDepth = PLAYER_R - Math.abs(l.z - HOUSE_FRONT_Z);
+        const curIn = curDepth > 0 &&
+          (player.pos.y > 0.5 || Math.abs(curL.x) > doorCenterLimit);
+        const toIn = toDepth > 0 &&
+          (player.pos.y > 0.5 || Math.abs(l.x) > doorCenterLimit);
+        if (bandBlocked(curDepth, toDepth, curIn, toIn)) return false;
+        const crossesFront = (curL.z - HOUSE_FRONT_Z) *
+          (l.z - HOUSE_FRONT_Z) < 0;
+        if (crossesFront &&
+            (player.pos.y > 0.5 || Math.abs(l.x) > doorCenterLimit)) {
+          return false;
+        }
+      }
+      // 側壁
+      {
+        const curDepth = PLAYER_R - Math.abs(Math.abs(curL.x) - half);
+        const toDepth = PLAYER_R - Math.abs(Math.abs(l.x) - half);
+        const curIn = curL.z > HOUSE_FRONT_Z && curL.z < back;
+        const toIn = l.z > HOUSE_FRONT_Z && l.z < back;
+        if (bandBlocked(curDepth, toDepth, curIn, toIn)) return false;
+        const crossesSide = (Math.abs(curL.x) - half) *
+          (Math.abs(l.x) - half) < 0;
+        if (crossesSide && l.z > HOUSE_FRONT_Z && l.z < back) return false;
+      }
+      // 奥壁。室内側・外側とも、見た目が壁に触れる手前で止まる。
+      // 壁に沿う／壁から離れる動きは通し、奥壁は越えられない。
+      {
+        const curDepth = PLAYER_R - Math.abs(curL.z - back);
+        const toDepth = PLAYER_R - Math.abs(l.z - back);
+        const curIn = curL.z > HOUSE_FRONT_Z &&
+          Math.abs(curL.x) < half + 0.4;
+        const toIn = l.z > HOUSE_FRONT_Z && Math.abs(l.x) < half + 0.4;
+        if (bandBlocked(curDepth, toDepth, curIn, toIn)) return false;
+        const crossesBack = (curL.z - back) * (l.z - back) < 0;
+        if (crossesBack && Math.abs(l.x) < half + 0.4) return false;
+      }
       // 家具 (いる階のものだけ。階段の途中では判定しない)
       const onFloor = clamp(player.buildingFloor || 1, 1, floors);
-      const curL = plotLocal(plot, player.pos);
       const hasStair = floors > 1 ||
         outdoorAreasOf(data, plot).some((a) => a.kind === 'terrace');
       const inStairLane = (v) => hasStair && v.x >= stair.xMin - 0.3 &&
@@ -9006,8 +9138,14 @@ function canMoveTown(to) {
       if (!onStair && !inStairLane(l) && l.z > HOUSE_FRONT_Z && l.z < back) {
         for (const fp of furnitureFootprints(
           floorDataOf(data, onFloor), data, shape)) {
-          if (Math.abs(l.x - fp.x) < fp.w / 2 + PLAYER_R - 0.08 &&
-              Math.abs(l.z - fp.z) < fp.d / 2 + PLAYER_R - 0.08) return false;
+          const depthOf = (v) => Math.min(
+            fp.w / 2 + AVATAR_VISUAL_R - Math.abs(v.x - fp.x),
+            fp.d / 2 + AVATAR_VISUAL_R - Math.abs(v.z - fp.z));
+          const curDepth = depthOf(curL);
+          const toDepth = depthOf(l);
+          // 家具の判定帯の中でも、沿う／外へ出る動きは通す。
+          if (toDepth > 1e-6 &&
+              (curDepth <= 0 || toDepth > curDepth + 1e-6)) return false;
         }
       }
       // 階段帯へは上端・下端の踊り場から入る。途中では手すりを
@@ -9020,8 +9158,17 @@ function canMoveTown(to) {
             inStairLane(curL) !== inStairLane(l) && middle(curL) && middle(l)) {
           return false;
         }
-        if (player.stairBase !== null && middle(l) &&
-            l.x < stair.xMin + 0.3 && l.x < curL.x - 0.001) return false;
+        // 階段手すりにも、見た目が触れる手前で止まる。手すりに
+        // 沿う動きと、階段中央へ戻る動きは止めない。
+        if (middle(l)) {
+          const railX = stair.xMin + 0.04;
+          const side = curL.x >= railX ? 1 : -1;
+          const depthOf = (v) =>
+            AVATAR_VISUAL_R - side * (v.x - railX);
+          const curDepth = depthOf(curL);
+          const toDepth = depthOf(l);
+          if (toDepth > 1e-6 && toDepth > curDepth + 1e-6) return false;
+        }
       }
     }
   }
@@ -9061,6 +9208,7 @@ function updatePlayerHeight() {
     player.pos.y = inside.area.y;
     return;
   }
+  const wasTerrace = player.outdoorArea === 'terrace';
   player.outdoorArea = '';
   const data = state.rooms[inside.plot.id];
   const floors = buildingFloors(data);
@@ -9069,6 +9217,19 @@ function updatePlayerHeight() {
   const l = inside.local;
   const terrace = outdoorAreasOf(data, inside.plot)
     .find((area) => area.kind === 'terrace') || null;
+  // テラス端をわずかに越えた位置でも、開口へ戻るまではテラスの
+  // 高さを保つ。判定範囲の外へ出た瞬間に2Fの高さへ落とさない。
+  if (terrace && wasTerrace &&
+      Math.abs(player.pos.y - terrace.y) < 0.5 &&
+      !isTerraceStairOpening(data, l) &&
+      Math.abs(l.x) <= shape.width / 2 &&
+      l.z > HOUSE_FRONT_Z && l.z < HOUSE_FRONT_Z + shape.depth) {
+    player.outdoorArea = 'terrace';
+    player.buildingFloor = floors;
+    player.stairBase = null;
+    player.pos.y = terrace.y;
+    return;
+  }
   const flights = [];
   for (let f = 1; f < floors; f++) {
     flights.push({ base: f, baseY: floorBaseY(shape, f),
@@ -9140,10 +9301,21 @@ function tryMove(delta) {
   for (let i = 0; i < steps; i++) {
     const next = player.pos.clone().add(step);
     if (canMove(player.pos, next)) { player.pos.copy(next); moved = true; continue; }
-    const nx = player.pos.clone(); nx.x += step.x;
-    if (canMove(player.pos, nx)) { player.pos.copy(nx); moved = true; continue; }
-    const nz = player.pos.clone(); nz.z += step.z;
-    if (canMove(player.pos, nz)) { player.pos.copy(nz); moved = true; continue; }
+    // 斜め移動が壁・手すりに当たったら、大きい方の成分を先に
+    // 滑らせる。階段を斜めに登るときに小さい横成分だけが進むと、
+    // 階段の横へ出て床の高さへ落ちてしまう。
+    const axisSteps = Math.abs(step.z) >= Math.abs(step.x)
+      ? [new THREE.Vector3(0, 0, step.z), new THREE.Vector3(step.x, 0, 0)]
+      : [new THREE.Vector3(step.x, 0, 0), new THREE.Vector3(0, 0, step.z)];
+    let slid = false;
+    for (const axisStep of axisSteps) {
+      if (axisStep.lengthSq() < 1e-12) continue;
+      const candidate = player.pos.clone().add(axisStep);
+      if (canMove(player.pos, candidate)) {
+        player.pos.copy(candidate); moved = true; slid = true; break;
+      }
+    }
+    if (slid) continue;
     // テラス／ベランダの端では、斜め移動を端に沿う動きへ変えて
     // 引っかかったまま止まらないようにする。
     const inside = townPlotInside(player.pos);
@@ -9151,8 +9323,10 @@ function tryMove(delta) {
       const a = inside.area;
       const nl = plotLocal(inside.plot, next);
       const clampedLocal = {
-        x: clamp(nl.x, a.cx - a.hw + 0.3, a.cx + a.hw - 0.3),
-        z: clamp(nl.z, a.cz - a.hd + 0.3, a.cz + a.hd - 0.3),
+        x: clamp(nl.x, a.cx - a.hw + RAILING_INSET,
+          a.cx + a.hw - RAILING_INSET),
+        z: clamp(nl.z, a.cz - a.hd + RAILING_INSET,
+          a.cz + a.hd - RAILING_INSET),
       };
       const clamped = plotWorld(inside.plot, clampedLocal.x, clampedLocal.z,
         player.pos.y);
@@ -9568,12 +9742,8 @@ function updateCameraView() {
       const shape = inside.shape;
       const data = state.rooms[inside.plot.id];
       const floors = buildingFloors(data);
-      const stair = stairGeom(shape);
       const terrace = outdoorAreasOf(data, inside.plot)
         .find((area) => area.kind === 'terrace') || null;
-      const inOpening = (l) => l.x >= stair.xMin - 0.05 &&
-        l.x <= stair.xMax + 0.05 && l.z > stair.zTop - 0.05 &&
-        l.z < stair.zBottom + 0.35;
       const valid = (pos) => {
         const l = plotLocal(inside.plot, pos);
         if (inside.area) {
@@ -9594,67 +9764,106 @@ function updateCameraView() {
               : Math.abs(l.z - a.cz) < 0.5 &&
                 Math.abs(Math.abs(l.x) - shape.width / 2) < 0.7;
           }
-          const mx = Math.min(1.35, a.hw * 0.38);
-          const mz = Math.min(1.35, a.hd * 0.38);
-          return Math.abs(l.x - a.cx) <= a.hw - mx &&
-            Math.abs(l.z - a.cz) <= a.hd - mz;
+          // テラスでは手すりの少し内側までカメラを置ける。内側へ
+          // 大きく寄せると、階段を登り切った右端のキャラクターから
+          // カメラ候補までの線がすべて無効になり、天井下へ残る。
+          return Math.abs(l.x - a.cx) <= a.hw - 0.3 &&
+            Math.abs(l.z - a.cz) <= a.hd - 0.3;
         }
         if (Math.abs(l.x) > shape.width / 2 - 0.45) return false;
         if (l.z < HOUSE_FRONT_Z + 0.45 ||
             l.z > HOUSE_FRONT_Z + shape.depth - 0.45) return false;
         if (pos.y < player.pos.y + 0.32 ||
             pos.y > player.pos.y + 2.62) return false;
-        // 階の境目の床・天井は、階段開口以外では越えない。
-        // 境目の向こう側へ抜けた位置も不可にし、カメラだけ
-        // 天井・床スラブの外へ出て画面が塞がれないようにする。
+        // 階の境目の床・天井は越えない。階段開口の中でも、頭が
+        // 上階側へ出たらカメラも上階側へ移し、頭が下階側なら
+        // カメラも下階側に置く。開口の中だけ反対側を許すと、
+        // 登り切った直後にカメラが天井下へ取り残されて、
+        // 天井だけを見る状態になる。
         for (let f = 2; f <= floors; f++) {
           const boundary = floorBaseY(shape, f);
-          if (!inOpening(l) &&
-              ((headPos.y < boundary && pos.y > boundary - 0.18) ||
-               (headPos.y >= boundary && pos.y < boundary + 0.18))) return false;
+          if ((headPos.y < boundary && pos.y > boundary - 0.28) ||
+              (headPos.y >= boundary && pos.y < boundary + 0.28)) {
+            return false;
+          }
         }
         const totalH = floorBaseY(shape, floors) +
           floorHeightOf(shape, floors);
         if (terrace) {
-          if (!inOpening(l) &&
-              ((headPos.y < terrace.y && pos.y > terrace.y - 0.18) ||
-               (headPos.y >= terrace.y && pos.y < terrace.y + 0.18))) return false;
+          if ((headPos.y < terrace.y && pos.y > terrace.y - 0.28) ||
+              (headPos.y >= terrace.y && pos.y < terrace.y + 0.28)) {
+            return false;
+          }
         } else if (pos.y > totalH - 0.24) return false;
         return true;
       };
-      if (!valid(desired)) {
+      // 頭そのものが壁際・手すり際・開口縁にあると、頭から
+      // カメラ候補へ引いた線の最初の点まで無効になり、候補が
+      // 全滅してカメラが頭の位置や天井下へ残る。候補探しの
+      // 起点だけを壁・手すりの内側へ寄せ、視線は実際の頭へ向ける。
+      const headLocal = plotLocal(inside.plot, headPos);
+      const anchorLocal = { x: headLocal.x, z: headLocal.z };
+      if (inside.area && inside.area.kind === 'terrace') {
+        const a = inside.area;
+        anchorLocal.x = clamp(anchorLocal.x, a.cx - a.hw + 0.3,
+          a.cx + a.hw - 0.3);
+        anchorLocal.z = clamp(anchorLocal.z, a.cz - a.hd + 0.3,
+          a.cz + a.hd - 0.3);
+      } else if (!inside.area) {
+        anchorLocal.x = clamp(anchorLocal.x,
+          -shape.width / 2 + 0.45, shape.width / 2 - 0.45);
+        anchorLocal.z = clamp(anchorLocal.z, HOUSE_FRONT_Z + 0.45,
+          HOUSE_FRONT_Z + shape.depth - 0.45);
+      }
+      let anchorY = headPos.y;
+      if (!inside.area) {
+        const boundaries = [];
+        for (let f = 2; f <= floors; f++) boundaries.push(floorBaseY(shape, f));
+        if (terrace) boundaries.push(terrace.y);
+        for (const boundary of boundaries) {
+          anchorY = headPos.y >= boundary
+            ? Math.max(anchorY, boundary + 0.35)
+            : Math.min(anchorY, boundary - 0.35);
+        }
+      }
+      const anchor = plotWorld(inside.plot, anchorLocal.x, anchorLocal.z,
+        anchorY);
+      const segmentValid = (pos) => {
+        for (let i = 1; i <= 8; i++) {
+          if (!valid(anchor.clone().lerp(pos, i / 8))) return false;
+        }
+        return true;
+      };
+      if (!valid(desired) || !segmentValid(desired)) {
         // ただ距離を詰めると頭で画面が埋まる。壁・天井・手すりの
         // 内側で、希望方向にいちばん近い位置へカメラを滑らせる。
         const cacheKey = [Math.round(headPos.x * 5), Math.round(headPos.y * 5),
           Math.round(headPos.z * 5), Math.round(camYaw * 10),
           Math.round(camPitch * 10), Math.round(camDist * 2),
-          player.outdoorArea || '', player.buildingFloor].join(':');
+          player.outdoorArea || '', player.buildingFloor,
+          player.stairBase ?? ''].join(':');
         if (cameraSlideCache && cameraSlideCache.key === cacheKey) {
           camera.position.copy(headPos).add(cameraSlideCache.offset);
-          if (valid(camera.position)) {
+          if (valid(camera.position) && segmentValid(camera.position)) {
             camera.lookAt(headPos.x, headPos.y - 0.12, headPos.z);
             return;
           }
         }
-        const segmentValid = (pos) => {
-          for (let i = 1; i <= 6; i++) {
-            if (!valid(headPos.clone().lerp(pos, i / 6))) return false;
-          }
-          return true;
-        };
         const desiredDir = desired.clone().sub(headPos).normalize();
         let best = null;
-        for (const radius of [camDist, 3.0, 2.2, 1.6]) {
+        for (const radius of [camDist, 3.0, 2.2, 1.6, 1.15]) {
           if (radius > camDist + 0.01) continue;
-          for (let i = 0; i < 36; i++) {
-            const ang = i / 36 * Math.PI * 2;
-            for (const dy of [desired.y - headPos.y, 0.35]) {
-              const horiz = Math.sqrt(Math.max(0.2, radius * radius - dy * dy));
-              const pos = headPos.clone().add(new THREE.Vector3(
+          for (let i = 0; i < 48; i++) {
+            const ang = i / 48 * Math.PI * 2;
+            for (const dy of [desired.y - headPos.y, 0.35, 0.85, 1.2, -0.2]) {
+              if (Math.abs(dy) >= radius) continue;
+              const horiz = Math.sqrt(Math.max(0.04, radius * radius - dy * dy));
+              const pos = anchor.clone().add(new THREE.Vector3(
                 Math.sin(ang) * horiz, dy, Math.cos(ang) * horiz));
               if (!valid(pos) || !segmentValid(pos)) continue;
               const dir = pos.clone().sub(headPos).normalize();
-              const score = dir.dot(desiredDir) * 2 + radius / Math.max(1, camDist);
+              const score = dir.dot(desiredDir) * 2 +
+                radius / Math.max(1, camDist);
               if (!best || score > best.score) best = { pos, score };
             }
           }
@@ -9665,13 +9874,15 @@ function updateCameraView() {
             offset: best.pos.clone().sub(headPos) };
           camera.position.copy(best.pos);
         } else {
+          // 候補が無い場合も頭の中や天井下へ置かず、内側へ寄せた
+          // 起点から希望方向へ、壁・天井を越えない範囲で置く。
           let lo = 0, hi = 1;
           for (let i = 0; i < 28; i++) {
             const mid = (lo + hi) / 2;
-            const pos = headPos.clone().lerp(desired, mid);
+            const pos = anchor.clone().lerp(desired, mid);
             if (valid(pos)) lo = mid; else hi = mid;
           }
-          camera.position.copy(headPos.clone().lerp(desired, lo));
+          camera.position.copy(anchor.clone().lerp(desired, lo));
         }
       }
     }
