@@ -238,9 +238,9 @@ for (const needle of [
   'exhibitFrameInScene(frameState)',
 ]) assert.ok(app.includes(needle), needle);
 const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
-assert.match(css, /#loadChip\{[^}]*top:calc\(168px/);
+assert.match(css, /#loadChip\{[^}]*top:calc\(220px/);
 assert.doesNotMatch(css, /#loadChip\{[^}]*bottom:/);
-assert.match(css, /@media \(max-width:640px\)\{\n  #loadChip\{top:calc\(162px/);
+assert.match(css, /@media \(max-width:640px\)\{\n  #loadChip\{top:calc\(208px/);
 
 // クリスマスステージの常時雪: どの時刻でも表示・量・見た目が雪で一致し、
 // 通常ステージでは通常天候へ戻る。
@@ -282,6 +282,6 @@ for (const needle of [
   '手すりの外へは出られない',
   'ceilingOpening: f < floors ||',
 ]) assert.ok(app.includes(needle), needle); // cafe furniture variants terrace
-assert.ok(css.includes('#toast{position:fixed;left:50%;top:calc(232px + env(safe-area-inset-top));transform:translateX(-50%);z-index:60;'),
+assert.ok(css.includes('#toast{position:fixed;left:50%;top:calc(256px + env(safe-area-inset-top));transform:translateX(-50%);z-index:60;'),
   'toast above modal');
 console.log('load-context/weather checks ok'); // forced snow / load scope
