@@ -80,6 +80,14 @@ assert.ok(app.includes('if (!OUTDOOR_BGM_ENABLED || inRoom) { stopBgm(); return;
 assert.ok(!app.includes('順番に流れ'), '案内文に屋外再生を書かない');
 assert.ok(app.includes("loc.kind === 'room' && panelData.bgm.title"),
   '曲名表示も家の中だけ');
+// 曲コントロールは左上のメニュー／設定ボタンの下。ジョイスティックや
+// チャット・エモボタンのある下部には置かない。
+assert.ok(css.includes('#nowPlaying{position:fixed;left:10px;top:calc(168px'),
+  '曲コントロールはメニュー下');
+assert.ok(css.includes('#nowPlaying{left:10px;right:auto;top:calc(156px'),
+  'スマホでも曲コントロールはメニュー下');
+assert.ok(!/#nowPlaying\{[^}]*bottom:/.test(css),
+  '曲コントロールを下部へ置かない');
 
 
 // 展示室ビル自体が無い (街・家・屋台・中央公園だけ)

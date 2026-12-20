@@ -27,9 +27,11 @@ button{touch-action:manipulation}
 #minimap{position:fixed;top:calc(64px + env(safe-area-inset-top));right:8px;z-index:15;width:132px;height:132px;
   border-radius:50%;background:rgba(255,251,243,.75);border:1px solid rgba(255,255,255,.35);box-shadow:var(--shadow)}
 
-/* now playing */
-#nowPlaying{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(60px + env(safe-area-inset-bottom));z-index:18;
-  display:flex;align-items:center;gap:8px;max-width:min(92vw,560px);padding:6px 10px 6px 6px;
+/* now playing: 左上のメニュー／設定ボタンの下。ジョイスティックや
+   チャット・エモボタンには被せない。 */
+#nowPlaying{position:fixed;left:10px;top:calc(168px + env(safe-area-inset-top));z-index:18;
+  display:flex;align-items:center;gap:8px;
+  max-width:min(360px,calc(100vw - 160px));padding:6px 10px 6px 6px;
   background:var(--paper);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shadow)}
 .np-btn{border:0;border-radius:999px;background:var(--accent);color:#fff;min-width:34px;height:34px;padding:0 10px;cursor:pointer;font-weight:700}
 .np-jump{background:var(--accent2);white-space:nowrap}
@@ -141,7 +143,7 @@ button{touch-action:manipulation}
   #placeActions{top:calc(110px + env(safe-area-inset-top))}
 }
 
-#toast{position:fixed;left:50%;top:calc(232px + env(safe-area-inset-top));transform:translateX(-50%);z-index:60;
+#toast{position:fixed;left:50%;top:calc(256px + env(safe-area-inset-top));transform:translateX(-50%);z-index:60;
   max-width:92vw;padding:9px 14px;background:rgba(43,36,56,.92);color:#fff;border-radius:999px;font-size:13px;box-shadow:var(--shadow)}
 
 /* modal */
@@ -169,13 +171,13 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 .exhibit-video{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden}
 .exhibit-video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 
-/* phones: 下部はチャット(左)とBGMバー(右)を分離し、重ねない。
-   中央寄せ+92vwだとBGMバーの左端(停止ボタン)がチャットボタンの下に隠れる */
+/* phones: 曲コントロールは左上のメニュー／設定ボタンの下に置き、
+   下部のジョイスティック・チャット・エモボタンと分離する。 */
 @media (max-width:640px), (max-height:480px) and (orientation:landscape){
   #btnChatFab{width:44px;padding:0;justify-content:center}
   #btnChatFab span{display:none}
-  #nowPlaying{left:auto;right:8px;transform:none;z-index:19;
-    max-width:calc(100vw - 68px)}
+  #nowPlaying{left:10px;right:auto;top:calc(156px + env(safe-area-inset-top));z-index:19;
+    max-width:calc(100vw - 128px)}
   #npPlay{flex:0 0 auto}
   .np-jump{padding:0 8px;font-size:12px}
 }
@@ -190,7 +192,7 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
   #volume{display:none}
   #minimap{width:88px;height:88px;top:calc(60px + env(safe-area-inset-top))}
   #chatPanel{width:min(268px,calc(100vw - 32px));bottom:calc(190px + env(safe-area-inset-bottom))}
-  #toast{top:calc(232px + env(safe-area-inset-top))}
+  #toast{top:calc(244px + env(safe-area-inset-top))}
   .panel-body{max-height:34vh}
   .avatar-layout{grid-template-columns:1fr}
   .avatar-preview-wrap{top:-14px;margin:-14px -16px 0;padding:10px 16px 4px;
@@ -201,6 +203,7 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 }
 /* landscape phones: keep panels short, joystick reachable */
 @media (max-height:480px) and (orientation:landscape){
+  #nowPlaying{max-width:calc(100vw - 160px)}
   #minimap{width:76px;height:76px;top:calc(60px + env(safe-area-inset-top))}
   .panel-body{max-height:38vh}
   #chatLog{height:80px}
@@ -372,19 +375,22 @@ body.recording-hide #btnSeat{display:none !important}
 
 /* 順次ロード表示: 操作できるようになった後は小さなチップだけ出す。
    キャラに被せないよう画面上部へ置き、上部ボタン・現在地・メニュー・
-   ミニマップ・時刻天気表示のどれとも重ならない高さにする。 */
-#loadChip{position:fixed;left:50%;transform:translateX(-50%);
-  top:calc(168px + env(safe-area-inset-top));z-index:19;
-  max-width:min(92vw,560px);overflow:hidden;text-overflow:ellipsis;
+   曲コントロール・ミニマップ・時刻天気表示のどれとも重ならない
+   高さにする。 */
+#loadChip{position:fixed;left:10px;
+  top:calc(220px + env(safe-area-inset-top));z-index:19;
+  max-width:min(560px,calc(100vw - 160px));
+  overflow:hidden;text-overflow:ellipsis;
   padding:6px 14px;border-radius:999px;background:rgba(20,24,44,.62);color:#fff;
   font-size:12px;font-weight:700;pointer-events:none;white-space:nowrap;
   box-shadow:var(--shadow)}
 @media (max-width:640px){
-  #loadChip{top:calc(162px + env(safe-area-inset-top));
-    max-width:calc(100vw - 24px);font-size:11.5px;padding:5px 12px}
+  #loadChip{top:calc(208px + env(safe-area-inset-top));
+    max-width:calc(100vw - 148px);font-size:11.5px;padding:5px 12px}
 }
 @media (max-height:480px) and (orientation:landscape){
-  #loadChip{top:calc(154px + env(safe-area-inset-top))}
+  #loadChip{top:calc(208px + env(safe-area-inset-top));
+    max-width:calc(100vw - 160px)}
 }
 #loadChip.hidden{display:none}
 body.recording-hide #loadChip{display:none !important}
