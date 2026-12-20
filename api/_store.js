@@ -1290,6 +1290,11 @@ class NeonStore {
       moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.cam_yaw,
       camDist: targetRow.cam_dist, firstPerson: targetRow.first_person,
       touring: targetRow.touring,
+      emote: targetRow.emote_id ? {
+        id: targetRow.emote_id,
+        startedAt: Number(targetRow.emote_started_at) || 0,
+        seatId: targetRow.seat_id || null,
+      } : null,
     };
     const peers = await sql`
       SELECT session_id, name, avatar, floor, x, z, yaw, moving,
@@ -1915,7 +1920,7 @@ class MemoryStore {
       zone: targetRow.zone || '', yaw: targetRow.yaw,
       moving: targetRow.moving, pitch: targetRow.pitch, camYaw: targetRow.camYaw,
       camDist: targetRow.camDist, firstPerson: targetRow.firstPerson,
-      touring: targetRow.touring,
+      touring: targetRow.touring, emote: targetRow.emote || null,
     };
     const visible = [...this.presence.values()]
       .filter((pp) => now - pp.updatedAt <= PRESENCE_VISIBLE_SEC * 1000);

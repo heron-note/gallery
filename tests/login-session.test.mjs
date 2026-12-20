@@ -37,6 +37,12 @@ function segment(start, end) {
   assert.ok(load.includes("db.status === 'stale'"));
   assert.ok(!load.includes('await putDbProfile('),
     'プロフィール補完・移行の保存で起動完了を待たせない');
+  assert.ok(load.indexOf('setAuthUser(null);') <
+    load.indexOf('pendingFollowToken = db.followToken;'),
+    '起動時の追従予約を認証クリアで消さない');
+  const poll = segment('async function pollMulti() {', 'function queueMultiChat');
+  assert.ok(poll.includes('pendingFollowToken && !followMode.active'),
+    '追従突入直前にゲスト在室しない');
 }
 
 // プロフィール取得・保存、家保存、認証APIは開始時のセッションで判定する
@@ -251,6 +257,23 @@ function segment(start, end) {
   assert.ok(target.indexOf('refreshPlayerAvatar();') <
     target.indexOf('presentSwitchGate(gate);'),
     '追従中の姿は作り直してから提示する');
+
+  // 追従側のローカルキャラは出さず、操作側本人だけを1体表示する。
+  assert.ok(app.includes('return !followMode.active && !player.firstPerson;'),
+    '追従中はローカルキャラを表示しない');
+  assert.ok(enter.includes('syncPlayerAvatarVisibility();'),
+    '追従突入と同時にローカルキャラを消す');
+  assert.ok(target.includes('syncPlayerAvatarVisibility();') &&
+    target.includes('upsertRemoteUser({') &&
+    target.includes('sessionId: target.sessionId'),
+    '操作側本人だけを1体表示する');
+  assert.ok(exit.includes('clearFollowTargetAvatar();') &&
+    exit.includes('syncPlayerAvatarVisibility();'),
+    '追従終了で操作側表示を消し通常キャラへ戻す');
+  const remote = segment('function updateRemoteUsers(dt, t) {',
+    'let multiFollowers');
+  assert.ok(remote.includes('isFollowTarget && player.firstPerson'),
+    '操作側が一人称ならその1体も出さない');
 
   // 認証失効でゲストへ戻る場合も提示まで止める
   const invalid = segment(
