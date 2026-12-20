@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261221-follow1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-follow1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-follow1';
+} from './town-layout.js?v=20261221-floor1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-floor1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-floor1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261221-follow1';
+} from './town-life.js?v=20261221-floor1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261221-follow1';
+} from './avatar-catalog.js?v=20261221-floor1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261221-follow1';
+} from './asset-manifest.js?v=20261221-floor1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261221-follow1';
+} from './seasonal-stage.js?v=20261221-floor1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261221-follow1';
+const BOOT_VERSION = '20261221-floor1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -4727,8 +4727,13 @@ const BUILDING_ANCHORS = {
 const shape = (geo, at, scale, colorRole, extra) =>
   Object.assign({ geo, at, scale, colorRole }, extra || {});
 const PART_CATALOG = {
+  // 土台は外周だけ。実際の寸法は expandBuildingParts が家の
+  // 間口・奥行きから決める (全面板だと室内床を覆ってしまう)。
   foundation: { label: '土台', shapes: [
-    shape('box', [0, 0.09, 0], [7.5, 0.18, 8.5], 'fixed', { color: '#e8dcc8' })] },
+    shape('box', [0, 0.09, -4.1], [7.5, 0.18, 0.3], 'fixed', { color: '#e8dcc8' }),
+    shape('box', [0, 0.09, 4.1], [7.5, 0.18, 0.3], 'fixed', { color: '#e8dcc8' }),
+    shape('box', [-3.6, 0.09, 0], [0.3, 0.18, 7.9], 'fixed', { color: '#e8dcc8' }),
+    shape('box', [3.6, 0.09, 0], [0.3, 0.18, 7.9], 'fixed', { color: '#e8dcc8' })] },
   step: { label: '玄関ステップ', shapes: [
     shape('box', [0, 0.07, HOUSE_FRONT_Z - 0.45], [2.2, 0.14, 0.9], 'fixed', { color: '#d9c8ae' })] },
   wall: { label: '壁', shapes: [
@@ -5437,6 +5442,32 @@ function expandBuildingParts(plot, data, geoItems) {
       : rawP;
     const def = PART_CATALOG[p.part];
     if (!def) continue; // 未知部品は無視 (建物自体は表示される)
+    if (p.part === 'foundation') {
+      // 土台は外周だけにする。全面の板にすると上面 (y=0.18) が
+      // 室内床・ラグ・足元を覆い、床材の質感が見えなくなる。
+      // 保存済み部品の位置・倍率によらず現在の家の寸法へ揃える。
+      const shape = ext.shape;
+      const half = shape.width / 2;
+      const front = HOUSE_FRONT_Z, back = front + shape.depth;
+      const centerZ = front + shape.depth / 2;
+      const key = 'box|stone';
+      if (!geoItems.has(key)) geoItems.set(key, []);
+      const strips = [
+        // [中心x, 中心z, 幅, 奥行き] 内側の縁は壁の内側へ出さない
+        [0, front - 0.1, shape.width + 0.5, 0.3],
+        [0, back + 0.1, shape.width + 0.5, 0.3],
+        [-half - 0.1, centerZ, 0.3, shape.depth - 0.1],
+        [half + 0.1, centerZ, 0.3, shape.depth - 0.1],
+      ];
+      for (const [lx, lz, sx, sz] of strips) {
+        geoItems.get(key).push({
+          pos: plotWorld(plot, lx, lz, 0.09),
+          ry: plot.rotY, order: 'YXZ',
+          sx, sy: 0.18, sz, color: '#e8dcc8',
+        });
+      }
+      continue;
+    }
     const shapes = (def.variants && def.variants[p.variant]) ||
       def.shapes ||
       (def.variants && def.variants[def.defaultVariant]) || [];
@@ -6478,8 +6509,11 @@ function buildTown(focus) {
         });
       }
       const lotCenterZ = (plot.lotBack - plot.lotFront) / 2;
+      // 簡略表示の芝生は敷地全体を覆う箱なので、上面を室内床
+      // (y=0.01) より下へ置く。上へ出すと、詳細表示が出る前に
+      // 室内へ入ったとき床材の質感を緑一色で覆ってしまう。
       lawns.push({
-        pos: plotWorld(plot, 0, lotCenterZ, 0.02), ry: plot.rotY,
+        pos: plotWorld(plot, 0, lotCenterZ, -0.015), ry: plot.rotY,
         sx: plot.lotWidth - 0.1, sy: 0.04, sz: plot.lotDepth - 0.1,
         color: data.occupied ? '#8fbf74' : '#a8c496',
       });
@@ -6698,7 +6732,9 @@ function* buildTownCell(cell) {
       surfMat('grass', data.occupied ? '#eef5e2' : '#f4f2e8',
         plot.lotWidth, plot.lotDepth));
     lawn.rotation.x = -Math.PI / 2;
-    lawn.position.copy(plotWorld(plot, 0, lotCenterZ, 0.006));
+    // 室内床 (y=0.01) との間隔を確保し、床材が芝生に隠れたり
+    // ちらついたりしないようにする。
+    lawn.position.copy(plotWorld(plot, 0, lotCenterZ, 0.002));
     lawn.receiveShadow = true;
     dg.add(lawn);
     yield;

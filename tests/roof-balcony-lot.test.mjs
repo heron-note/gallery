@@ -284,5 +284,17 @@ assert.ok(app.includes('const railX = stair.xMin + 0.08;'),
 assert.ok(app.includes('雪だるまは枝の腕の先'),
   '雪だるまの腕まで判定に入れる');
 
+// 室内床の質感を覆わない: 簡略表示の芝生の上面と詳細表示の
+// 芝生は室内床 (y=0.01) より下に置き、土台は全面板ではなく
+// 外周だけにする (全面板の上面 y=0.18 が床・足元を覆っていた)。
+assert.ok(app.includes('pos: plotWorld(plot, 0, lotCenterZ, -0.015)'),
+  '簡略表示の芝生の上面が室内床より下にある');
+assert.ok(app.includes('lawn.position.copy(plotWorld(plot, 0, lotCenterZ, 0.002))'),
+  '詳細表示の芝生が室内床より下にある');
+assert.ok(app.includes('土台は外周だけにする'),
+  '土台が室内床を覆わない');
+assert.ok(!app.includes("[7.5, 0.18, 8.5]"),
+  '土台の全面板が残っていない');
+
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');
