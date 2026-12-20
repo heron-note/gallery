@@ -231,12 +231,16 @@ assert.ok(app.includes(
   '内壁面の張り出し分も離れる');
 assert.ok(app.includes('見た目が触れる手前で止まる'),
   '壁へ入る位置まで移動できない');
-assert.ok(app.includes('fp.w / 2 + AVATAR_VISUAL_R'),
+assert.ok(app.includes('fp.w / 2 + visualR'),
   '家具際でも見た目が触れる手前で止まる');
+assert.ok(app.includes('丸テーブルは直径1.56m'),
+  '丸テーブルの天板まで判定に入れる');
 assert.ok(app.includes('階段手すりにも、見た目が触れる手前で止まる'),
   '階段手すり際でもめり込まない');
-assert.ok(app.includes('const doorCenterLimit = 0.78 - AVATAR_VISUAL_R;'),
+assert.ok(app.includes('const doorMaxX = singleDoor ? 0.46 : 0.78 - AVATAR_VISUAL_R;'),
   'ドア枠にも見た目が入らない');
+assert.ok(app.includes('単開きは固定袖壁があり、開口はx=-0.13..0.79'),
+  '単開きドアは開口側へ中心範囲を寄せる');
 assert.ok(app.includes('斜め移動が壁・手すりに当たったら、大きい方の成分を先に'),
   '斜め登坂で階段の横へ出ない');
 assert.ok(app.includes('出入口判定で、手すりへ見た目が入る位置まで出して'),
@@ -251,6 +255,30 @@ assert.ok(app.includes('候補探しの\n      // 起点だけを壁・手すり
   '壁際でもカメラ候補が全滅しない');
 assert.ok(app.includes('陸屋根の簡略表示も平らにする'),
   '簡略表示の屋根がテラスを塞がない');
+
+// 室内壁以外の同型点検: 噴水・屋台・木・街灯・ベンチ・花壇・
+// 生垣・門柱・玄関まわり・テラス家具なども、見た目が触れる
+// 手前で止まり、沿う／戻る動きは止まらない。
+assert.ok(app.includes('function avatarVisualR()'),
+  'ツインテール・帽子等の張り出しでも止まる');
+assert.ok(app.includes("cfg.hairStyle === 'twin'"),
+  '幅の広い髪型の半径を使う');
+assert.ok(app.includes('circleBlocked(TOWN_PLAZA.x, TOWN_PLAZA.z, 3.35)'),
+  '噴水の水盤へ体が入らない');
+assert.ok(app.includes('rectBlocked(stall.x, stall.z, 1.1, 0.64, stall.rotY)'),
+  '屋台は向きのある矩形で判定する');
+assert.ok(app.includes('townStreetObstacles = plan;'),
+  '木・街灯・ベンチは配置計画で判定する');
+assert.ok(app.includes('噴水まわりの花壇 (斜め4方向の弧)'),
+  '花壇へ入り込めない');
+assert.ok(app.includes('function buildingCollisionShapes(data, plot, resolved)'),
+  '生垣・門柱・玄関まわり・テラス家具を部品から判定する');
+assert.ok(app.includes('ベランダのプランターは出入口の脇にあり'),
+  'ベランダへ出る動きをプランターで止めない');
+assert.ok(app.includes('const railX = stair.xMin + 0.08;'),
+  '階段手すりの表示面で止まる');
+assert.ok(app.includes('雪だるまは枝の腕の先'),
+  '雪だるまの腕まで判定に入れる');
 
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');
