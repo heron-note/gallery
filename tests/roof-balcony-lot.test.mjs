@@ -207,15 +207,50 @@ assert.ok(app.includes('階段開口を横切る梁は開口の手前で止め')
 assert.ok(app.includes('一度階段へ入ったら、横へ少しずれても'), '階段高さを保持');
 assert.ok(app.includes('カメラだけ壁・天井・屋根・'), 'カメラを遮蔽物の外へ出さない');
 assert.ok(app.includes('遮蔽物を越える前に距離を詰める'), '壁際でカメラ距離を詰める');
-assert.ok(app.includes('階段開口以外では越えない'), '床・天井を越えない');
+assert.ok(app.includes('階の境目の床・天井は越えない'), '床・天井を越えない');
 assert.ok(app.includes('テラス／ベランダの端では'), '端で引っかからない');
 assert.ok(app.includes('開口の縁では、テラス判定と階段判定の境目で'), '開口の縁で止まらない');
 assert.ok(app.includes('const walkDepth = depth + 0.24;'),
   'ベランダ出入り口に判定の隙間を作らない');
 assert.ok(app.includes('希望方向にいちばん近い位置へカメラを滑らせる'),
   '壁際で頭だけ大きくならない');
-assert.ok(app.includes('境目の向こう側へ抜けた位置も不可'),
-  'カメラが天井・床スラブの外へ抜けない');
+// 階段上端の再発防止: 壁・手すりの判定帯の中でも、沿う／戻る
+// 動きを通し、斜め移動は大きい成分を滑らせて階段の横へ出さない。
+assert.ok(app.includes('当たり判定の帯へ入る動きだけを止める'),
+  '判定帯の中で前後左右が止まらない');
+assert.ok(app.includes('壁の判定帯では、帯へ深く入る動きと壁面を越える動きだけを'),
+  '壁際で壁に沿って歩ける');
+assert.ok(app.includes('手すり際では、見た目が手すりに触れる手前で止まる'),
+  'テラス右端で手すりへめり込まず、沿う／戻る動きは止まらない');
+// 壁際で半分めり込む再発防止: 中心ではなく、体・髪・腕・服の
+// 見た目が内壁面・家具・手すりに触れる手前で止まる半径を使う。
+assert.ok(app.includes('const AVATAR_VISUAL_R = 0.57;'),
+  '見た目の半径で止まる');
+assert.ok(app.includes(
+  'const PLAYER_R = AVATAR_VISUAL_R + WALL_FACE_OFFSET;'),
+  '内壁面の張り出し分も離れる');
+assert.ok(app.includes('見た目が触れる手前で止まる'),
+  '壁へ入る位置まで移動できない');
+assert.ok(app.includes('fp.w / 2 + AVATAR_VISUAL_R'),
+  '家具際でも見た目が触れる手前で止まる');
+assert.ok(app.includes('階段手すりにも、見た目が触れる手前で止まる'),
+  '階段手すり際でもめり込まない');
+assert.ok(app.includes('const doorCenterLimit = 0.78 - AVATAR_VISUAL_R;'),
+  'ドア枠にも見た目が入らない');
+assert.ok(app.includes('斜め移動が壁・手すりに当たったら、大きい方の成分を先に'),
+  '斜め登坂で階段の横へ出ない');
+assert.ok(app.includes('出入口判定で、手すりへ見た目が入る位置まで出して'),
+  'テラス端を越えて落ちない');
+// カメラの再発防止: 開口の中でも頭と同じ側へ置き、頭が壁際でも
+// 候補探しの起点を内側へ寄せて候補を全滅させない。
+assert.ok(app.includes('頭が\n        // 上階側へ出たらカメラも上階側へ移し') ||
+  app.includes('上階側へ出たらカメラも上階側へ移し'),
+  'カメラが天井下へ取り残されない');
+assert.ok(app.includes('候補探しの\n      // 起点だけを壁・手すりの内側へ寄せ') ||
+  app.includes('起点だけを壁・手すりの内側へ寄せ'),
+  '壁際でもカメラ候補が全滅しない');
+assert.ok(app.includes('陸屋根の簡略表示も平らにする'),
+  '簡略表示の屋根がテラスを塞がない');
 
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');
