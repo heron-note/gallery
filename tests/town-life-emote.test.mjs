@@ -150,6 +150,9 @@ assert.equal(sanitizeEmote({ id: 'explode', startedAt: now }, now), null);
 assert.equal(sanitizeEmote({ id: 'wave', startedAt: now - 60000 }, now), null, '期限切れ');
 assert.equal(sanitizeEmote({ id: 'sit', startedAt: now, seatId: 'bench:1,2:0.5' }, now).seatId,
   'bench:1,2:0.5');
+assert.ok(!EMOTE_IDS.includes('stand'), '立つ遷移は選べるエモに出さない');
+assert.equal(sanitizeEmote({ id: 'stand', startedAt: now, seatId: 'sofa:1' }, now).seatId,
+  'sofa:1', '立つ途中も座席を保持して他者へ見せる');
 
 // presence 同期: 同じ区画だけ見え、座席は重ならない
 const store = createMemoryStore();
@@ -167,6 +170,12 @@ assert.equal(seenByB.peers[0].emote.id, 'sit');
 const seenByA = await store.pollPresence({ ...base, sessionId: 'session-a1',
   emote: { id: 'sit', startedAt: now, seatId: 'bench:1' } }, null);
 assert.equal(seenByA.peers[0].emote.seatId, null, '同じ椅子に重ならない');
+await store.pollPresence({ ...base, sessionId: 'session-a1',
+  emote: { id: 'sit', startedAt: now, seatId: 'sofa:01:left' } }, null);
+const sofaPair = await store.pollPresence({ ...base, sessionId: 'session-b1',
+  emote: { id: 'sit', startedAt: now, seatId: 'sofa:01:right' } }, null);
+assert.equal(sofaPair.peers[0].emote.seatId, 'sofa:01:left',
+  'ソファ左右に2人座れる');
 const otherZone = await store.pollPresence({ ...base, sessionId: 'session-c1',
   zone: 'bld-x:1', emote: null }, null);
 assert.equal(otherZone.peers.length, 0, '建物・階が違う相手に混ざらない');

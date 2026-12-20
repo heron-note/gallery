@@ -198,5 +198,24 @@ assert.ok(app.includes('Math.abs(player.pos.y - terrace.y) < 1.6'));
   assert.equal(isOpening(null, { x: 6.4, z: 5 }), false);
 }
 
+// 階段は幅1.5m・水平距離6.2mで、降り口と段鼻が見える。
+assert.ok(app.includes('const width = 1.5;'), '階段幅1.5m');
+assert.ok(app.includes('const zTop = zBottom - 6.2;'), '階段の水平距離6.2m');
+assert.ok(app.includes('段鼻を濃くして'), '下りの段が見える');
+assert.ok(app.includes("'↓ ' + (f - 1) + 'F'"), '降り口表示');
+assert.ok(app.includes('階段開口を横切る梁は開口の手前で止め'), '梁で塞がない');
+assert.ok(app.includes('一度階段へ入ったら、横へ少しずれても'), '階段高さを保持');
+assert.ok(app.includes('カメラだけ壁・天井・屋根・'), 'カメラを遮蔽物の外へ出さない');
+assert.ok(app.includes('遮蔽物を越える前に距離を詰める'), '壁際でカメラ距離を詰める');
+assert.ok(app.includes('階段開口以外では越えない'), '床・天井を越えない');
+assert.ok(app.includes('テラス／ベランダの端では'), '端で引っかからない');
+assert.ok(app.includes('開口の縁では、テラス判定と階段判定の境目で'), '開口の縁で止まらない');
+assert.ok(app.includes('const walkDepth = depth + 0.24;'),
+  'ベランダ出入り口に判定の隙間を作らない');
+assert.ok(app.includes('希望方向にいちばん近い位置へカメラを滑らせる'),
+  '壁際で頭だけ大きくならない');
+assert.ok(app.includes('境目の向こう側へ抜けた位置も不可'),
+  'カメラが天井・床スラブの外へ抜けない');
+
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');

@@ -45,7 +45,13 @@ assert.ok(/#btnSeat\{[^}]*width:44px[^}]*height:44px/.test(css));
 assert.ok(css.includes('#emoteWrap{position:fixed;left:132px;right:8px;'));
 assert.ok(app.includes("sit: '<circle"), '座る姿アイコン');
 assert.ok(app.includes("stand: '<circle"), '立つ姿アイコン');
-assert.ok(app.includes("setSeatButton(btn, 'stand', '立つ'"));
+assert.ok(app.includes("moving ? '座っています…' : '立つ'"));
+assert.ok(app.includes("'立っています…'"), '立つ途中も表示する');
+assert.ok(app.includes('ソファの片側が使用中でも、空いているもう片側を選ぶ'),
+  'ソファは空席側を選ぶ');
+assert.ok(app.includes('SEAT_TRANSITION_SEC = 0.75'), '座る／立つ遷移時間');
+assert.ok(app.includes("startSeatTransition('sit', seat)"), '一瞬で座らない');
+assert.ok(app.includes("startSeatTransition('stand', seat)"), '一瞬で立たない');
 assert.ok(!app.includes("btn.textContent = '立つ'"), '大きな文字ボタンにしない');
 assert.ok(css.includes('#btnSeat{left:auto;right:140px;'), '横向きはミニマップとVercelツールバーを避ける');
 // スマホ縦向きは右下のVercelツールバーと被らないよう左側へ置く

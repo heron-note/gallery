@@ -452,10 +452,10 @@ export function furniturePlacementOk(item, others, shape, floor) {
   if (item.id === 'rug') return true; // ラグは動線の下でもよい
   // 入口から奥への動線 (中央2.4m幅を入口から室内中央まで空ける)
   if (overlaps(fp, { x: 0, z: HOUSE_FRONT_Z + 4.2, w: 2.4, d: 8.4 })) return false;
-  // 階段 (右壁沿い、奥側4.8m) とその出入り
-  const stairTop = back - 4.8, stairBottom = back - 0.4;
-  const stair = { x: half - 0.58, z: (stairBottom + stairTop) / 2,
-    w: 1.35, d: stairBottom - stairTop + 0.8 };
+  // 階段 (右壁沿い、幅1.5m・水平距離6.2m) とその出入り
+  const stairBottom = back - 0.65, stairTop = stairBottom - 6.2;
+  const stair = { x: half - 0.87, z: (stairBottom + stairTop) / 2,
+    w: 1.9, d: stairBottom - stairTop + 1.5 };
   if (overlaps(fp, stair)) return false;
   // 展示枠のある壁際 (奥・左右・入口内側) には背の高い家具を置かない
   if (['bookshelf', 'bed', 'sofa'].includes(item.id)) {
