@@ -296,5 +296,24 @@ assert.ok(app.includes('土台は外周だけにする'),
 assert.ok(!app.includes("[7.5, 0.18, 8.5]"),
   '土台の全面板が残っていない');
 
+// 同種の覆い・足元隠しの再発防止 (2026-12-21 監査):
+// 屋根高さが低い陸屋根 (sy=0.55) でも、簡略表示スラブと
+// クリスマスの屋根雪がテラスデッキ (wallH+0.338) を覆わない。
+assert.ok(app.includes('wallH + 0.18 * flatSy'),
+  '簡略表示の陸屋根スラブが詳細スラブの高さに合っている');
+assert.ok(app.includes('wallH + 0.36 * flatSy + 0.11'),
+  'クリスマスの屋根雪がテラスデッキより下にある');
+// 前庭の雪は敷石の道を避け、敷石の上面より下にある。
+assert.ok(app.includes('敷石の道 (|x|<0.65) を避け'),
+  '前庭の雪が敷石を覆わない');
+// ラグ面は靴底より下。
+assert.ok(app.includes('rug.position.set(x, 0.02, z)'),
+  'ラグ面が靴底より下にある');
+// 玄関まわり (敷石・ステップ・ポーチ) では歩行高さが上がる。
+assert.ok(app.includes('function entranceGroundY(pos)'),
+  '玄関まわりの歩行高さがある');
+assert.ok(app.includes('player.pos.y = entranceGroundY(player.pos)'),
+  '屋外の歩行高さに玄関まわりが反映される');
+
 console.log('roof/balcony/lot checks ok');
 console.log('ALL OK');

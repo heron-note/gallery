@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261221-floor1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-floor1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-floor1';
+} from './town-layout.js?v=20261221-cover1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-cover1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-cover1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261221-floor1';
+} from './town-life.js?v=20261221-cover1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261221-floor1';
+} from './avatar-catalog.js?v=20261221-cover1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261221-floor1';
+} from './asset-manifest.js?v=20261221-cover1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261221-floor1';
+} from './seasonal-stage.js?v=20261221-cover1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261221-floor1';
+const BOOT_VERSION = '20261221-cover1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -4303,7 +4303,9 @@ function* addFurniture(g, fd, baseY, shape, data) {
         surfMat('cloth', variant.color, 3.1, 3.1));
       if (!square) rug.rotation.x = -Math.PI / 2;
       if (variantId === 'oval-green') rug.scale.set(1.25, 1, 0.78);
-      rug.position.set(x, 0.055, z);
+      // ラグ面は靴底 (アバター原点+約0.025) より下に置く。
+      // 高いとラグの上に立つと靴がラグに沈んで見える。
+      rug.position.set(x, 0.02, z);
       rug.receiveShadow = true;
       fg.add(rug);
       const inner = new THREE.Mesh(square
@@ -4312,7 +4314,7 @@ function* addFurniture(g, fd, baseY, shape, data) {
         surfMat('cloth', variant.accent, 2.2, 2.2));
       if (!square) inner.rotation.x = -Math.PI / 2;
       if (variantId === 'oval-green') inner.scale.set(1.25, 1, 0.78);
-      inner.position.set(x, 0.06, z);
+      inner.position.set(x, 0.026, z);
       fg.add(inner);
     } else if (item.id === 'table') {
       if (variantId === 'round-white') {
@@ -6494,10 +6496,15 @@ function buildTown(focus) {
       if (ext.roofStyle === 'flat') {
         // 陸屋根の簡略表示も平らにする。切妻で代用すると、詳細表示が
         // 出るまでの間、屋上テラスとカメラの間を屋根が塞いでしまう。
+        // 高さは詳細表示の防水スラブ (上面 wallH+0.36*sy) に合わせる。
+        // 固定値 0.36 のままだと屋根高さが低い家 (sy=0.55) では
+        // スラブ上面がテラスデッキ (wallH+0.338) より上に出て、
+        // 簡略表示の間デッキと足元を覆ってしまう。
+        const flatSy = Math.max(0.55, shape.roofHeight / 1.7);
         flatRoofs.push({
           pos: plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2,
-            wallH + 0.18),
-          ry: plot.rotY, sx: shape.width + 0.3, sy: 0.36,
+            wallH + 0.18 * flatSy),
+          ry: plot.rotY, sx: shape.width + 0.3, sy: 0.36 * flatSy,
           sz: shape.depth + 0.2, color: ext.roofColor,
         });
       } else {
@@ -7380,8 +7387,17 @@ function* buildChristmasCellDecor(cell) {
     const ext = normalizeExterior(data.exterior, plot.num);
     const roofCenterZ = HOUSE_FRONT_Z + shape.depth / 2;
     if (ext.roofStyle === 'flat') {
+      // 屋上テラスがある家では、雪の上面をデッキ上面
+      // (wallH+0.36*sy+0.14) より下に置く。固定値 wallH+0.42 の
+      // ままだと屋根高さが低い家では雪箱がデッキと足元を覆う。
+      // デッキの周囲に雪の縁として見える高さにする。
+      const flatSy = Math.max(0.55, shape.roofHeight / 1.7);
+      const hasTerrace = outdoorAreasOf(data, plot)
+        .some((area) => area.kind === 'terrace');
+      const snowTop = hasTerrace
+        ? wallH + 0.36 * flatSy + 0.11 : wallH + 0.42;
       snowBoxes.push({
-        pos: plotWorld(plot, 0, roofCenterZ, wallH + 0.34),
+        pos: plotWorld(plot, 0, roofCenterZ, snowTop - 0.08),
         ry: plot.rotY, sx: shape.width + 0.45, sy: 0.16,
         sz: shape.depth + 0.45, color: '#ffffff',
       });
@@ -7393,11 +7409,21 @@ function* buildChristmasCellDecor(cell) {
         color: '#ffffff',
       });
     }
-    frontSnow.push({
-      pos: plotWorld(plot, 0, (-plot.lotFront + HOUSE_FRONT_Z - 0.02) / 2, 0.052),
-      ry: plot.rotY, sx: plot.lotWidth - 0.18, sy: 0.025,
-      sz: Math.max(0.4, plot.lotFront + HOUSE_FRONT_Z - 0.02), color: '#f7fbff',
-    });
+    // 前庭の雪は門から玄関への敷石の道 (|x|<0.65) を避け、上面も
+    // 敷石の上面 (y=0.065) より下に置く。全面に敷くと敷石が雪に
+    // 隠れて道が見えなくなる。
+    {
+      const snowSegW = (plot.lotWidth - 0.18) / 2 - 0.65;
+      for (const sideSign of [-1, 1]) {
+        frontSnow.push({
+          pos: plotWorld(plot, sideSign * (0.65 + snowSegW / 2),
+            (-plot.lotFront + HOUSE_FRONT_Z - 0.02) / 2, 0.032),
+          ry: plot.rotY, sx: snowSegW, sy: 0.025,
+          sz: Math.max(0.4, plot.lotFront + HOUSE_FRONT_Z - 0.02),
+          color: '#f7fbff',
+        });
+      }
+    }
     // 玄関脇のリースとリボン。看板・ウィンドウ展示・入口は塞がない。
     const wreathPos = plotWorld(plot, 1.52, HOUSE_FRONT_Z - 0.18, 1.82);
     wreaths.push({
@@ -10340,6 +10366,31 @@ function townPlotInsideUncached(pos) {
   }
   return null;
 }
+// 玄関まわりの歩行高さ。敷石 (上面0.065)・玄関ステップ (上面0.14)・
+// ポーチ床 (上面0.18) は地面より高い板なので、その上に立つときは
+// 体もその高さへ上げる。上げないと靴が板に沈んで足元が隠れる。
+// 範囲は部品カタログの寸法 (step / porch) と敷石の配置に合わせる。
+function entranceGroundY(pos) {
+  for (const plot of TOWN_PLOTS) {
+    if (Math.abs(pos.x - plot.x) > 11 || Math.abs(pos.z - plot.z) > 12) {
+      continue;
+    }
+    const l = plotLocal(plot, pos);
+    if (l.z >= HOUSE_FRONT_Z || l.z < -plot.lotFront) continue;
+    const shape = houseShapeOf(state.rooms[plot.id]);
+    let y = 0;
+    if (Math.abs(l.x) <= 0.55) y = Math.max(y, 0.065); // 敷石の道
+    if (Math.abs(l.x) <= 1.1 && l.z >= HOUSE_FRONT_Z - 0.9) {
+      y = Math.max(y, 0.14); // 玄関ステップ
+    }
+    if (shape.porch === 'wide' && Math.abs(l.x) <= 2.15 &&
+        l.z >= HOUSE_FRONT_Z - 1.24) y = Math.max(y, 0.18);
+    if (shape.porch === 'standard' && Math.abs(l.x) <= 1.35 &&
+        l.z >= HOUSE_FRONT_Z - 1.16) y = Math.max(y, 0.18);
+    if (y > 0) return y;
+  }
+  return 0;
+}
 function updatePlayerHeight() {
   // 座席に座っている／座席との間で遷移している間は、床の高さで
   // 座面の高さを上書きしない (ソファへめり込む原因だった)。
@@ -10350,7 +10401,7 @@ function updatePlayerHeight() {
     player.buildingFloor = 1;
     player.stairBase = null;
     player.outdoorArea = '';
-    player.pos.y = 0;
+    player.pos.y = entranceGroundY(player.pos);
     return;
   }
   if (inside.area) {
