@@ -199,15 +199,54 @@ export function sanitizeProfile(raw) {
 
 /* ---------------- セッション / アカウント ---------------- */
 export const accountUserKey = (accountId) => 'account:' + accountId;
-export function publicUser({ provider, name, sub, superuser, account }) {
+// ユーザー情報として表示する名前はプレイヤー名だけにする。
+// Google等の実名 (claims.name) は保存も表示もしない。
+export function playerNameFromProfile(profile) {
+  const a = profile && profile.avatar;
+  if (!a || a.nameCustom !== true) return '';
+  return String(a.name || '').trim().slice(0, 16);
+}
+// Google/Facebookログインで作られたアカウントは memo が固定値。
+// その displayName は旧版で実名が入っている可能性があるため表示に使わない。
+export function isProviderCreatedAccount(account) {
+  return !!account && account.memo === 'Googleログイン';
+}
+export function fallbackPlayerName(account) {
+  if (!account || isProviderCreatedAccount(account)) return '';
+  const name = String(account.displayName || '').trim();
+  return name && name !== 'ゲスト' ? name : '';
+}
+export async function playerNameForAccount(store, account) {
+  if (!account) return '';
+  const profile = await store.getProfile(accountUserKey(account.accountId))
+    .catch(() => null);
+  return playerNameFromProfile(profile) || fallbackPlayerName(account);
+}
+export async function playerNamesForAccounts(store, accounts) {
+  const out = new Map();
+  let profiles = null;
+  if (store && typeof store.listProfiles === 'function') {
+    profiles = await store.listProfiles().catch(() => null);
+  }
+  for (const a of accounts || []) {
+    let name = '';
+    if (profiles) name = playerNameFromProfile(profiles.get(accountUserKey(a.accountId)));
+    else name = await playerNameForAccount(store, a);
+    out.set(a.accountId, name || fallbackPlayerName(a));
+  }
+  return out;
+}
+export function publicUser({ provider, playerName, sub, superuser, account }) {
+  const name = String(playerName || '').trim().slice(0, 16);
   return {
     provider,
-    name: account ? account.displayName : (name || ''),
+    name,
+    playerName: name,
     sub: sub || '',
     superuser: superuser === true,
     accountId: account ? account.accountId : null,
     loginId: account ? account.loginId : null,
-    displayName: account ? account.displayName : null,
+    displayName: name || null,
     roomId: account ? account.roomId : null,
     googleLinked: account ? account.googleLinked === true : false,
     facebookLinked: account ? account.facebookLinked === true : false,

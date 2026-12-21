@@ -11,7 +11,9 @@ import {
 import { bearerToken, readBody, send } from './_auth.js';
 import { buildTownPlots } from '../public/town-layout.js';
 import { AVATAR_CATALOG, EMOTES } from '../public/avatar-catalog.js';
-import { accountUserKey, sanitizeProfile } from './_auth.js';
+import {
+  accountUserKey, playerNameForAccount, playerNamesForAccounts, sanitizeProfile,
+} from './_auth.js';
 
 const ADDRESS_BY_ROOM = new Map(buildTownPlots().map((p) => [p.roomId, p.address]));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -338,9 +340,10 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
   if (name === 'list_my_houses') {
     if (auth.superuser) {
       const accounts = await store.listAccounts();
+      const names = await playerNamesForAccounts(store, accounts);
       return { houses: accounts.filter((a) => a.roomId).map((a) => ({
         roomId: a.roomId, address: ADDRESS_BY_ROOM.get(a.roomId) || '',
-        owner: a.displayName, status: a.status })) };
+        owner: names.get(a.accountId) || '', status: a.status })) };
     }
     return { houses: account.roomId ? [houseView(account.roomId)] : [] };
   }
@@ -477,18 +480,21 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
   const assigned = accounts.find((a) => a.roomId === roomId && a.status !== 'released');
   if (assigned) {
     sanitized.occupied = true;
-    sanitized.owner = assigned.displayName;
+    sanitized.owner = await playerNameForAccount(store, assigned);
   } else if (!auth.superuser) {
     return { error: 'forbidden' };
   }
   await store.putSpace('room', roomId, sanitized);
   // 操作記録: 誰が・いつ・どの家に何をしたか (note差し替えは出典も)
   const actor = auth.superuser ? 'MCP (スーパーユーザー)'
-    : 'MCP (' + (account ? account.displayName : '') + ')';
+    : 'MCP (' + (account
+      ? (await playerNameForAccount(store, account)) || account.loginId : '') + ')';
   await store.recordAudit({
     actor, actorAccountId: auth.accountId || null,
     action: 'mcp-' + name.replace(/_/g, '-'),
     account: assigned || account, detail,
+    targetDisplayName: (assigned || account)
+      ? (await playerNameForAccount(store, assigned || account)) || null : null,
   }).catch(() => { /* 記録失敗で操作は止めない */ });
   const after = (await store.getState()).state;
   return { ok: true, roomId, detail,

@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261221-cover1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-cover1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-cover1';
+} from './town-layout.js?v=20261221-name1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-name1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-name1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261221-cover1';
+} from './town-life.js?v=20261221-name1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261221-cover1';
+} from './avatar-catalog.js?v=20261221-name1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261221-cover1';
+} from './asset-manifest.js?v=20261221-name1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261221-cover1';
+} from './seasonal-stage.js?v=20261221-name1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261221-cover1';
+const BOOT_VERSION = '20261221-name1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -85,6 +85,7 @@ function finishBoot() {
   // 倒したままのスティック・キーをここで引き継ぐ。
   if (typeof applyEarlyInput === 'function') applyEarlyInput();
   syncLoadContextFromLocation('boot-playable');
+  try { updateBgmForLocation(); } catch (e) { /* BGM開始失敗で起動を止めない */ }
   maybeRefreshSeasonalStage('boot');
   updateLoadChip();
 }
@@ -615,6 +616,7 @@ function applyPersonal(profile) {
   state.muted = profile.muted;
   state.emoteOrder = normalizeEmoteOrder(profile.emoteOrder);
   if (typeof renderEmoteBar === 'function') renderEmoteBar();
+  try { updateLoginButtonTitle(); } catch (e) { /* 初期化前は次回表示で合わせる */ }
 }
 function readJsonKey(key) {
   try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
@@ -10692,6 +10694,8 @@ let bgmMeta = { kind: '', id: '', floor: 1 };
 let outdoorPlaylist = [];
 let outdoorIndex = 0;
 let audioUnlocked = false;
+let bgmManualPause = false; // 曲バーで止めたときだけ自動再開しない
+let bgmFullRetryTimer = 0;
 let audioCtx = null;
 let gainNode = null;
 
@@ -10784,9 +10788,17 @@ function playSrc(src, loop) {
   if (audio.dataset.src !== src) { audio.src = src; audio.dataset.src = src; }
   audio.loop = !!loop;
   applyVolume();
-  if (audioUnlocked) {
-    ensureAudioGraph();
-    audio.play().then(() => setNowPlayingRefresh()).catch(() => setNowPlayingRefresh());
+  tryPlayBgm();
+}
+// 自動再生が拒否されても「解除済み」にしない。次の操作 (pointerdown等)
+// で必ず再試行する。曲バーで手動で止めた場合だけ自動再開しない。
+function tryPlayBgm() {
+  if (bgmMode === 'none' || bgmManualPause || !audio.src) return;
+  ensureAudioGraph();
+  const p = audio.play();
+  if (p && p.then) {
+    p.then(() => { audioUnlocked = true; setNowPlayingRefresh(); })
+      .catch(() => { audioUnlocked = false; setNowPlayingRefresh(); });
   }
 }
 let npCurrent = { title: '', owner: '', roomId: null };
@@ -10807,11 +10819,11 @@ function playOutdoorItem(item) {
   setNowPlayingRefresh();
 }
 function stopBgm() {
-  if (bgmMode !== 'none') {
-    audio.pause(); bgmMode = 'none'; bgmKey = '';
-    npCurrent = { title: '', owner: '', roomId: null };
-    setNowPlayingRefresh();
-  }
+  // 移動処理が先に bgmMode を消してから呼ぶ経路があるため、
+  // モードにかかわらず必ず止めて曲名バーも消す。
+  audio.pause(); bgmMode = 'none'; bgmKey = ''; bgmManualPause = false;
+  npCurrent = { title: '', owner: '', roomId: null };
+  setNowPlayingRefresh();
 }
 function updateBgmForLocation() {
   const loc = locationInfo;
@@ -10824,19 +10836,29 @@ function updateBgmForLocation() {
     ? floorDataOf(baseData, loc.floor || player.buildingFloor) : baseData;
   const src = data ? (data.bgm.dataUrl || data.bgm.url) : '';
   if ((inRoom || inStall) && !src && data && data.bgm.hasDataUrl) {
-    ensureFullSpace(loc.kind, loc.id, PRIORITY.operation)
-      .then(() => updateBgmForLocation());
+    // 本体取得に失敗しても無限に取り直さない。少し待って再試行する。
+    ensureFullSpace(loc.kind, loc.id, PRIORITY.operation).then(() => {
+      const now = spaceData(loc.kind, loc.id);
+      const fd = now && loc.kind === 'room'
+        ? floorDataOf(now, loc.floor || player.buildingFloor) : now;
+      if (fd && (fd.bgm.dataUrl || fd.bgm.url)) { updateBgmForLocation(); return; }
+      clearTimeout(bgmFullRetryTimer);
+      bgmFullRetryTimer = setTimeout(updateBgmForLocation, 3000);
+    });
     return;
   }
   if ((inRoom || inStall) && src) {
     const key = loc.kind + ':' + loc.id + ':' + (loc.floor || 1) + ':' + src.slice(0, 64);
     if (bgmMode !== 'room' || bgmKey !== key) {
-      bgmMode = 'room'; bgmKey = key;
+      bgmMode = 'room'; bgmKey = key; bgmManualPause = false;
       bgmMeta = { kind: loc.kind, id: loc.id, floor: loc.floor || 1 };
       npCurrent = { title: data.bgm.title || data.name, owner: data.owner || data.name,
         roomId: loc.kind === 'room' ? loc.id : null };
       playSrc(src, true);
       setNowPlayingRefresh();
+    } else if (audio.paused && !bgmManualPause) {
+      // 同じ部屋・同じ曲でも、自動再生拒否等で止まっていたら再試行する。
+      playSrc(src, true);
     }
     return;
   }
@@ -10864,10 +10886,15 @@ for (const el of [audioGainEl, audioPlainEl]) {
   el.addEventListener('pause', () => { if (el === audio) setNowPlayingRefresh(); });
 }
 $('npPlay').addEventListener('click', () => {
-  audioUnlocked = true;
   ensureAudioGraph();
-  if (audio.paused) audio.play().catch(() => toast('再生できませんでした (ファイル未配置の可能性)'));
-  else audio.pause();
+  if (audio.paused) {
+    bgmManualPause = false;
+    audio.play().then(() => { audioUnlocked = true; })
+      .catch(() => toast('再生できませんでした (ファイル未配置の可能性)'));
+  } else {
+    bgmManualPause = true;
+    audio.pause();
+  }
 });
 $('npJump').addEventListener('click', (e) => {
   const id = e.currentTarget.dataset.room;
@@ -10885,13 +10912,18 @@ $('volume').addEventListener('input', (e) => {
   ensureAudioGraph();
   applyVolume(); saveState();
 });
-addEventListener('pointerdown', () => {
+const retryBgmOnGesture = () => {
   ensureAudioGraph();
-  if (!audioUnlocked) {
-    audioUnlocked = true;
-    if (bgmMode !== 'none' && audio.src) audio.play().catch(() => {});
+  // 室内で曲が止まっていたら、操作のたびに再生を再試行する。
+  // (自動再生拒否の取りこぼしで無音のまま固定しない)
+  if (bgmMode !== 'none' && audio.paused && !bgmManualPause) {
+    if (audio.src) tryPlayBgm();
+    else updateBgmForLocation();
   }
-}, { once: false });
+};
+addEventListener('pointerdown', retryBgmOnGesture, { once: false });
+addEventListener('touchend', retryBgmOnGesture, { once: false });
+addEventListener('keydown', retryBgmOnGesture, { once: false });
 
 /* ---------------- 移動先 (直リンク/ジャンプ) ---------------- */
 async function copyText(text, msg) {
@@ -12436,7 +12468,7 @@ function openAvatarSettings() {
     '<canvas id="avatarPreview" width="220" height="260"></canvas>' +
     '<p class="muted">ドラッグで回転・ホイール/ピンチで拡大</p></div>' +
     '<form class="avatar-controls" id="avatarForm">' +
-    '<label>名前 (頭上に表示・空欄でゲスト名)<input type="text" name="name" maxlength="16" placeholder="' +
+    '<label>プレイヤー名 (頭上に表示・空欄でゲスト名)<input type="text" name="name" maxlength="16" placeholder="' +
     escapeHtml(guestName()) + '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
     '<div id="pickerArea"></div>' +
     '<div class="btn-row"><button type="submit" class="btn primary">保存する</button></div>' +
@@ -12594,11 +12626,11 @@ setupEmoteUi();
 // 次に開いたときにもまた促す (設定済みにはしない)。
 function openNamePrompt() {
   setModalLoadContext('name-prompt');
-  openModal('名前を設定してください',
-    '<p class="muted">頭上とチャットに表示される名前です。' +
+  openModal('プレイヤー名を設定してください',
+    '<p class="muted">頭上とチャットに表示されるプレイヤー名です。実名は表示されません。' +
     '設定していない間は「' + escapeHtml(guestName()) + '」と表示されます。</p>' +
     '<form class="edit" id="namePromptForm">' +
-    '<label>名前<input type="text" name="name" maxlength="16" autocomplete="nickname" ' +
+    '<label>プレイヤー名<input type="text" name="name" maxlength="16" autocomplete="nickname" ' +
     'placeholder="' + escapeHtml(guestName()) + '"></label>' +
     '<div class="btn-row">' +
     '<button type="submit" class="btn primary">この名前で始める</button>' +
@@ -12617,7 +12649,7 @@ function openNamePrompt() {
     refreshPlayerAvatar();
     saveState(true);
     closeModal();
-    toast('名前を設定しました');
+    toast('プレイヤー名を設定しました');
     presentSwitchGate(gate);
   });
   $('namePromptGuest').addEventListener('click', closeModal);
@@ -13935,7 +13967,25 @@ function animate() {
    未ログイン: 名前・色・表示情報はローカル保存。
    ログイン中: DB (/api/profile) の個人設定が優先される。 */
 let authUser = readJsonKey(AUTH_KEY);
-if (authUser && authUser.email) { delete authUser.email; writeJsonKey(AUTH_KEY, authUser); }
+// ユーザー情報として表示する名前はプレイヤー名だけ。旧版で保存された
+// 実名らしき name/displayName は端末保存からも消す。
+if (authUser && (authUser.email || authUser.playerName == null)) {
+  delete authUser.email;
+  if (authUser.playerName == null) { delete authUser.name; delete authUser.displayName; }
+  writeJsonKey(AUTH_KEY, authUser);
+}
+function playerName() {
+  return state.avatar && state.avatar.nameCustom
+    ? String(state.avatar.name || '').trim() : '';
+}
+function updateLoginButtonTitle() {
+  const btn = $('btnLogin');
+  if (!btn) return;
+  btn.title = authUser
+    ? ('ログイン中' + (playerName() ? ': ' + playerName() : '（プレイヤー名未設定）') +
+      (authUser.superuser ? '（スーパーユーザー）' : ''))
+    : 'ログイン（任意）';
+}
 let authSessionExpired = false;
 if (authUser) setAuthUser(authUser);
 let pendingAppleCredential = '';
@@ -13947,10 +13997,11 @@ function setAuthUser(u) {
     pendingFollowToken = '';
     pendingFollowAuthToken = '';
   }
+  if (u && u.playerName == null) { delete u.name; delete u.displayName; }
   authUser = u;
   writeJsonKey(AUTH_KEY, u);
   $('btnLogin').innerHTML = u ? ICONS.personCheck : ICONS.person;
-  $('btnLogin').title = u ? ('ログイン中: ' + (u.name || '') + (u.superuser ? '（スーパーユーザー）' : '')) : 'ログイン（任意）';
+  updateLoginButtonTitle();
   const homeBtn = $('btnMyHome');
   if (homeBtn) {
     const roomId = myHouseRoomId();
@@ -13995,13 +14046,17 @@ async function handleAuthSuccess(data, gate) {
     if (!data.profile || fromDb.filled) profileToSave = fromDb.profile;
   } else {
     const current = personalFromState();
-    if (user.displayName && !current.avatar.nameCustom) {
-      current.avatar.name = user.displayName.slice(0, 16);
-      current.avatar.nameCustom = true;
-      applyPersonal(current);
-    }
+    // アカウントの表示名 (旧版では実名の可能性) をプレイヤー名にしない。
+    // 未設定ならゲスト名のまま、名前設定へ誘導する。
     saveAccountCache(user, current);
     profileToSave = current;
+  }
+  if (authUser && authUser.sessionToken === data.sessionToken) {
+    authUser.playerName = playerName();
+    authUser.name = authUser.playerName;
+    authUser.displayName = authUser.playerName || null;
+    writeJsonKey(AUTH_KEY, authUser);
+    updateLoginButtonTitle();
   }
   switchGate.appliedAt = performance.now();
   // 保存済みの名前・姿を最優先で画面へ出す。背景ロードは止めたまま、
@@ -14139,7 +14194,7 @@ async function completeLoginOnce(provider, credential) {
   } else if (data.reason === 'no-database') {
     ensureLoginSwitchPaused(gate);
     const view = snapshotPlayerView();
-    setAuthUser({ provider, name: claims.name || (provider + 'ユーザー'), sub: claims.sub });
+    setAuthUser({ provider, name: '', playerName: '', displayName: null, sub: claims.sub });
     authSessionExpired = true;
     gate.appliedAt = performance.now();
     applyVolume();
@@ -14341,7 +14396,7 @@ async function openAccountAdmin() {
   setModalLoadContext('account-admin');
   openModal('ユーザー管理',
     '<form class="edit" id="issueForm">' +
-    '<label>表示名（誰のアカウントか分かる名前）<input type="text" name="displayName" required maxlength="40"></label>' +
+    '<label>プレイヤー名（表示される名前）<input type="text" name="displayName" required maxlength="40"></label>' +
     '<label>メモ（任意。note URLなど）<textarea name="memo" rows="2" maxlength="500"></textarea></label>' +
     '<p class="muted">新規の人へ発行すると、新しいアカウントと空いている家を1つ割り当てます。' +
     'Google・Facebook連携済みなど既にアカウントや家がある人には使わないでください（家が2つになります）。' +
@@ -14351,7 +14406,7 @@ async function openAccountAdmin() {
     '<p class="muted" id="issueStatus" role="status"></p></form><div id="issueResult"></div>' +
     '<h3>ユーザー一覧</h3>' +
     '<div class="account-toolbar">' +
-    '<label>検索<input type="search" id="acctSearch" placeholder="表示名・ID・メモ・家・住所" value="' +
+    '<label>検索<input type="search" id="acctSearch" placeholder="プレイヤー名・ID・メモ・家・住所" value="' +
       escapeHtml(accountAdminState.q) + '"></label>' +
     '<label>状態<select id="acctStatus">' +
       '<option value="">すべて</option><option value="active">有効</option>' +
@@ -14363,7 +14418,7 @@ async function openAccountAdmin() {
       '<option value="created-desc">発行日の新しい順</option>' +
       '<option value="created-asc">発行日の古い順</option>' +
       '<option value="login-desc">最終ログイン順</option>' +
-      '<option value="name">表示名順</option><option value="room">家番号順</option></select></label>' +
+      '<option value="name">プレイヤー名順</option><option value="room">家番号順</option></select></label>' +
     '</div>' +
     '<div id="accountSummary" class="muted"></div>' +
     '<div id="accountList">読み込み中…</div>' +
@@ -14417,9 +14472,9 @@ async function openAccountAdmin() {
     if (!data.ok) {
       const msg = data.reason === 'no-vacancy' ? '空き家がありません。発行できませんでした'
         : data.reason === 'confirm-new-person-required'
-          ? '既存アカウントではない新規の人か確認してください。表示名とメモは残っています'
-          : data.reason === 'display-name-required' ? '表示名を入力してください'
-          : '発行に失敗しました。表示名とメモは残っています';
+          ? '既存アカウントではない新規の人か確認してください。プレイヤー名とメモは残っています'
+          : data.reason === 'display-name-required' ? 'プレイヤー名を入力してください'
+          : '発行に失敗しました。プレイヤー名とメモは残っています';
       const status = $('issueStatus');
       if (status) status.textContent = msg;
       toast(msg);
@@ -14512,7 +14567,7 @@ function showIssuedCredential(data) {
   const text = 'ID: ' + data.loginId + '\nパスワード: ' + data.password +
     '\n家: ' + house;
   el.innerHTML = '<div class="credential-box"><b>この表示は1回だけです。控えてください。</b><br>' +
-    '表示名: ' + escapeHtml(data.account.displayName) + '<br>' +
+    'プレイヤー名: ' + escapeHtml(data.account.displayName) + '<br>' +
     'ID: ' + escapeHtml(data.loginId) + '<br>パスワード: ' + escapeHtml(data.password) + '<br>' +
     '割り当て家: ' + escapeHtml(house) +
     '<div class="btn-row"><button class="btn primary" id="btnCopyCredential">ID・パスワード・家をコピー</button></div></div>';
@@ -14691,16 +14746,17 @@ async function openAccountDetail(accountId, focusReassign) {
     '<span>パスワード変更: ' + escapeHtml(formatAdminDate(a.passwordChangedAt)) + '</span>' +
     '</div>' +
     '<form class="edit" id="accountProfileForm">' +
-    '<label>表示名<input type="text" name="displayName" required maxlength="40" value="' +
-      escapeHtml(a.displayName) + '"></label>' +
+    '<label>プレイヤー名<input type="text" name="displayName" maxlength="40" ' +
+      'placeholder="未設定" value="' +
+      escapeHtml(a.playerName || '') + '"></label>' +
     '<label>メモ<textarea name="memo" rows="2" maxlength="500">' +
       escapeHtml(a.memo || '') + '</textarea></label>' +
     '<p class="muted" id="accountProfileStatus" role="status"></p>' +
     '<div class="btn-row"><button type="submit" class="btn primary">' +
-    '表示名とメモを保存</button></div></form>' +
+    'プレイヤー名とメモを保存</button></div></form>' +
     '<h5>プロフィール</h5><p>' +
     (profile
-      ? '名前: ' + escapeHtml(profile.name || '未設定') + '<br>見た目: ' +
+      ? 'プレイヤー名: ' + escapeHtml(profile.name || '未設定') + '<br>見た目: ' +
         escapeHtml(avatarSummaryText(profile.avatar))
       : 'まだ保存されていません（未ログインの可能性があります）') + '</p>' +
     '<h5>家</h5><p>' +
@@ -14739,13 +14795,13 @@ async function openAccountDetail(accountId, focusReassign) {
     });
     if (!result.data.ok) {
       const msg = result.data.reason === 'display-name-required'
-        ? '表示名を入力してください' : '保存に失敗しました。入力内容は残っています';
+        ? 'プレイヤー名を入力してください' : '保存に失敗しました。入力内容は残っています';
       if (status) status.textContent = msg;
       toast(msg);
       return;
     }
     if (status) status.textContent = '保存しました';
-    toast('表示名とメモを保存しました');
+    toast('プレイヤー名とメモを保存しました');
     loadAccountList();
     openAccountDetail(accountId, false);
   });
@@ -14814,8 +14870,11 @@ async function openLogin() {
   }
   if (authUser) {
     const isAccount = !!authUser.accountId;
-    let html = '<p>' + escapeHtml(authUser.displayName || authUser.name || '') +
+    let html = '<p>プレイヤー名: ' +
+      escapeHtml(playerName() || '未設定') +
       (authUser.superuser ? '（スーパーユーザー）' : '') + '</p>' +
+      (playerName() ? '' :
+        '<p class="muted">実名は表示されません。プレイヤー名を設定してください。</p>') +
       '<p class="muted">' + escapeHtml(authUser.provider || '') + 'でログイン中' +
       (authUser.superuser ? '。全ての家と屋台を編集できます。' : '') + '</p>';
     if (isAccount) {
@@ -14830,6 +14889,7 @@ async function openLogin() {
       html += '<p class="muted">名前やアバターを保存するため、もう一度ログインしてください。</p>';
     }
     html += '<div class="btn-row">';
+    html += '<button class="btn" id="btnSetPlayerName">プレイヤー名を設定</button>';
     if (authUser.superuser) {
       html += '<button class="btn primary" id="btnAccountAdmin">ユーザー管理</button>';
     }
@@ -14864,6 +14924,8 @@ async function openLogin() {
     html += '<p class="muted hidden" id="loginProgress" role="status"></p>';
     const generation = openModal('ログイン中', html);
     loginModalGeneration = generation;
+    const setName = $('btnSetPlayerName');
+    if (setName) setName.addEventListener('click', openNamePrompt);
     const admin = $('btnAccountAdmin');
     if (admin) admin.addEventListener('click', openAccountAdmin);
     const pick = $('btnPickHouse');
@@ -14973,7 +15035,7 @@ async function openLogin() {
     '<div class="btn-row"><button type="submit" class="btn primary">ログイン</button></div></form>' +
     '<p class="muted">ID・パスワードをお持ちでない方は、' +
     '<a href="https://note.com/nifty_sheep7386" target="_blank" rel="noopener">へろんのnote</a>' +
-    'のDMで、希望する表示名を添えて申し込んでください。' +
+    'のDMで、希望するプレイヤー名を添えて申し込んでください。' +
     'こちらでアカウントを作成し、ID・パスワードをお渡しします。</p>' +
     '<div id="loginOtherMethods">' +
     '<p class="muted">ほかのログイン方法を読み込んでいます…</p></div>' +
@@ -15001,7 +15063,7 @@ async function openLogin() {
   other.innerHTML =
     (cfg.googleClientId ? '<h3>Googleでログイン</h3><div id="googleBtn" style="margin:10px 0"></div>' +
       '<p class="muted">Googleログインするとアカウントが作られ、空き家を選んで持てます。' +
-      'メールアドレスは保存も表示もされません。</p>' : '') +
+      '実名やメールアドレスは保存も表示もされません。</p>' : '') +
     (cfg.facebookConfigured
       ? '<h3>Facebookでログイン</h3><div class="btn-row">' +
         '<button class="btn" id="facebookBtn">Facebookでログイン</button></div>' +

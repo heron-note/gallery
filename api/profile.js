@@ -19,10 +19,12 @@ import {
   accountUserKey, authFailureReason, bearerToken, clientIp, dummyPasswordHash,
   followTokenForReplaced, hashPassword, isSuperuserClaims, issueSession,
   linkIdentity, normalizeLoginId, publicUser, readBody, requireSession,
-  resolveIdentityAccount, sanitizeProfile, send, verifyIdToken, verifyPassword,
+  fallbackPlayerName, playerNameForAccount, playerNameFromProfile,
+  resolveIdentityAccount,
+  sanitizeProfile, send, verifyIdToken, verifyPassword,
 } from './_auth.js';
 
-async function loginSuccess(store, res, { userKey, superuser, account, provider, name, sub }) {
+async function loginSuccess(store, res, { userKey, superuser, account, provider, sub }) {
   // セッション発行・プロフィール取得・最終ログイン記録は互いに
   // 依存しない。直列に待つとログイン応答が遅れ、画面では
   // 「ログインできたのに切り替わらない」ように見えるため並行する。
@@ -33,10 +35,14 @@ async function loginSuccess(store, res, { userKey, superuser, account, provider,
     store.getProfile(userKey),
     account ? store.touchLastLogin(account.accountId).catch(() => {}) : null,
   ]);
+  const cleanProfile = sanitizeProfile(profile);
   send(res, 200, {
     ok: true, sessionToken,
-    user: publicUser({ provider, name, sub, superuser, account }),
-    profile: sanitizeProfile(profile),
+    user: publicUser({
+      provider, sub, superuser, account,
+      playerName: playerNameFromProfile(cleanProfile) || fallbackPlayerName(account),
+    }),
+    profile: cleanProfile,
   });
 }
 
@@ -88,7 +94,10 @@ export default async function handler(req, res) {
           ok: true, superuser: session.superuser,
           user: publicUser({
             provider: session.account ? 'ID/pass' : session.userKey.split(':')[0],
-            name: '', sub: '', superuser: session.superuser, account: session.account,
+            playerName: playerNameFromProfile(
+              sanitizeProfile(await store.getProfile(session.userKey))) ||
+              await playerNameForAccount(store, session.account),
+            sub: '', superuser: session.superuser, account: session.account,
           }),
           profile: sanitizeProfile(await store.getProfile(session.userKey)),
         });
@@ -128,7 +137,7 @@ export default async function handler(req, res) {
       if (!account) return;
       await loginSuccess(store, res, {
         userKey: accountUserKey(account.accountId), superuser: false,
-        account, provider: 'ID/pass', name: account.displayName, sub: '',
+        account, provider: 'ID/pass', sub: '',
       });
       return;
     }
@@ -155,7 +164,7 @@ export default async function handler(req, res) {
       if (linked && linked.status === 'active') {
         await loginSuccess(store, res, {
           userKey: accountUserKey(linked.accountId), superuser,
-          account: linked, provider, name: claims.name || '', sub: String(claims.sub),
+          account: linked, provider, sub: String(claims.sub),
         });
         return;
       }
@@ -166,14 +175,14 @@ export default async function handler(req, res) {
       if (superuser) {
         await loginSuccess(store, res, {
           userKey: provider + ':' + claims.sub, superuser,
-          account: null, provider, name: claims.name || '', sub: String(claims.sub),
+          account: null, provider, sub: String(claims.sub),
         });
         return;
       }
       // 未連携Google: アカウントを作って連携し、家は地図で選んでもらう。
-      // メールアドレスは保存も表示もしない (識別子 sub のみ)。
-      const displayName = String(claims.name || 'ゲスト')
-        .replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) || 'ゲスト';
+      // 実名・メールアドレスは保存も表示もしない (識別子 sub のみ)。
+      // プレイヤー名は本人が名前設定で決めるまで未設定。
+      const displayName = 'ゲスト';
       let created = null;
       for (let i = 0; i < 5 && !created; i++) {
         try {
@@ -192,7 +201,7 @@ export default async function handler(req, res) {
         if (raced && raced.status === 'active') {
           await loginSuccess(store, res, {
             userKey: accountUserKey(raced.accountId), superuser,
-            account: raced, provider, name: claims.name || '', sub: String(claims.sub),
+            account: raced, provider, sub: String(claims.sub),
           });
           return;
         }
@@ -203,11 +212,11 @@ export default async function handler(req, res) {
       await store.recordAudit({
         actor: 'google-login', action: 'google-account',
         accountId: fresh.accountId, roomId: null,
-        detail: { displayName: fresh.displayName },
+        detail: {},
       }).catch(() => {});
       await loginSuccess(store, res, {
         userKey: accountUserKey(fresh.accountId), superuser,
-        account: fresh, provider, name: claims.name || '', sub: String(claims.sub),
+        account: fresh, provider, sub: String(claims.sub),
       });
       return;
     }
@@ -273,7 +282,8 @@ export default async function handler(req, res) {
       send(res, 200, {
         ok: true, roomId,
         user: publicUser({
-          provider: 'Google', name: result.account.displayName, sub: '',
+          provider: 'Google', sub: '',
+          playerName: await playerNameForAccount(store, result.account),
           superuser: session.superuser, account: result.account,
         }),
       });
@@ -338,7 +348,7 @@ export default async function handler(req, res) {
       send(res, 200, {
         ok: true,
         user: publicUser({
-          provider: 'ID/pass', name: account.displayName, sub: '',
+          provider: 'ID/pass', sub: '',
           superuser: session.superuser, account,
         }),
       });
@@ -371,7 +381,7 @@ export default async function handler(req, res) {
       const fresh = await store.getAccountById(account.accountId);
       await loginSuccess(store, res, {
         userKey: accountKey, superuser: session.superuser,
-        account: fresh, provider, name: fresh.displayName, sub: subject,
+        account: fresh, provider, sub: subject,
       });
       return;
     }
@@ -383,7 +393,7 @@ export default async function handler(req, res) {
       send(res, 200, {
         ok: true,
         user: publicUser({
-          provider: 'ID/pass', name: account.displayName, sub: '',
+          provider: 'ID/pass', sub: '',
           superuser: session.superuser, account,
         }),
       });
@@ -397,7 +407,7 @@ export default async function handler(req, res) {
       send(res, 200, {
         ok: true,
         user: publicUser({
-          provider: 'ID/pass', name: account.displayName, sub: '',
+          provider: 'ID/pass', sub: '',
           superuser: session.superuser, account,
         }),
       });

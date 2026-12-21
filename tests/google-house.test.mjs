@@ -19,9 +19,23 @@ test('Googleアカウントが空き家を選んで取得できる・二重取�
   const claimed = await store.claimRoom(a.accountId, '10');
   assert.equal(claimed.roomId, '10');
   assert.equal(store.state.rooms['10'].occupied, true);
-  assert.equal(store.state.rooms['10'].owner, 'テスト');
+  // Google由来の名前は実名の可能性があるためオーナー・看板に出さない。
+  // プレイヤー名未設定ならオーナーは空、看板は「新しい家」。
+  assert.equal(store.state.rooms['10'].owner, '');
+  assert.equal(store.state.rooms['10'].sign, '新しい家');
   const again = await store.claimRoom(a.accountId, '11');
   assert.equal(again.error, 'already-has-room');
+});
+
+test('プレイヤー名設定済みなら家のオーナー・看板はプレイヤー名', async () => {
+  const store = createMemoryStore();
+  const a = await googleAccount(store, '実名らしき名前', 'subP');
+  await store.putProfile('account:' + a.accountId, {
+    avatar: { name: 'ぷれいやー', nameCustom: true }, volume: 0.5, muted: false,
+  });
+  await store.claimRoom(a.accountId, '16');
+  assert.equal(store.state.rooms['16'].owner, 'ぷれいやー');
+  assert.equal(store.state.rooms['16'].sign, 'ぷれいやーの家');
 });
 
 test('同じ家の競合は後から確定した側が room-taken', async () => {
@@ -84,10 +98,33 @@ test('BAN状態の絞り込みとプライバシー文面', async () => {
   assert.equal(rows.total, 1);
   assert.equal(rows.accounts[0].banReason, '理由');
   const privacy = readFileSync(new URL('../public/privacy.html', import.meta.url), 'utf8');
-  assert.match(privacy, /メールアドレスは取得・保存・表示のいずれも行いません/);
+  assert.match(privacy, /実名やメールアドレスは保存・表示のいずれも行いません/);
   assert.match(privacy, /BANすると/);
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.match(app, /家を取り上げて空き家に戻し/);
   assert.match(app, /openHouseMap/);
   assert.match(app, /\/privacy/);
+});
+
+test('ユーザー情報の名前はプレイヤー名だけ (Google実名を出さない)', async () => {
+  const store = createMemoryStore();
+  const a = await googleAccount(store, '実名らしき名前', 'subName');
+  // プレイヤー名未設定: 管理一覧でも実名らしき名前は返らない
+  let rows = filterAccounts(await store.listAccounts(), {});
+  assert.equal(rows.accounts[0].playerName, '');
+  assert.equal(rows.accounts[0].displayName, 'プレイヤー名未設定');
+  // プレイヤー名設定済み: そちらだけが出る
+  const accounts = await store.listAccounts();
+  accounts[0].playerName = 'ぷれいやー';
+  rows = filterAccounts(accounts, {});
+  assert.equal(rows.accounts[0].displayName, 'ぷれいやー');
+  // 実名の保存・表示経路がコードに残っていない
+  const profile = readFileSync(new URL('../api/profile.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(profile, /claims\.name/);
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(app, /claims\.name/);
+  assert.match(app, /プレイヤー名: /);
+  // BGM: 自動再生拒否後も操作で再試行し、手動一時停止は自動再開しない
+  assert.match(app, /retryBgmOnGesture/);
+  assert.match(app, /bgmManualPause/);
 });

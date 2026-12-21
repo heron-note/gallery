@@ -16,6 +16,19 @@ export const hashToken = (token) => createHash('sha256').update(String(token)).d
 export const accountHashOf = (userKey) => createHash('sha256').update(String(userKey)).digest('hex');
 const pad2 = (n) => String(n).padStart(2, '0');
 const clone = (v) => JSON.parse(JSON.stringify(v));
+// 家のオーナー表示はプレイヤー名だけ。Google等で作られたアカウントの
+// displayName (旧版では実名の可能性) は表示に使わない。
+export function playerNameOfProfile(profile) {
+  const a = profile && profile.avatar;
+  return a && a.nameCustom === true ? String(a.name || '').trim().slice(0, 16) : '';
+}
+export function houseOwnerName(account, profile) {
+  const pn = playerNameOfProfile(profile);
+  if (pn) return pn;
+  if (!account || account.memo === 'Googleログイン') return '';
+  const name = String(account.displayName || '').trim();
+  return name && name !== 'ゲスト' ? name : '';
+}
 
 export function emptyExhibits() {
   const colors = ['#7fb3d5', '#f2b880', '#a3b8e8', '#b8e0c8', '#e8b8d0', '#f7dc6f', '#f5b7b1', '#aed6f1'];
@@ -669,6 +682,11 @@ class NeonStore {
     const rows = await this.sql`SELECT profile FROM user_profiles WHERE user_key = ${userKey}`;
     return rows.length ? rows[0].profile : null;
   }
+  async listProfiles() {
+    await this.ensure();
+    const rows = await this.sql`SELECT user_key, profile FROM user_profiles`;
+    return new Map(rows.map((r) => [r.user_key, r.profile]));
+  }
   async putProfile(userKey, profile) {
     await this.ensure();
     await this.sql`INSERT INTO user_profiles (user_key, profile, updated_at)
@@ -842,10 +860,13 @@ class NeonStore {
     if (account.roomId) return { error: 'already-has-room', roomId: account.roomId };
     const state = (await this.getState()).state;
     const existing = (state.rooms || {})[roomId];
+    const owner = houseOwnerName(account,
+      await this.getProfile('account:' + accountId));
+    const houseName = owner ? owner + 'の家' : '新しい家';
     const space = existing && !existing.occupied
-      ? { ...clone(existing), occupied: true, owner: account.displayName,
-          name: account.displayName + 'の家', sign: account.displayName + 'の家' }
-      : defaultSpace(account.displayName + 'の家', account.displayName, true);
+      ? { ...clone(existing), occupied: true, owner,
+          name: houseName, sign: houseName }
+      : defaultSpace(houseName, owner, true);
     const results = await sql.transaction([
       sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
       sql`WITH free AS (
@@ -1034,7 +1055,7 @@ class NeonStore {
 
   // 操作記録: 誰が・いつ・どのユーザーに何をしたか。スーパーユーザー専用画面用。
   // メールアドレスやパスワードは記録しない。
-  async recordAudit({ actor, actorAccountId, action, account, detail }) {
+  async recordAudit({ actor, actorAccountId, action, account, detail, targetDisplayName }) {
     await this.ensure();
     await this.sql`INSERT INTO account_audit_log
       (actor, actor_account_id, action, target_account_id, target_login_id,
@@ -1042,7 +1063,7 @@ class NeonStore {
       VALUES (${actor || 'superuser'}, ${actorAccountId || null}, ${action},
         ${account ? account.accountId : null},
         ${account ? account.loginId : null},
-        ${account ? account.displayName : null},
+        ${targetDisplayName != null ? targetDisplayName : (account ? houseOwnerName(account, null) || null : null)},
         ${JSON.stringify(detail || {})}::jsonb)`;
   }
   async listAudit({ limit = 50, offset = 0, accountId = null } = {}) {
@@ -1107,7 +1128,7 @@ class NeonStore {
       superuser: r.is_superuser === true, label: r.label, scope: r.scope,
       expiresAt: r.expires_at, revokedAt: r.revoked_at,
       lastUsedAt: r.last_used_at, createdAt: r.created_at,
-      displayName: r.display_name || null, loginId: r.login_id || null,
+      displayName: null, loginId: r.login_id || null, accountId: r.account_id,
     }));
   }
   async revokeMcpToken(tokenId) {
@@ -1156,10 +1177,13 @@ class NeonStore {
     }
     if (!roomId) return { error: 'no-vacancy' };
     const fromRoomId = account.roomId;
+    const owner = houseOwnerName(account,
+      await this.getProfile('account:' + accountId));
     const moving = fromRoomId && state.rooms[fromRoomId]
       ? clone(state.rooms[fromRoomId])
-      : defaultSpace(account.displayName + 'の部屋', account.displayName, true);
+      : defaultSpace(owner ? owner + 'の部屋' : '新しい家', owner, true);
     moving.occupied = true;
+    moving.owner = owner;
     const queries = [
       sql`SELECT pg_advisory_xact_lock(hashtext('gallery-room-allocation'))`,
       sql`UPDATE accounts SET room_id = ${roomId}, released_room_id = NULL,
@@ -1490,6 +1514,9 @@ class MemoryStore {
     const p = this.profiles.get(userKey);
     return p ? clone(p) : null;
   }
+  async listProfiles() {
+    return new Map([...this.profiles].map(([k, v]) => [k, clone(v)]));
+  }
   async putProfile(userKey, profile) { this.profiles.set(userKey, clone(profile)); }
 
   async createSession({ userKey, superuser, accountId, token }) {
@@ -1631,11 +1658,13 @@ class MemoryStore {
       .some((x) => x.roomId === roomId && x.status !== 'released');
     const existing = this.state.rooms[roomId];
     if (taken || (existing && existing.occupied)) return { error: 'room-taken' };
+    const owner = houseOwnerName(a, this.profiles.get('account:' + accountId));
+    const houseName = owner ? owner + 'の家' : '新しい家';
     a.roomId = roomId;
     this.state.rooms[roomId] = existing
-      ? { ...clone(existing), occupied: true, owner: a.displayName,
-          name: a.displayName + 'の家', sign: a.displayName + 'の家' }
-      : defaultSpace(a.displayName + 'の家', a.displayName, true);
+      ? { ...clone(existing), occupied: true, owner,
+          name: houseName, sign: houseName }
+      : defaultSpace(houseName, owner, true);
     return { account: this.accountView(a, false), roomId };
   }
   async setBan(accountId, banned, reason, actor) {
@@ -1751,13 +1780,13 @@ class MemoryStore {
   }
 
 
-  async recordAudit({ actor, actorAccountId, action, account, detail }) {
+  async recordAudit({ actor, actorAccountId, action, account, detail, targetDisplayName }) {
     this.auditLog.push({
       id: this.nextAuditId++, actor: actor || 'superuser',
       actorAccountId: actorAccountId || null, action,
       targetAccountId: account ? account.accountId : null,
       targetLoginId: account ? account.loginId : null,
-      targetDisplayName: account ? account.displayName : null,
+      targetDisplayName: targetDisplayName != null ? targetDisplayName : (account ? houseOwnerName(account, null) || null : null),
       detail: detail || {}, createdAt: new Date().toISOString(),
     });
   }
@@ -1789,7 +1818,7 @@ class MemoryStore {
   async listMcpTokens() {
     return [...this.mcpTokens.values()].slice().reverse().map((r) => {
       const a = r.accountId ? this.accounts.get(r.accountId) : null;
-      return { ...r, displayName: a ? a.displayName : null,
+      return { ...r, displayName: null,
         loginId: a ? a.loginId : null };
     });
   }
@@ -1829,10 +1858,12 @@ class MemoryStore {
     }
     if (!roomId) return { error: 'no-vacancy' };
     const fromRoomId = a.roomId;
+    const owner = houseOwnerName(a, this.profiles.get('account:' + accountId));
     const moving = fromRoomId && this.state.rooms[fromRoomId]
       ? clone(this.state.rooms[fromRoomId])
-      : defaultSpace(a.displayName + 'の部屋', a.displayName, true);
+      : defaultSpace(owner ? owner + 'の部屋' : '新しい家', owner, true);
     moving.occupied = true;
+    moving.owner = owner;
     this.state.rooms[roomId] = moving;
     if (fromRoomId) {
       this.state.rooms[fromRoomId] = defaultSpace('部屋' + fromRoomId, '', false);
