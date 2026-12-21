@@ -6,8 +6,9 @@
 // DBにはscryptハッシュだけ保存する。メールアドレスは扱わない。
 import { getStore, sanitizeDbError } from './_store.js';
 import {
-  accountUserKey, authFailureReason, generateLoginId, generatePassword,
-  hashPassword, readBody, requireSession, send,
+  accountUserKey, authFailureReason, fallbackPlayerName, generateLoginId,
+  generatePassword, hashPassword, playerNameForAccount,
+  playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
 import { buildTownPlots } from '../public/town-layout.js';
 
@@ -19,8 +20,13 @@ export function addressOfRoom(roomId) {
 }
 
 function publicAccount(a) {
+  // 表示名はプレイヤー名だけ。Google等で作られたアカウントの
+  // displayName (旧版では実名の可能性) は返さない。
+  const playerName = a.playerName != null ? a.playerName : fallbackPlayerName(a);
   return {
-    accountId: a.accountId, loginId: a.loginId, displayName: a.displayName,
+    accountId: a.accountId, loginId: a.loginId,
+    playerName,
+    displayName: playerName || 'プレイヤー名未設定',
     memo: a.memo, roomId: a.roomId, releasedRoomId: a.releasedRoomId,
     address: addressOfRoom(a.roomId),
     releasedAddress: addressOfRoom(a.releasedRoomId),
@@ -44,7 +50,7 @@ export function filterAccounts(accounts, params = {}) {
   let rows = accounts.map(publicAccount);
   if (q) {
     rows = rows.filter((a) => [
-      a.displayName, a.loginId, a.memo, a.roomId || '', a.releasedRoomId || '',
+      a.playerName, a.displayName, a.loginId, a.memo, a.roomId || '', a.releasedRoomId || '',
       a.address, a.releasedAddress,
       a.roomId ? '家' + a.roomId : '',
     ].join('\n').toLowerCase().includes(q));
@@ -123,20 +129,28 @@ export default async function handler(req, res) {
       return;
     }
     if (!session.superuser) { send(res, 403, { ok: false, reason: 'forbidden' }); return; }
-    const actor = session.account
-      ? (session.account.displayName + ' (' + session.account.loginId + ')')
-      : 'スーパーユーザー';
+    const actor = 'スーパーユーザー' + (session.account
+      ? ' (' + session.account.loginId + ')' : '');
     const actorAccountId = session.account ? session.account.accountId : null;
-    const audit = (action, account, detail) => store.recordAudit({
+    const audit = async (action, account, detail) => store.recordAudit({
       actor, actorAccountId, action, account, detail,
+      targetDisplayName: account
+        ? (await playerNameForAccount(store, account)) || null : null,
     }).catch(() => { /* 記録失敗で操作自体は止めない */ });
 
     if (req.method === 'GET') {
       const url = new URL(req.url || '/api/accounts', 'http://localhost');
       const params = Object.fromEntries(url.searchParams.entries());
       if (params.mcpTokens) {
-        // トークン一覧 (平文・ハッシュは返さない)
-        send(res, 200, { ok: true, tokens: await store.listMcpTokens() });
+        // トークン一覧 (平文・ハッシュは返さない)。名前はプレイヤー名だけ。
+        const tokens = await store.listMcpTokens();
+        const accounts = await store.listAccounts();
+        const names = await playerNamesForAccounts(store, accounts);
+        for (const t of tokens) {
+          t.playerName = t.accountId ? (names.get(t.accountId) || '') : '';
+          t.displayName = t.playerName || 'プレイヤー名未設定';
+        }
+        send(res, 200, { ok: true, tokens });
         return;
       }
       if (params.audit) {
@@ -146,6 +160,17 @@ export default async function handler(req, res) {
           limit: pageSize, offset: (page - 1) * pageSize,
           accountId: params.accountId || null,
         });
+        // 旧記録に実名が残っていても表示しない。対象は現在の
+        // プレイヤー名、操作者は役割名だけに置き換える。
+        const auditAccounts = await store.listAccounts();
+        const auditNames = await playerNamesForAccounts(store, auditAccounts);
+        for (const e of result.entries) {
+          e.targetDisplayName = e.targetAccountId
+            ? (auditNames.get(e.targetAccountId) || '') : '';
+          e.actor = ['google-login', 'facebook-login'].includes(e.actor)
+            ? e.actor : (String(e.actor || '').startsWith('MCP') ? 'MCP' : 'スーパーユーザー');
+          if (e.detail && e.detail.displayName) delete e.detail.displayName;
+        }
         send(res, 200, {
           ok: true, entries: result.entries, total: result.total,
           page, pages: Math.max(1, Math.ceil(result.total / pageSize)), pageSize,
@@ -161,6 +186,13 @@ export default async function handler(req, res) {
         const auditResult = await store.listAudit({
           limit: 50, offset: 0, accountId: account.accountId,
         });
+        account.playerName = await playerNameForAccount(store, account);
+        for (const e of auditResult.entries) {
+          e.targetDisplayName = account.playerName || '';
+          e.actor = ['google-login', 'facebook-login'].includes(e.actor)
+            ? e.actor : (String(e.actor || '').startsWith('MCP') ? 'MCP' : 'スーパーユーザー');
+          if (e.detail && e.detail.displayName) delete e.detail.displayName;
+        }
         send(res, 200, {
           ok: true,
           account: publicAccount(account),
@@ -176,6 +208,8 @@ export default async function handler(req, res) {
         return;
       }
       const accounts = await store.listAccounts();
+      const names = await playerNamesForAccounts(store, accounts);
+      for (const a of accounts) a.playerName = names.get(a.accountId) || '';
       const result = filterAccounts(accounts, params);
       const state = (await store.getState()).state;
       send(res, 200, {
@@ -294,14 +328,16 @@ export default async function handler(req, res) {
     if (!account) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
 
     if (action === 'update-profile') {
-      const displayName = String(body.displayName || '').trim().slice(0, 40);
-      const memo = String(body.memo || '').trim().slice(0, 500);
-      if (!displayName) {
-        send(res, 400, { ok: false, reason: 'display-name-required' }); return;
-      }
+      // プレイヤー名の編集。空なら未設定に戻す (実名は入れない)。
+      const displayName = String(body.displayName || '').trim().slice(0, 40) || 'ゲスト';
+      let memo = String(body.memo || '').trim().slice(0, 500);
+      // 管理画面でプレイヤー名を設定したら、Google作成時の印は外す
+      // (設定した名前が表示に使われるようにする)。
+      if (displayName !== 'ゲスト' && memo === 'Googleログイン') memo = '';
       const updated = await store.updateAccountProfile(
         accountId, displayName, memo);
       if (!updated) { send(res, 404, { ok: false, reason: 'account-not-found' }); return; }
+      updated.playerName = displayName === 'ゲスト' ? '' : displayName;
       send(res, 200, { ok: true, account: publicAccount(updated) });
       return;
     }

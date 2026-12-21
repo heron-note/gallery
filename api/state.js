@@ -7,8 +7,37 @@
 // 構造的に変更できない。編集用共通パスワードは使わない。
 import { getStore, sanitizeDbError, sanitizeSpace, seedState, stripHeavyState, stripPersonal } from './_store.js';
 import {
-  authFailureReason, followTokenForReplaced, readBody, requireSession, send,
+  authFailureReason, followTokenForReplaced, isProviderCreatedAccount,
+  playerNameForAccount, playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
+
+// 家のオーナー・看板に旧版で入った実名が残っていても表示しない。
+// Google等で作られたアカウントの家は、プレイヤー名基準へ置き換える。
+async function scrubHouseNames(store, fullState) {
+  if (!fullState || !fullState.rooms) return fullState;
+  const accounts = await store.listAccounts().catch(() => []);
+  const targets = accounts.filter((a) => a.roomId && a.status !== 'released' &&
+    isProviderCreatedAccount(a));
+  if (!targets.length) return fullState;
+  const names = await playerNamesForAccounts(store, targets);
+  const rooms = { ...fullState.rooms };
+  for (const a of targets) {
+    const room = rooms[a.roomId];
+    if (!room) continue;
+    const pn = names.get(a.accountId) || '';
+    const old = String(a.displayName || '');
+    const next = { ...room, owner: pn };
+    const squash = (v) => String(v || '').replace(/\s+/g, '');
+    for (const key of ['name', 'sign']) {
+      if (old && [old + 'の家', old + 'の部屋', old]
+          .some((v) => squash(room[key]) === squash(v))) {
+        next[key] = pn ? pn + 'の家' : '新しい家';
+      }
+    }
+    rooms[a.roomId] = next;
+  }
+  return { ...fullState, rooms };
+}
 
 export { seedState };
 
@@ -28,7 +57,7 @@ export default async function handler(req, res) {
         fullState = stripPersonal(seedState());
       } else {
         const result = await store.getState();
-        fullState = result.state;
+        fullState = await scrubHouseNames(store, result.state);
         source = result.source || store.kind;
         database = true;
       }
@@ -84,8 +113,8 @@ export default async function handler(req, res) {
     if (ownRoom) {
       // 割り当て家は入居中・オーナー表示を固定する (解放は管理画面から)
       space.occupied = true;
-      space.owner = account.displayName;
-      if (!space.name) space.name = account.displayName + 'の部屋';
+      space.owner = await playerNameForAccount(store, account);
+      if (!space.name && space.owner) space.name = space.owner + 'の家';
     }
     if (session.superuser && kind === 'room') {
       // 割り当て済みの家を編集画面から空室化しない (解放は管理画面から)
@@ -93,7 +122,7 @@ export default async function handler(req, res) {
       const assigned = accounts.find((a) => a.roomId === id && a.status !== 'released');
       if (assigned) {
         space.occupied = true;
-        space.owner = assigned.displayName;
+        space.owner = await playerNameForAccount(store, assigned);
       }
     }
     const state = await store.putSpace(kind, id, space);

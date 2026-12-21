@@ -10,7 +10,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { getStore, sanitizeDbError } from './_store.js';
 import {
-  accountUserKey, issueSession, linkIdentity, publicUser,
+  accountUserKey, issueSession, linkIdentity, playerNameForAccount, publicUser,
   resolveIdentityAccount, sanitizeProfile, send,
 } from './_auth.js';
 
@@ -235,7 +235,8 @@ export default async function handler(req, res) {
       });
       await store.touchLastLogin(account.accountId);
       const user = publicUser({
-        provider: 'Facebook', name: account.displayName, sub: '',
+        provider: 'Facebook', sub: '',
+        playerName: await playerNameForAccount(store, account),
         superuser: false, account,
       });
       const profile = sanitizeProfile(
