@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261221-name1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-name1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-name1';
+} from './town-layout.js?v=20261221-audit1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-audit1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-audit1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261221-name1';
+} from './town-life.js?v=20261221-audit1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261221-name1';
+} from './avatar-catalog.js?v=20261221-audit1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261221-name1';
+} from './asset-manifest.js?v=20261221-audit1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261221-name1';
+} from './seasonal-stage.js?v=20261221-audit1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261221-name1';
+const BOOT_VERSION = '20261221-audit1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -2060,7 +2060,12 @@ function queueSkyDetail(priority) {
     priority: priority !== undefined ? priority : PRIORITY.background,
     label: '星空', cache: false, meta: { kind: 'sky-detail' },
     onCancel: () => { skyDetailQueued = false; },
-    load: function* () { yield* buildSkyDetail(); return true; },
+    // 生成が失敗しても「登録済み」のまま固定しない。次のフレームの
+    // queueSkyDetail で取り直せるよう、成否にかかわらず必ず外す。
+    load: function* () {
+      try { yield* buildSkyDetail(); return true; }
+      finally { skyDetailQueued = false; }
+    },
   });
 }
 // ガス灯・室内あかり用の実ライトは1つだけ (一番近い灯り)
@@ -2587,6 +2592,17 @@ function exhibitPreviewUrl(ex) {
   return '';
 }
 
+// data: URL は先頭が形式ヘッダで同じになりやすい。先頭だけを
+// キーにすると、別の画像・曲が同じ素材として扱われてしまう。
+// 長さと先頭・中間・末尾で指紋を作る (全体走査はしない)。
+function srcFingerprint(src) {
+  const s = String(src || '');
+  if (s.length <= 240) return s;
+  const mid = Math.floor(s.length / 2);
+  return s.length + ':' + s.slice(0, 80) + ':' +
+    s.slice(mid - 40, mid + 40) + ':' + s.slice(-80);
+}
+
 const exhibitPreviewFrames = new Set();
 const EXHIBIT_PREVIEW_RETRY_MS = 2500;
 function currentExhibitForRef(ref) {
@@ -2734,7 +2750,7 @@ function queueExhibitPreview(frameState) {
     scheduleExhibitPreviewRetry(frameState, frameState.retryAt - now);
     return;
   }
-  const taskId = 'exhibit-img:' + src.slice(0, 160);
+  const taskId = 'exhibit-img:' + srcFingerprint(src);
   const meta = { kind: 'exhibit-image', spaceKind: ref && ref.kind,
     spaceId: ref && ref.id, floor: ref && ref.floor,
     index: ref && ref.index, window: !!(ref && ref.window) };
@@ -5549,6 +5565,9 @@ function* buildTownInterior(plot, onGroup) {
   g.rotation.y = plot.rotY;
   // 完成まで待たず、できた部分から画面へ出す。展示額縁も
   // 家具や階段の完成を待たずに表示・画像取得へ進める。
+  // ただし「登録済み＝完成」にはしない。途中で失敗したら
+  // queueTownInterior が作りかけを捨てて作り直す。
+  g.userData.interiorComplete = false;
   if (onGroup) onGroup(g);
   const target = loadContextTarget();
   const preferredFloor = target && target.kind === 'room' &&
@@ -5707,11 +5726,14 @@ function* buildTownInterior(plot, onGroup) {
       }
     }
   }
+  g.userData.interiorComplete = true;
   return g;
 }
 const townInteriorQueued = new Set();
 function queueTownInterior(plot, distance) {
-  if (townInteriors.has(plot.id) || townInteriorQueued.has(plot.id)) return;
+  if (townInteriorQueued.has(plot.id)) return;
+  const existingInterior = townInteriors.get(plot.id);
+  if (existingInterior && existingInterior.userData.interiorComplete) return;
   const target = loadContextTarget();
   const inside = townPlotInside(player.pos);
   const wanted = (target && target.kind === 'room' &&
@@ -5737,12 +5759,23 @@ function queueTownInterior(plot, distance) {
           String(target.id) === String(plot.id);
         if (!isTarget &&
             !(inside && inside.plot.id === plot.id)) return true;
-        if (!townInteriors.has(plot.id)) {
-          yield* buildTownInterior(plot, (g) => {
-            townInteriors.set(plot.id, g);
-            townGroup.add(g);
-          });
+        const partial = townInteriors.get(plot.id);
+        if (partial && partial.userData.interiorComplete) return true;
+        if (partial) {
+          // 前回途中で失敗した作りかけ。額縁のクリック判定ごと
+          // 捨ててから作り直し、欠けたまま固定しない。
+          townGroup.remove(partial);
+          disposeGroup(partial);
+          townInteriors.delete(plot.id);
+          clickables = clickables.filter((c) =>
+            !(c.userData.exhibitRef && c.userData.exhibitRef.kind === 'room' &&
+              c.userData.exhibitRef.id === plot.id &&
+              c.userData.townWindow !== true));
         }
+        yield* buildTownInterior(plot, (g) => {
+          townInteriors.set(plot.id, g);
+          townGroup.add(g);
+        });
         return true;
       } finally {
         townInteriorQueued.delete(plot.id);
@@ -5863,7 +5896,9 @@ function updateTownInteriors(force) {
       (target && target.kind === 'room' &&
         String(target.id) === String(plot.id));
     const has = townInteriors.has(plot.id);
-    if (want && !has) {
+    const complete = has &&
+      townInteriors.get(plot.id).userData.interiorComplete;
+    if (want && !complete) {
       queueTownInterior(plot, dist);
     } else if (!want && has && dist > 12) {
       const g = townInteriors.get(plot.id);
@@ -6699,6 +6734,15 @@ function buildTown(focus) {
 
 function* buildTownCell(cell) {
   const dg = cell.detailed;
+  // 途中で取り消された／失敗した再試行でも、作りかけを二重に積まない
+  // (街灯・木の buildTownFurniture と同じ扱い)。看板・額縁のクリック
+  // 判定とドア登録も作りかけ分を先に外す。
+  removeClickablesIn(dg);
+  for (const child of [...dg.children]) {
+    dg.remove(child);
+    disposeGroup(child);
+  }
+  townDoors = townDoors.filter((d) => d.cellKey !== cell.key);
   const districtGeoItems = new Map([[cell.districtId, new Map()]]);
   const lotHedgeSprays = [], lotHedgeStems = [], lotPosts = [], lotStones = [];
   const pushLocal = (list, plot, lx, ly, lz, sx, sy, sz, color, extra) => {
@@ -7363,8 +7407,18 @@ function buildChristmasBase(parent) {
 }
 function* buildChristmasCellDecor(cell) {
   if (!seasonalGroup || seasonalStage !== 'christmas') return;
+  // 途中で取り消された／失敗した再試行でも、作りかけの飾りと
+  // 当たり判定を二重に積まない。
+  if (cell.seasonalGroup) {
+    seasonalGroup.remove(cell.seasonalGroup);
+    disposeGroup(cell.seasonalGroup);
+    cell.seasonalGroup = null;
+  }
+  seasonalCollisionCircles = seasonalCollisionCircles
+    .filter((c) => c.cellKey !== cell.key);
   const g = new THREE.Group();
   g.name = 'christmas-cell:' + cell.key;
+  cell.seasonalGroup = g;
   seasonalGroup.add(g);
   if (cell.parkQuadrant) {
     const qx = cell.parkQuadrant.x, qz = cell.parkQuadrant.z;
@@ -7374,7 +7428,7 @@ function* buildChristmasCellDecor(cell) {
     ];
     for (const [x, z, ry, scale, color] of spots) {
       g.add(buildSnowman(x, z, ry, scale, color));
-      seasonalCollisionCircles.push({ x, z, r: 0.84 * scale });
+      seasonalCollisionCircles.push({ x, z, r: 0.84 * scale, cellKey: cell.key });
     }
   }
   const bulbs = [], ornaments = [], wreaths = [], bows = [];
@@ -7484,7 +7538,7 @@ function* buildChristmasCellDecor(cell) {
         color: CHRISTMAS_COLORS[plot.num % CHRISTMAS_COLORS.length],
       });
       seasonalStats.snowmen++;
-      seasonalCollisionCircles.push({ x: base.x, z: base.z, r: 0.55 });
+      seasonalCollisionCircles.push({ x: base.x, z: base.z, r: 0.55, cellKey: cell.key });
     }
   }
   yield;
@@ -9359,6 +9413,8 @@ function queueNpcs() {
   if (loginLoadPaused() || townPlotInside(player.pos)) return;
   npcs.forEach((npc, i) => {
     if (npc.built || npc.queued) return;
+    // 生成に失敗したら毎フレーム作り直さない。少し待って再試行する。
+    if (npc.retryAt && performance.now() < npc.retryAt) return;
     const dist = npc.pos.distanceTo(player.pos);
     if (dist > QUALITY.walkerRadius) return;
     npc.queued = true;
@@ -9372,8 +9428,14 @@ function queueNpcs() {
       load: () => {
         npc.queued = false;
         if (npc.built) return true;
-        const built = buildAvatar(
-          Object.assign({}, npc.def.cfg, { name: npc.def.name }));
+        let built;
+        try {
+          built = buildAvatar(
+            Object.assign({}, npc.def.cfg, { name: npc.def.name }));
+        } catch (e) {
+          npc.retryAt = performance.now() + 3000;
+          throw e;
+        }
         built.position.copy(npc.avatar.position);
         built.rotation.y = npc.avatar.rotation.y;
         scene.remove(npc.avatar);
@@ -9671,6 +9733,7 @@ function queueWalkers() {
   if (loginLoadPaused() || townPlotInside(player.pos)) return;
   walkers.forEach((walker, i) => {
     if (walker.built || walker.queued) return;
+    if (walker.retryAt && performance.now() < walker.retryAt) return;
     const dist = walker.pos.distanceTo(player.pos);
     if (dist > QUALITY.walkerRadius) return;
     walker.queued = true;
@@ -9684,7 +9747,12 @@ function queueWalkers() {
       load: () => {
         walker.queued = false;
         if (walker.built) return true;
-        walker.avatar = buildWalker(walker.def.kind, walker.def.color);
+        try {
+          walker.avatar = buildWalker(walker.def.kind, walker.def.color);
+        } catch (e) {
+          walker.retryAt = performance.now() + 3000;
+          throw e;
+        }
         walker.built = true;
         scene.add(walker.avatar);
         return true;
@@ -10769,7 +10837,7 @@ function playSrc(src, loop) {
   if (!bootPlayable && !audioUnlocked) {
     const queuedMode = bgmMode, queuedKey = bgmKey;
     queueAsset({
-      id: 'bgm:deferred:' + src.slice(0, 80), manifestId: 'bgm:track',
+      id: 'bgm:deferred:' + srcFingerprint(src), manifestId: 'bgm:track',
       priority: PRIORITY.background, label: 'BGM', cache: false,
       meta: { kind: 'bgm', spaceKind: bgmMeta.kind, spaceId: bgmMeta.id,
         floor: bgmMeta.floor },
@@ -10848,7 +10916,7 @@ function updateBgmForLocation() {
     return;
   }
   if ((inRoom || inStall) && src) {
-    const key = loc.kind + ':' + loc.id + ':' + (loc.floor || 1) + ':' + src.slice(0, 64);
+    const key = loc.kind + ':' + loc.id + ':' + (loc.floor || 1) + ':' + srcFingerprint(src);
     if (bgmMode !== 'room' || bgmKey !== key) {
       bgmMode = 'room'; bgmKey = key; bgmManualPause = false;
       bgmMeta = { kind: loc.kind, id: loc.id, floor: loc.floor || 1 };
@@ -10884,6 +10952,9 @@ for (const el of [audioGainEl, audioPlainEl]) {
   });
   el.addEventListener('play', () => { if (el === audio) setNowPlayingRefresh(); });
   el.addEventListener('pause', () => { if (el === audio) setNowPlayingRefresh(); });
+  // ファイル取得に失敗した要素は、同じ src のまま play() を繰り返しても
+  // 戻らないことがある。次回の再生で読み直せるよう記録を外す。
+  el.addEventListener('error', () => { el.dataset.src = ''; });
 }
 $('npPlay').addEventListener('click', () => {
   ensureAudioGraph();
@@ -10917,7 +10988,7 @@ const retryBgmOnGesture = () => {
   // 室内で曲が止まっていたら、操作のたびに再生を再試行する。
   // (自動再生拒否の取りこぼしで無音のまま固定しない)
   if (bgmMode !== 'none' && audio.paused && !bgmManualPause) {
-    if (audio.src) tryPlayBgm();
+    if (audio.src && !audio.error) tryPlayBgm();
     else updateBgmForLocation();
   }
 };
@@ -13503,9 +13574,35 @@ renderer.domElement.addEventListener('pointerup', (e) => {
       }
     }
   }
-  const hits = raycaster.intersectObjects(clickables, false);
-  if (hits.length && hits[0].distance < 16) {
-    const ud = hits[0].object.userData;
+  // 見えない物は操作できない。簡略表示・詳細表示の切り替えで
+  // 非表示になった看板や、壁の向こう側の室内展示・家の裏側から
+  // 見えない看板を、タップで開けてしまう形にしない。
+  const clickableHit = raycaster.intersectObjects(clickables, false)
+    .find((hit) => {
+      if (hit.distance >= 16) return false;
+      let node = hit.object;
+      while (node) {
+        if (!node.visible) return false;
+        node = node.parent;
+      }
+      const ud = hit.object.userData;
+      if (ud.exhibitRef && ud.exhibitRef.kind === 'room' &&
+          !ud.exhibitRef.window && ud.townWindow !== true) {
+        const inside = townPlotInside(player.pos);
+        if (!inside || inside.plot.id !== ud.exhibitRef.id) return false;
+      }
+      if (ud.townBuildingId || ud.townStallId) {
+        // 看板は表側からだけ。裏側 (家の中・建物の向こう) からは開かない。
+        const normal = new THREE.Vector3(0, 0, 1)
+          .applyQuaternion(hit.object.getWorldQuaternion(
+            new THREE.Quaternion()));
+        const toPlayer = player.pos.clone().sub(hit.point);
+        if (normal.dot(toPlayer) <= 0) return false;
+      }
+      return true;
+    });
+  if (clickableHit) {
+    const ud = clickableHit.object.userData;
     if (ud.townBuildingId) {
       const plot = townPlotByBuildingId(ud.townBuildingId) || townPlotById(ud.townBuildingId);
       if (plot) {
@@ -14312,6 +14409,15 @@ function renderGoogleButton(el, callback) {
     const sc = document.createElement('script');
     sc.src = 'https://accounts.google.com/gsi/client';
     sc.async = true; sc.onload = load;
+    // 読み込みに失敗したら空白のままにしない。画面を開き直すと
+    // 再度読み込みを試みる。
+    sc.onerror = () => {
+      sc.remove();
+      if (el.isConnected) {
+        el.textContent = 'Googleログインを読み込めませんでした。' +
+          '通信を確認して、この画面を開き直してください。';
+      }
+    };
     document.head.appendChild(sc);
   }
 }
