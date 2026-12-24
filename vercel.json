@@ -13,7 +13,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i)(twitterbot|facebookexternalhit|facebookcatalog|slackbot|discordbot|telegrambot|whatsapp|linkedinbot|pinterest|googlebot|bingbot|duckduckbot|applebot|embedly|iframely|skypeuripreview|vkshare|redditbot|line/|yahoo|mastodon|bluesky|misskey)"
+          "value": "(Twitterbot|twitterbot|facebookexternalhit|facebookcatalog|Slackbot|slackbot|Discordbot|discordbot|Telegrambot|telegrambot|WhatsApp|whatsapp|LinkedInBot|linkedinbot|Pinterest|pinterest|Googlebot|googlebot|bingbot|DuckDuckBot|duckduckbot|Applebot|applebot|Embedly|embedly|iframely|SkypeUriPreview|skypeuripreview|VKShare|vkshare|redditbot|Line/|line/|Yahoo|yahoo|Mastodon|mastodon|Bluesky|bluesky|Misskey|misskey)"
         }
       ],
       "destination": "/api/ogp"
@@ -24,7 +24,7 @@
         {
           "type": "header",
           "key": "user-agent",
-          "value": "(?i)(twitterbot|facebookexternalhit|facebookcatalog|slackbot|discordbot|telegrambot|whatsapp|linkedinbot|pinterest|googlebot|bingbot|duckduckbot|applebot|embedly|iframely|skypeuripreview|vkshare|redditbot|line/|yahoo|mastodon|bluesky|misskey)"
+          "value": "(Twitterbot|twitterbot|facebookexternalhit|facebookcatalog|Slackbot|slackbot|Discordbot|discordbot|Telegrambot|telegrambot|WhatsApp|whatsapp|LinkedInBot|linkedinbot|Pinterest|pinterest|Googlebot|googlebot|bingbot|DuckDuckBot|duckduckbot|Applebot|applebot|Embedly|embedly|iframely|SkypeUriPreview|skypeuripreview|VKShare|vkshare|redditbot|Line/|line/|Yahoo|yahoo|Mastodon|mastodon|Bluesky|bluesky|Misskey|misskey)"
         }
       ],
       "destination": "/api/ogp"
