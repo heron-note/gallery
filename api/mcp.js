@@ -105,23 +105,120 @@ export function parseNoteHtml(html, sourceUrl, limit) {
     .slice(0, max);
   return { sourceUrl, articles };
 }
-export async function fetchNoteArticles(rawUrl, limit, fetchImpl) {
-  const url = validateNoteUrl(rawUrl);
-  if (!url) return { error: 'invalid-note-url' };
-  const doFetch = fetchImpl || fetch;
-  const res = await doFetch(url, {
-    headers: { 'User-Agent': 'gallery-room-mcp/1.0 (public page reader)' },
-    redirect: 'follow',
-  });
+// creators公開API (プロフィール) の応答を記事一覧に解釈する。
+export function parseNoteContentsApi(json, sourceUrl, limit) {
+  const max = Math.min(24, Math.max(1, Math.trunc(limit) || 8));
+  const contents = (json && json.data && Array.isArray(json.data.contents))
+    ? json.data.contents : [];
+  const articles = contents
+    .filter((c) => c && c.name && c.key &&
+      (!c.status || c.status === 'published'))
+    .map((c) => ({
+      title: String(c.name).trim().slice(0, 160),
+      url: 'https://note.com/' +
+        ((c.user && c.user.urlname) || '') + '/n/' + c.key,
+      publishedAt: c.publishAt || c.createdAt || null,
+      thumbnailUrl: c.eyecatch || '',
+    }))
+    .filter((a) => a.title && /\/n\/[A-Za-z0-9_-]+$/.test(a.url));
+  articles.sort((x, y) =>
+    String(y.publishedAt || '').localeCompare(String(x.publishedAt || '')));
+  return { sourceUrl, articles: articles.slice(0, max),
+    isLastPage: !!(json && json.data && json.data.isLastPage) };
+}
+// マガジン公開API (v3) の応答を記事一覧に解釈する。
+export function parseNoteMagazineApi(json, sourceUrl, limit) {
+  const max = Math.min(24, Math.max(1, Math.trunc(limit) || 8));
+  const notes = (json && json.data && Array.isArray(json.data.notes))
+    ? json.data.notes : [];
+  const articles = notes
+    .filter((c) => c && c.name && c.key &&
+      (!c.status || c.status === 'published'))
+    .map((c) => ({
+      title: String(c.name).trim().slice(0, 160),
+      url: 'https://note.com/' +
+        ((c.user && c.user.urlname) || '') + '/n/' + c.key,
+      publishedAt: c.publish_at || c.added_at || null,
+      thumbnailUrl: c.eyecatch_url || '',
+    }))
+    .filter((a) => a.title && /\/n\/[A-Za-z0-9_-]+$/.test(a.url));
+  articles.sort((x, y) =>
+    String(y.publishedAt || '').localeCompare(String(x.publishedAt || '')));
+  return { sourceUrl, articles: articles.slice(0, max) };
+}
+const NOTE_FETCH_HEADERS = {
+  'User-Agent': 'gallery-room-mcp/1.0 (public page reader)' };
+async function fetchNoteText(doFetch, target) {
+  const res = await doFetch(target, {
+    headers: NOTE_FETCH_HEADERS, redirect: 'follow' });
   // リダイレクト先も note.com 内だけ許す
   if (res.url && !validateNoteUrl(res.url) &&
       !/^https:\/\/(www\.)?note\.com\//.test(res.url)) {
     return { error: 'redirect-outside-note' };
   }
   if (!res.ok) return { error: 'note-fetch-failed', status: res.status };
-  const html = await res.text();
-  if (html.length > 4 * 1024 * 1024) return { error: 'note-page-too-large' };
-  return parseNoteHtml(html, url, limit);
+  const text = await res.text();
+  if (text.length > 4 * 1024 * 1024) return { error: 'note-page-too-large' };
+  return { text };
+}
+export async function fetchNoteArticles(rawUrl, limit, fetchImpl) {
+  const url = validateNoteUrl(rawUrl);
+  if (!url) return { error: 'invalid-note-url' };
+  const doFetch = fetchImpl || fetch;
+  const max = Math.min(24, Math.max(1, Math.trunc(limit) || 8));
+  const seg = new URL(url).pathname.split('/').filter(Boolean);
+  // プロフィール /<user>: creators公開API (ページ送りで必要数まで)
+  if (seg.length === 1) {
+    const user = seg[0];
+    const all = [];
+    let lastPage = false;
+    for (let page = 1; page <= 5 && all.length < max && !lastPage; page++) {
+      const apiUrl = 'https://note.com/api/v2/creators/' +
+        encodeURIComponent(user) + '/contents?kind=note&page=' + page;
+      const got = await fetchNoteText(doFetch, apiUrl);
+      if (got.error) return got;
+      let json;
+      try { json = JSON.parse(got.text); } catch {
+        return { error: 'note-parse-failed', sourceUrl: url };
+      }
+      const part = parseNoteContentsApi(json, url, max);
+      all.push(...part.articles);
+      lastPage = part.isLastPage;
+    }
+    const seen = new Set();
+    const articles = all.filter((a) =>
+      !seen.has(a.url) && seen.add(a.url)).slice(0, max);
+    // 0件は成功扱いにしない (拾えなかったことを結果で示す)
+    if (!articles.length) {
+      return { error: 'note-articles-not-found', sourceUrl: url };
+    }
+    return { sourceUrl: url, articles };
+  }
+  // マガジン /<user>/m/<key>: マガジン公開API (v3)
+  if (seg.length === 3 && seg[1] === 'm') {
+    const apiUrl = 'https://note.com/api/v3/magazines/' +
+      encodeURIComponent(seg[2]) + '/notes';
+    const got = await fetchNoteText(doFetch, apiUrl);
+    if (got.error) return got;
+    let json;
+    try { json = JSON.parse(got.text); } catch {
+      return { error: 'note-parse-failed', sourceUrl: url };
+    }
+    const parsed = parseNoteMagazineApi(json, url, max);
+    if (!parsed.articles.length) {
+      return { error: 'note-articles-not-found', sourceUrl: url };
+    }
+    return parsed;
+  }
+  // 記事単体 /<user>/n/<key> と マガジン一覧 /<user>/magazines:
+  // ページHTMLから拾う (単体は og メタ、一覧は記事リンク)。
+  const got = await fetchNoteText(doFetch, url);
+  if (got.error) return got;
+  const parsed = parseNoteHtml(got.text, url, max);
+  if (!parsed.articles.length) {
+    return { error: 'note-articles-not-found', sourceUrl: url };
+  }
+  return parsed;
 }
 
 /* ---------------- MCP ツール定義 ---------------- */
@@ -184,14 +281,14 @@ export const MCP_TOOLS = [
     inputSchema: { type: 'object', required: ['url'], properties: {
       url: { type: 'string' }, limit: { type: 'integer' } } } },
   { name: 'preview_note_exhibits',
-    description: 'note最新記事を展示枠へ入れた場合の「今の展示→新しい展示」対応を確認する (変更しない)',
+    description: 'note最新記事を展示枠へ入れた場合の「今の展示→新しい展示」対応を確認する (変更しない)。展示に入るのはタイトルとURLだけで、画像は表示時にリンク先のOGPで取得される',
     inputSchema: { type: 'object', required: ['url'], properties: {
       roomId: roomArg, url: { type: 'string' }, limit: { type: 'integer' },
       floor: { type: 'integer' }, startIndex: { type: 'integer' },
       keepIndexes: { type: 'array', items: { type: 'integer' },
         description: '上書きしない固定枠のindex' } } } },
   { name: 'apply_note_exhibits',
-    description: 'note最新記事を展示枠へまとめて差し替える。confirm=true が必要。keepIndexes の枠は上書きしない',
+    description: 'note最新記事を展示枠へまとめて差し替える。confirm=true が必要。keepIndexes の枠は上書きしない。展示にはタイトルとURLだけを入れ、画像は保存しない (表示時にOGPで取得)',
     inputSchema: { type: 'object', required: ['url', 'confirm'], properties: {
       roomId: roomArg, url: { type: 'string' }, limit: { type: 'integer' },
       floor: { type: 'integer' }, startIndex: { type: 'integer' },
@@ -371,8 +468,9 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
       mapping.push({
         floor, index: slot,
         current: { title: current.title || '', url: current.url || '' },
+        // 展示に入れるのは title と url だけ。画像は保存せず、
+        // 表示時にリンク先の og:image を取得する (元の仕様)。
         next: { title: article.title, url: article.url,
-          imageUrl: article.thumbnailUrl || '',
           publishedAt: article.publishedAt },
       });
       slot++;
@@ -395,7 +493,7 @@ export async function callMcpTool(store, auth, name, args, opts = {}) {
       const prev = fd.exhibits[row.index] || {};
       fd.exhibits[row.index] = {
         title: row.next.title, url: row.next.url,
-        imageUrl: row.next.imageUrl, dataUrl: '',
+        imageUrl: '', dataUrl: '',
         color: prev.color || '#7fb3d5',
       };
     }
