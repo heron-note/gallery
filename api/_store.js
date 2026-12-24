@@ -10,7 +10,13 @@ const CHAT_MIN_INTERVAL_MS = 1500;
 const CHAT_MAX_PER_MINUTE = 8;
 const PRESENCE_VISIBLE_SEC = 12;
 const PRESENCE_DELETE_SEC = 20;
-export const SESSION_DAYS = 30;
+export const SESSION_DAYS = 365;
+const DAY_MS = 24 * 3600 * 1000;
+// スライディング延長: 有効なセッションは、認証チェック時に残りが
+// SESSION_RENEW_WITHIN_MS を切っていたら now + SESSION_DAYS へ延長する。
+// 延長直後の残りは SESSION_DAYS ちょうどになるため、DB 書き込みは
+// 1セッションあたり最大で1日1回までしか発生しない。
+export const SESSION_RENEW_WITHIN_MS = (SESSION_DAYS - 1) * DAY_MS;
 
 export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
 export const accountHashOf = (userKey) => createHash('sha256').update(String(userKey)).digest('hex');
@@ -774,7 +780,22 @@ class NeonStore {
     if (base.account && base.account.status !== 'active') {
       return { status: 'account-suspended', ...base };
     }
+    await this.extendSessionExpiry(hashToken(token), r.expires_at);
     return { status: 'valid', ...base };
+  }
+  // スライディング延長: 残りが閾値を切った有効セッションだけ期限を延ばす。
+  // 延長できなくても認証自体は失敗させない。
+  async extendSessionExpiry(tokenHash, expiresAt) {
+    const now = Date.now();
+    if (new Date(expiresAt).getTime() - now >= SESSION_RENEW_WITHIN_MS) return false;
+    try {
+      const next = new Date(now + SESSION_DAYS * DAY_MS).toISOString();
+      await this.sql`UPDATE user_sessions SET expires_at = ${next}::timestamptz
+        WHERE token_hash = ${tokenHash} AND revoked_at IS NULL`;
+      return true;
+    } catch {
+      return false;
+    }
   }
   async revokeSession(token) {
     await this.ensure();
@@ -1609,6 +1630,11 @@ class MemoryStore {
     if (s.expiresAt <= Date.now()) return { status: 'expired', ...base };
     if (account && account.status === 'banned') return { status: 'account-banned', ...base };
     if (account && account.status !== 'active') return { status: 'account-suspended', ...base };
+    // スライディング延長 (NeonStore.extendSessionExpiry と同じ条件)
+    const now = Date.now();
+    if (s.expiresAt - now < SESSION_RENEW_WITHIN_MS) {
+      s.expiresAt = now + SESSION_DAYS * DAY_MS;
+    }
     return { status: 'valid', ...base };
   }
   async revokeSession(token) { if (token) this.sessions.delete(hashToken(token)); }
