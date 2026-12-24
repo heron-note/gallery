@@ -133,19 +133,21 @@ const segment = (start, end) => {
   console.log('ogp helper checks ok');
 }
 
-// --- vercel.json のクローラー振り分け ---
+// --- クローラー振り分けは Middleware が担う ---
+// vercel.json の rewrites は静的ファイルが存在するパスでは
+// Vercel 本番で発火しない (2026-12-24 本番検証)。振り分けは
+// ルーティングより前に動く middleware.js が担い、vercel.json
+// 側に UA 条件 rewrite を残さない (二重管理の防止)。
 {
-  const rules = vercel.rewrites || [];
-  assert.equal(rules.length, 2);
-  for (const rule of rules) {
-    assert.equal(rule.destination, '/api/ogp');
-    const ua = rule.has.find((h) => h.type === 'header' && h.key === 'user-agent');
-    assert.ok(ua, 'user-agent condition missing');
-    assert.ok(ua.value.includes('twitterbot'));
-    assert.ok(ua.value.includes('facebookexternalhit'));
-  }
-  assert.deepEqual(rules.map((r) => r.source).sort(), ['/', '/index.html']);
-  console.log('vercel rewrite checks ok');
+  assert.equal(vercel.rewrites, undefined,
+    'vercel.json に rewrites を戻さない (発火しないため)');
+  const mw = readFileSync(new URL('../middleware.js', import.meta.url), 'utf8');
+  assert.ok(mw.includes("from './crawler-ua.js'"));
+  assert.ok(mw.includes('x-middleware-rewrite'));
+  assert.ok(mw.includes('/api/ogp'));
+  assert.ok(mw.includes("'/'") && mw.includes("'/index.html'"),
+    'matcher は / と /index.html を対象にする');
+  console.log('middleware routing checks ok');
 }
 
 // --- ストア: OGP画像の保持と差し替え ---

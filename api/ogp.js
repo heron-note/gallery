@@ -2,8 +2,11 @@
 // GET  /api/ogp?building=01
 //   SNSクローラー向けに、その家の og:title / og:description /
 //   og:image を含む最小HTMLを返す。クローラー振り分けは
-//   vercel.json の rewrite (User-Agent条件) と server.mjs 側で行い、
-//   通常のブラウザには従来どおりアプリ (index.html) が開く。
+//   middleware.js (Vercel Edge Middleware、User-Agent判定) と
+//   server.mjs 側 (ローカル確認用) で行い、通常のブラウザには
+//   従来どおりアプリ (index.html) が開く。vercel.json の rewrites
+//   は静的ファイルが存在するパスでは Vercel 本番で発火しない
+//   ため使わない (2026-12-24 本番検証で確認)。
 //   OGP画像が未登録の家・空き家・家が無い場合は共通OGPへ
 //   フォールバックする (共通画像は api/ogp-image.js が
 //   ?common=1 で返すサイト共通OGP画像)。
@@ -23,18 +26,10 @@ export const COMMON_OGP = {
   image: '/api/ogp-image?common=1',
 };
 
-// SNS・リンクプレビューのクローラー判定。ブラウザのUAには
-// これらの語は含まれないため、通常アクセスは振り分けない。
-export const CRAWLER_UA_PATTERN = new RegExp([
-  'twitterbot', 'facebookexternalhit', 'facebookcatalog', 'slackbot',
-  'discordbot', 'telegrambot', 'whatsapp', 'linkedinbot', 'pinterest',
-  'googlebot', 'bingbot', 'duckduckbot', 'applebot', 'embedly',
-  'iframely', 'skypeuripreview', 'vkshare', 'redditbot', 'line/',
-  'yahoo', 'mastodon', 'bluesky', 'misskey',
-].join('|'), 'i');
-export function isCrawlerUa(ua) {
-  return CRAWLER_UA_PATTERN.test(String(ua || ''));
-}
+// SNS・リンクプレビューのクローラー判定は依存なしの共有
+// モジュール crawler-ua.js が正本 (middleware.js と共用)。
+// ここでは従来の import 元として再exportする。
+export { CRAWLER_UA_PATTERN, isCrawlerUa } from '../crawler-ua.js';
 
 export function validBuildingId(v) {
   return /^\d{2,3}$/.test(String(v || ''));
