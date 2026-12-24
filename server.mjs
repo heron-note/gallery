@@ -14,6 +14,8 @@ import configHandler from './api/config.js';
 import accountsHandler from './api/accounts.js';
 import mcpHandler from './api/mcp.js';
 import facebookHandler from './api/facebook.js';
+import ogpHandler, { isCrawlerUa } from './api/ogp.js';
+import ogpImageHandler from './api/ogp-image.js';
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), 'public');
 const port = Number(process.env.PORT || 3000);
@@ -36,6 +38,17 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/accounts') { await accountsHandler(req, res); return; }
   if (url.pathname === '/api/mcp') { await mcpHandler(req, res); return; }
   if (url.pathname === '/api/facebook') { await facebookHandler(req, res); return; }
+  if (url.pathname === '/api/ogp') { await ogpHandler(req, res); return; }
+  if (url.pathname === '/api/ogp-image') { await ogpImageHandler(req, res); return; }
+  // 家リンクへのクローラーアクセスは個別OGPのHTMLを返す
+  // (Vercel では vercel.json の rewrite が同じ振り分けをする)。
+  // 通常ブラウザは従来どおり index.html のアプリを開く。
+  if (req.method === 'GET' &&
+      (url.pathname === '/' || url.pathname === '/index.html') &&
+      isCrawlerUa(req.headers && req.headers['user-agent'])) {
+    await ogpHandler(req, res);
+    return;
+  }
   let path = decodeURIComponent(url.pathname);
   if (path === '/') path = '/index.html';
   const file = normalize(join(root, path));

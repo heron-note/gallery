@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261221-audit1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261221-audit1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261221-audit1';
+} from './town-layout.js?v=20261224-stage1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261224-stage1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261224-stage1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261221-audit1';
+} from './town-life.js?v=20261224-stage1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261221-audit1';
+} from './avatar-catalog.js?v=20261224-stage1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261221-audit1';
+} from './asset-manifest.js?v=20261224-stage1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261221-audit1';
+} from './seasonal-stage.js?v=20261224-stage1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261221-audit1';
+const BOOT_VERSION = '20261224-stage1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -133,6 +133,28 @@ const assetQueue = new AssetQueue({
 // 日本時間12月1日〜25日いっぱいまでクリスマス、26日から通常へ戻る。
 // ?stage=christmas / ?stage=normal は実画面確認用。
 const seasonalStageOverride = new URLSearchParams(location.search).get('stage') || '';
+// 撮影専用ステージ (?stage=photo&building=01):
+// 街からの導線は無く、URLを知っている人だけが入る隔離表示。
+// 対象の家1軒だけを読み、その家の中の展示を最優先で実物まで
+// 読み込む。編集・保存・プレゼンス接続は一切しない (OGP画像の
+// 登録だけが唯一の書き込み)。パラメータが無い通常表示は不変。
+const PHOTO_STAGE = seasonalStageOverride === 'photo';
+const STAGE_BUILDING_PARAM = new URLSearchParams(location.search)
+  .get('building') || '';
+let stageRoomIdCache = '';
+function stageRoomId() {
+  if (stageRoomIdCache) return stageRoomIdCache;
+  let id = '01';
+  if (/^\d{1,3}$/.test(STAGE_BUILDING_PARAM)) {
+    const plot = TOWN_PLOTS.find((p) => p.num === Number(STAGE_BUILDING_PARAM));
+    if (plot) id = plot.id;
+  } else if (STAGE_BUILDING_PARAM) {
+    const plot = townPlotByBuildingId(STAGE_BUILDING_PARAM);
+    if (plot) id = plot.id;
+  }
+  stageRoomIdCache = id;
+  return id;
+}
 let seasonalStage = seasonalStageAt(Date.now(), seasonalStageOverride);
 let seasonalStageCheckedAt = 0;
 let seasonalStats = null;
@@ -171,6 +193,23 @@ function contextScoreFor(taskLike) {
     ? Math.hypot(loadContext.focusX - pos.x, loadContext.focusZ - pos.z)
     : (Number.isFinite(taskLike.distance) ? taskLike.distance : 40);
   const near = Math.min(dist, 120) * 0.1;
+  // 撮影ステージでは対象の家の中身 (本体・展示・室内・BGM) だけを
+  // 絶対優先にし、それ以外は最後尾へ回す。他家や公園の詳細は
+  // そもそもキューへ積まないので、ここに来るのは空・質感などの
+  // 共通素材だけになる。
+  if (PHOTO_STAGE) {
+    const isStageSpace = meta.spaceKind === 'room' &&
+      String(meta.spaceId || '') === stageRoomId();
+    if (isStageSpace) {
+      if (kind === 'space-full') return -1000;
+      if (kind === 'exhibit-image' && !meta.window) return -990;
+      if (kind === 'interior') return -980;
+      if (kind === 'bgm') return -970;
+      if (kind === 'exhibit-image') return -960;
+      return -900 + near;
+    }
+    return 400 + near;
+  }
   // キャラメイク中はプレビュー用サンプルだけが今必要。閉じたら
   // refreshLoadContext で通常順へ戻し、残ったサンプルは後ろへ回す。
   if (kind === 'weather-visual') return -160;
@@ -1241,6 +1280,8 @@ async function fetchDbProfile() {
   }
 }
 async function putDbProfile(profile, requestToken) {
+  // 撮影ステージではプロフィールも含め保存しない (読み取り専用)。
+  if (PHOTO_STAGE) return false;
   const token = requestToken === undefined ? currentAuthToken() : requestToken;
   if (!token) return false;
   try {
@@ -1401,6 +1442,12 @@ async function loadState() {
 }
 
 function reconcileBootStateLoad() {
+  // 撮影ステージでは通常の差し替え (街の再表示) をしない。
+  // 配置は init のステージ分岐が状態取得の完了後に行う。
+  if (PHOTO_STAGE) {
+    bootTownRefreshPending = true;
+    return;
+  }
   if (loginLoadPaused()) {
     bootTownRefreshPending = true;
     return;
@@ -1540,6 +1587,8 @@ let saveTimer = null;
 function saveState(immediate) {
   if (!bootStateLoadDone) bootPersonalDirty = true;
   const run = async () => {
+    // 撮影ステージでは端末キャッシュへも状態を書き戻さない。
+    if (PHOTO_STAGE) return;
     if (!followMode.active) await savePersonalSettings();
     try {
       const cache = Object.assign({}, state);
@@ -1557,6 +1606,9 @@ function canEditSpace(kind, id) {
   return kind === 'room' && !!authUser.accountId && authUser.roomId === id;
 }
 async function saveSharedSpace(kind, id, draft) {
+  // 撮影ステージは表示・撮影専用。共有状態への保存は一切しない
+  // (唯一の例外は OGP 画像の登録で、専用APIだけを使う)。
+  if (PHOTO_STAGE) { toast('撮影ステージでは保存できません'); return false; }
   if (!canEditSpace(kind, id)) { toast(kind === 'room' ? 'この家を編集する権限がありません' : 'この屋台を編集する権限がありません'); return false; }
   if (kind === 'room' && !draft.exterior) {
     draft = Object.assign({}, draft, {
@@ -2664,6 +2716,10 @@ function failExhibitPreview(frameState, src, reason) {
 function exhibitPreviewRelevant(frameState) {
   const ref = frameState && frameState.ref;
   if (!ref) return false;
+  // 撮影ステージでは対象の家の展示は距離に関係なく常に対象。
+  // 全枠を即時に実物まで読み込むための指定。
+  if (PHOTO_STAGE && ref.kind === 'room' &&
+      String(ref.id || '') === stageRoomId()) return true;
   const target = loadContextTarget();
   if (target && target.kind === ref.kind &&
       String(target.id || '') === String(ref.id || '')) return true;
@@ -6038,6 +6094,8 @@ function removeClickablesIn(group) {
   clickables = clickables.filter((c) => !inside.has(c));
 }
 function queueTownCell(cell, distance) {
+  // 撮影ステージでは街の区画詳細 (他家・公園) を読み込まない。
+  if (PHOTO_STAGE) return;
   if (cell.built || cell.queued) return;
   cell.queued = true;
   queueAsset({
@@ -6054,6 +6112,8 @@ function queueTownCell(cell, distance) {
   });
 }
 function queueTownFurniture(cell, distance) {
+  // 撮影ステージでは街の備品 (街灯・木・ベンチ) を読み込まない。
+  if (PHOTO_STAGE) return;
   if (cell.furnitureBuilt || cell.furnitureQueued) return;
   cell.furnitureQueued = true;
   queueAsset({
@@ -6443,6 +6503,8 @@ function buildTown(focus) {
   // 近い区画だけ詳細化し、遠い区画は簡略表示のままにする。
   const plotsByStreet = new Map();
   for (const plot of TOWN_PLOTS) {
+    // 撮影ステージでは対象の家の区画だけを作る (他家は作らない)。
+    if (PHOTO_STAGE && plot.id !== stageRoomId()) continue;
     const key = townCellKeyOf(plot);
     if (!plotsByStreet.has(key)) plotsByStreet.set(key, []);
     plotsByStreet.get(key).push(plot);
@@ -6485,7 +6547,8 @@ function buildTown(focus) {
   }
   // 中央公園は四つの区画に分け、近い区画だけ詳細化する。
   // 公園を広げても、遠い区画の木・花・ベンチは最初から作らない。
-  for (const qx of [-1, 1]) {
+  // 撮影ステージでは中央公園の区画を作らない。
+  for (const qx of PHOTO_STAGE ? [] : [-1, 1]) {
     for (const qz of [-1, 1]) {
       const key = 'park:' + (qx < 0 ? 'w' : 'e') + (qz < 0 ? 'n' : 's');
       const group = new THREE.Group();
@@ -6581,7 +6644,8 @@ function buildTown(focus) {
     addInstanced(cell.placeholder, unitBoxGeo(), white, lawns);
   }
 
-  buildTownStallMeshes(g, focusPos);
+  // 撮影ステージでは屋台を作らない。
+  if (!PHOTO_STAGE) buildTownStallMeshes(g, focusPos);
 
   // 木・街灯・ベンチの配置計画。座席と街灯位置は先に登録し、
   // 見た目の詳細はセルごとに順次作る (簡略表示を先に出す)。
@@ -6602,7 +6666,10 @@ function buildTown(focus) {
     if (Math.abs(x) <= TOWN_PLAZA.halfX &&
         Math.abs(z) <= TOWN_PLAZA.halfZ) {
       const key = 'park:' + (x < 0 ? 'w' : 'e') + (z < 0 ? 'n' : 's');
-      return townCellByKey.get(key);
+      const parkCell = townCellByKey.get(key);
+      if (parkCell) return parkCell;
+      // 公園区画が無い場合 (撮影ステージ) は最寄り区画へ寄せる。
+      // その区画の詳細化はされないため、表示には出ない。
     }
     let best = townCells[0], bestDist = Infinity;
     for (const cell of townCells) {
@@ -7659,6 +7726,8 @@ function* buildChristmasCellDecor(cell) {
   return true;
 }
 function queueChristmasCellDecor(cell, distance) {
+  // 撮影ステージでは季節飾りの区画詳細を読み込まない。
+  if (PHOTO_STAGE) return;
   if (seasonalStage !== 'christmas' || cell.seasonalBuilt ||
       cell.seasonalQueued) return;
   cell.seasonalQueued = true;
@@ -9449,6 +9518,8 @@ function queueNpcs() {
   });
 }
 function placeNpcs() {
+  // 撮影ステージでは案内NPCを置かない (隔離・単独表示)。
+  if (PHOTO_STAGE) return;
   npcs.forEach((npc, i) => {
     npc.pos.set(i === 0 ? 5.5 : -6.5, 0, 7.4);
     npc.target = null; npc.wait = 1 + i;
@@ -15680,6 +15751,108 @@ window.__galleryPerf = {
 };
 
 /* ---------------- 初期化 ---------------- */
+/* ---------------- 撮影専用ステージ (?stage=photo) ----------------
+   街のUIには導線を置かない。ステージ内だけに最小限の操作
+   (階移動・視点切替・OGP撮影登録) を出す。 */
+function setupPhotoStageUi() {
+  if (document.getElementById('stageUi')) return;
+  const roomId = stageRoomId();
+  const data = state.rooms[roomId] || {};
+  const plot = townPlotById(roomId);
+  const floors = buildingFloors(data);
+  const ui = document.createElement('div');
+  ui.id = 'stageUi';
+  ui.innerHTML =
+    '<div class="stage-title">撮影ステージ: ' +
+      escapeHtml(plot ? plot.address + ' ' : '') +
+      escapeHtml(houseNameOf(data, roomId)) + '</div>' +
+    '<div class="stage-row">' +
+      (floors > 1
+        ? '<button type="button" id="stageFloorDown">下の階</button>' +
+          '<span id="stageFloorLabel"></span>' +
+          '<button type="button" id="stageFloorUp">上の階</button>'
+        : '') +
+      '<button type="button" id="stageCamera">視点切替</button>' +
+    '</div>' +
+    '<div class="stage-row">' +
+      '<button type="button" id="stageOgp">この内観をOGP画像に登録</button>' +
+    '</div>' +
+    '<div class="stage-status" id="stageStatus">' +
+      '展示が実物画像になるまで待ってから撮影してください。</div>';
+  document.body.appendChild(ui);
+  const syncFloor = () => {
+    const label = $('stageFloorLabel');
+    if (label) label.textContent = player.buildingFloor + 'F / ' + floors + 'F';
+  };
+  syncFloor();
+  const moveFloor = (delta) => {
+    const next = clamp(player.buildingFloor + delta, 1, floors);
+    if (next === player.buildingFloor) return;
+    teleportToBuilding(roomId, true, next);
+    refreshExhibitPreviewsForSpace('room', roomId);
+    syncFloor();
+  };
+  const down = $('stageFloorDown');
+  const up = $('stageFloorUp');
+  if (down) down.addEventListener('click', () => moveFloor(-1));
+  if (up) up.addEventListener('click', () => moveFloor(1));
+  $('stageCamera').addEventListener('click', () => {
+    const btn = $('btnCamera');
+    if (btn) btn.click();
+  });
+  $('stageOgp').addEventListener('click', () => {
+    captureAndRegisterOgp().catch((e) => {
+      const st = $('stageStatus');
+      if (st) st.textContent = '登録に失敗しました: ' + (e && e.message || e);
+    });
+  });
+}
+
+// 今見えている内観を 1200x630 (OGP標準比率) で切り取り、
+// その家の個別OGP画像として登録する。書き込みはこの専用API
+// だけで、家の展示・設定データには触らない。
+async function captureAndRegisterOgp() {
+  const status = $('stageStatus');
+  const roomId = stageRoomId();
+  const token = currentAuthToken();
+  if (!token) {
+    if (status) status.textContent =
+      '登録にはログインが必要です。通常画面でログインしてから開き直してください。';
+    return;
+  }
+  if (status) status.textContent = '撮影しています…';
+  // 描画バッファは保持していないため、撮影直前に1フレーム描いて即読む。
+  renderer.render(scene, camera);
+  const src = renderer.domElement;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200; canvas.height = 630;
+  const ctx = canvas.getContext('2d');
+  const target = 1200 / 630;
+  let sw = src.width;
+  let sh = sw / target;
+  if (sh > src.height) { sh = src.height; sw = sh * target; }
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 1200, 630);
+  ctx.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh,
+    0, 0, 1200, 630);
+  const image = canvas.toDataURL('image/jpeg', 0.82);
+  const ogpHeaders = { 'Content-Type': 'application/json' };
+  ogpHeaders.Authorization = 'Bearer ' + token;
+  const res = await fetch('/api/ogp', {
+    method: 'POST',
+    headers: ogpHeaders,
+    body: JSON.stringify({ building: roomId, image }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    if (status) status.textContent = '登録に失敗しました (' +
+      (data.reason || res.status) + ')。権限のあるアカウントでログインしてください。';
+    return;
+  }
+  if (status) status.textContent =
+    'OGP画像を登録しました。SNSで家のリンクを共有するとこの内観がカード画像になります。';
+}
+
 (async function init() {
   setBootProgress(30, '街の情報を読み込んでいます…');
   // 初期取得が遅い場合でも、端末側の姿と街の骨組みで先に操作可能に
@@ -15693,6 +15866,26 @@ window.__galleryPerf = {
   applyVolume();
   refreshPlayerAvatar();
   setBootProgress(58, '近くの家と街灯を用意しています…');
+  if (PHOTO_STAGE) {
+    // 撮影ステージ: 状態取得の完了を待ってから対象の家へ入る。
+    // 仮状態で組み立てると展示が仮画像のまま固まるため、800msの
+    // 先行表示は使わない。本体 (アップロード素材) まで取り切り、
+    // 展示は refreshExhibitPreviewsForSpace で全枠を即時登録する。
+    document.body.classList.add('photo-stage');
+    await stateLoad;
+    const roomId = stageRoomId();
+    await ensureFullSpace('room', roomId, PRIORITY.operation);
+    teleportToBuilding(roomId, true);
+    refreshExhibitPreviewsForSpace('room', roomId);
+    setupPhotoStageUi();
+    renderRoomPanel();
+    setBootProgress(92, '撮影ステージを表示しています…');
+    animate();
+    finishBoot();
+    updateBgmForLocation();
+    // プレゼンス接続 (startMulti) はしない。他の利用者は出ない。
+    return;
+  }
   const params = new URLSearchParams(location.search);
   const roomParam = params.get('room');
   const buildingParam = params.get('building');
@@ -15754,6 +15947,17 @@ window.__galleryPerf = {
   // 初期化の途中で失敗してもロード画面に固定しない。街と操作を
   // 先に開き、状態取得は後追いの再試行で差し替える。
   console.error('init failed; opening town with fallback state', err);
+  if (PHOTO_STAGE) {
+    // 撮影ステージの失敗時もプレゼンス接続はしない。対象の家へ
+    // 入るだけを試し、それも無理なら空のまま表示する。
+    document.body.classList.add('photo-stage');
+    try { teleportToBuilding(stageRoomId(), true); } catch (e) { console.error('stage teleport fallback failed', e); }
+    try { setupPhotoStageUi(); } catch (e) { /* UIが無くても撮影対象は出す */ }
+    try { animate(); } catch (e) { console.error('animate fallback failed', e); }
+    finishBoot();
+    scheduleBootStateRetry();
+    return;
+  }
   try { spawnTown(); } catch (e) { console.error('spawnTown fallback failed', e); }
   try { animate(); } catch (e) { console.error('animate fallback failed', e); }
   finishBoot();

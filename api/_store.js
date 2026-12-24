@@ -72,6 +72,12 @@ export function seedState() {
 // 本体は /api/state?space=room:01 のように1件ずつ必要時に取る。
 function stripHeavySpace(space) {
   if (!space || typeof space !== 'object') return space;
+  // 個別OGP画像の本体は初期取得に入れない (有無だけ残す)。
+  // 実物は /api/ogp-image が配信し、表示側は使わない。
+  if (space.ogpImage) {
+    space.ogpImage = '';
+    space.hasOgpImage = true;
+  }
   const stripFloor = (fd) => {
     if (!fd || typeof fd !== 'object') return;
     if (fd.bgm && fd.bgm.dataUrl) {
@@ -390,6 +396,9 @@ export function mergePreservedSpace(existing, incoming) {
     }
   };
   restoreHeavy(existing, out);
+  // 個別OGP画像は家の編集保存では送られてこない。未送信なら
+  // 登録済みの画像を保持し、編集のたびに消えないようにする。
+  if (!out.ogpImage && existing.ogpImage) out.ogpImage = existing.ogpImage;
   if (out.building && out.building.upper && existing.building &&
       existing.building.upper) {
     out.building = { ...out.building, upper: { ...out.building.upper } };
@@ -491,6 +500,10 @@ export function sanitizeSpace(raw) {
         color: cleanColor(ex.color, d.color),
       };
     }),
+    // 家の個別OGP画像 (撮影ステージで登録した内観写真の dataURL)。
+    // 通常の家編集では送られてこないため、保持は mergePreservedSpace
+    // 側でも行う。登録・差し替えは /api/ogp の専用経路だけ。
+    ogpImage: cleanDataUrl(raw.ogpImage, ['image'], 2 * 1024 * 1024),
   };
   if (!out.exterior) delete out.exterior;
   if (!out.building) delete out.building;
@@ -669,6 +682,20 @@ class NeonStore {
           ARRAY[${section}, ${id}], ${JSON.stringify(space)}::jsonb, true),
         ARRAY['rev'], to_jsonb(COALESCE((value ->> 'rev')::bigint, 0) + 1), true)
       WHERE key = ${STATE_KEY} RETURNING value`;
+    return stripPersonal(clone(rows[0].value));
+  }
+  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
+  // 家の他のデータには触らない。家が無い場合は null。
+  async setRoomOgpImage(id, dataUrl) {
+    await this.ensure();
+    const rows = await this.sql`
+      UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY['rooms', ${id}, 'ogpImage'],
+          to_jsonb(${String(dataUrl || '')}::text), true),
+        ARRAY['rev'], to_jsonb(COALESCE((value ->> 'rev')::bigint, 0) + 1), true)
+      WHERE key = ${STATE_KEY} AND value -> 'rooms' -> ${id} IS NOT NULL
+      RETURNING value`;
+    if (!rows.length) return null;
     return stripPersonal(clone(rows[0].value));
   }
   async getStateRev() {
@@ -1506,6 +1533,13 @@ class MemoryStore {
     if (kind === 'room' && !space.exterior) space.exterior = sanitizeExterior(null);
     if (!space.interior) space.interior = sanitizeInterior(null);
     this.state[section][id] = clone(space);
+    this.state.rev = (Number(this.state.rev) || 0) + 1;
+    return stripPersonal(clone(this.state));
+  }
+  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
+  async setRoomOgpImage(id, dataUrl) {
+    if (!this.state.rooms || !this.state.rooms[id]) return null;
+    this.state.rooms[id] = { ...this.state.rooms[id], ogpImage: String(dataUrl || '') };
     this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
   }
