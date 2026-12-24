@@ -546,3 +546,48 @@ body.furniture-action-open #emoteWrap,body.furniture-action-open #btnChatFab{
 @media (max-height:480px) and (orientation:landscape){
   #furnitureActionBar{bottom:calc(150px + env(safe-area-inset-bottom))}
 }
+
+/* 撮影専用ステージ (?stage=photo): 街のUIを全て隠し、撮影に
+   必要な最小限の操作だけを出す。通常表示には一切影響しない。 */
+body.photo-stage #topbar,
+body.photo-stage #placeActions,
+body.photo-stage #placeBadge,
+body.photo-stage #joystick,
+body.photo-stage #viewJoystick,
+body.photo-stage #btnChatFab,
+body.photo-stage #chatPanel,
+body.photo-stage #minimap,
+body.photo-stage #skyBadge,
+body.photo-stage #nowPlaying,
+body.photo-stage #loadChip,
+body.photo-stage #followBar,
+body.photo-stage #emoteBar,
+body.photo-stage #bubbles {
+  display: none !important;
+}
+#stageUi {
+  position: fixed;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 60;
+  background: rgba(255, 250, 240, .92);
+  color: #2b2438;
+  border-radius: 14px;
+  padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(43, 36, 56, .25);
+  font-size: 13px;
+  max-width: min(340px, 86vw);
+}
+#stageUi .stage-title { font-weight: 800; margin-bottom: 6px; }
+#stageUi .stage-row {
+  display: flex; gap: 6px; align-items: center; margin-top: 6px;
+}
+#stageUi button {
+  font: inherit; font-weight: 700; cursor: pointer;
+  border: 0; border-radius: 999px; padding: 7px 12px;
+  background: #e07856; color: #fff;
+}
+#stageUi #stageCamera, #stageUi #stageFloorDown, #stageUi #stageFloorUp {
+  background: #6a5f7a;
+}
+#stageUi .stage-status { margin-top: 8px; color: #6a5f7a; line-height: 1.5; }

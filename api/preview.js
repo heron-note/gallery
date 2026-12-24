@@ -30,7 +30,11 @@ export default async function handler(req, res) {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; gallery-preview/1.0)' },
       redirect: 'follow'
     });
-    if (!page.ok) return fail(res, 502, 'page fetch failed');
+    // ステータスが 200 でなくても、本文に og:image があれば使う。
+    // note はアカウントによってサーバー側取得へ 404 を返しながら
+    // OGP メタだけ入ったページを返すことがあり、そのままでは
+    // 展示のOGP画像が永久に取れない (家01の heron_sub 記事で実測)。
+    // 判定は og:image の有無で行い、無い場合だけ従来どおり失敗にする。
     const html = (await page.text()).slice(0, 512 * 1024);
     const m = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)
       || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)

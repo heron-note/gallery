@@ -10,7 +10,13 @@ const CHAT_MIN_INTERVAL_MS = 1500;
 const CHAT_MAX_PER_MINUTE = 8;
 const PRESENCE_VISIBLE_SEC = 12;
 const PRESENCE_DELETE_SEC = 20;
-export const SESSION_DAYS = 30;
+export const SESSION_DAYS = 365;
+const DAY_MS = 24 * 3600 * 1000;
+// スライディング延長: 有効なセッションは、認証チェック時に残りが
+// SESSION_RENEW_WITHIN_MS を切っていたら now + SESSION_DAYS へ延長する。
+// 延長直後の残りは SESSION_DAYS ちょうどになるため、DB 書き込みは
+// 1セッションあたり最大で1日1回までしか発生しない。
+export const SESSION_RENEW_WITHIN_MS = (SESSION_DAYS - 1) * DAY_MS;
 
 export const hashToken = (token) => createHash('sha256').update(String(token)).digest('hex');
 export const accountHashOf = (userKey) => createHash('sha256').update(String(userKey)).digest('hex');
@@ -72,6 +78,12 @@ export function seedState() {
 // 本体は /api/state?space=room:01 のように1件ずつ必要時に取る。
 function stripHeavySpace(space) {
   if (!space || typeof space !== 'object') return space;
+  // 個別OGP画像の本体は初期取得に入れない (有無だけ残す)。
+  // 実物は /api/ogp-image が配信し、表示側は使わない。
+  if (space.ogpImage) {
+    space.ogpImage = '';
+    space.hasOgpImage = true;
+  }
   const stripFloor = (fd) => {
     if (!fd || typeof fd !== 'object') return;
     if (fd.bgm && fd.bgm.dataUrl) {
@@ -390,6 +402,9 @@ export function mergePreservedSpace(existing, incoming) {
     }
   };
   restoreHeavy(existing, out);
+  // 個別OGP画像は家の編集保存では送られてこない。未送信なら
+  // 登録済みの画像を保持し、編集のたびに消えないようにする。
+  if (!out.ogpImage && existing.ogpImage) out.ogpImage = existing.ogpImage;
   if (out.building && out.building.upper && existing.building &&
       existing.building.upper) {
     out.building = { ...out.building, upper: { ...out.building.upper } };
@@ -491,6 +506,10 @@ export function sanitizeSpace(raw) {
         color: cleanColor(ex.color, d.color),
       };
     }),
+    // 家の個別OGP画像 (撮影ステージで登録した内観写真の dataURL)。
+    // 通常の家編集では送られてこないため、保持は mergePreservedSpace
+    // 側でも行う。登録・差し替えは /api/ogp の専用経路だけ。
+    ogpImage: cleanDataUrl(raw.ogpImage, ['image'], 2 * 1024 * 1024),
   };
   if (!out.exterior) delete out.exterior;
   if (!out.building) delete out.building;
@@ -671,6 +690,20 @@ class NeonStore {
       WHERE key = ${STATE_KEY} RETURNING value`;
     return stripPersonal(clone(rows[0].value));
   }
+  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
+  // 家の他のデータには触らない。家が無い場合は null。
+  async setRoomOgpImage(id, dataUrl) {
+    await this.ensure();
+    const rows = await this.sql`
+      UPDATE kv SET value = jsonb_set(
+        jsonb_set(value, ARRAY['rooms', ${id}, 'ogpImage'],
+          to_jsonb(${String(dataUrl || '')}::text), true),
+        ARRAY['rev'], to_jsonb(COALESCE((value ->> 'rev')::bigint, 0) + 1), true)
+      WHERE key = ${STATE_KEY} AND value -> 'rooms' -> ${id} IS NOT NULL
+      RETURNING value`;
+    if (!rows.length) return null;
+    return stripPersonal(clone(rows[0].value));
+  }
   async getStateRev() {
     await this.ensure();
     const rows = await this.sql`SELECT COALESCE((value ->> 'rev')::bigint, 0) AS rev
@@ -747,7 +780,22 @@ class NeonStore {
     if (base.account && base.account.status !== 'active') {
       return { status: 'account-suspended', ...base };
     }
+    await this.extendSessionExpiry(hashToken(token), r.expires_at);
     return { status: 'valid', ...base };
+  }
+  // スライディング延長: 残りが閾値を切った有効セッションだけ期限を延ばす。
+  // 延長できなくても認証自体は失敗させない。
+  async extendSessionExpiry(tokenHash, expiresAt) {
+    const now = Date.now();
+    if (new Date(expiresAt).getTime() - now >= SESSION_RENEW_WITHIN_MS) return false;
+    try {
+      const next = new Date(now + SESSION_DAYS * DAY_MS).toISOString();
+      await this.sql`UPDATE user_sessions SET expires_at = ${next}::timestamptz
+        WHERE token_hash = ${tokenHash} AND revoked_at IS NULL`;
+      return true;
+    } catch {
+      return false;
+    }
   }
   async revokeSession(token) {
     await this.ensure();
@@ -1509,6 +1557,13 @@ class MemoryStore {
     this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
   }
+  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
+  async setRoomOgpImage(id, dataUrl) {
+    if (!this.state.rooms || !this.state.rooms[id]) return null;
+    this.state.rooms[id] = { ...this.state.rooms[id], ogpImage: String(dataUrl || '') };
+    this.state.rev = (Number(this.state.rev) || 0) + 1;
+    return stripPersonal(clone(this.state));
+  }
   async getStateRev() { return Number(this.state.rev) || 0; }
   async getProfile(userKey) {
     const p = this.profiles.get(userKey);
@@ -1575,6 +1630,11 @@ class MemoryStore {
     if (s.expiresAt <= Date.now()) return { status: 'expired', ...base };
     if (account && account.status === 'banned') return { status: 'account-banned', ...base };
     if (account && account.status !== 'active') return { status: 'account-suspended', ...base };
+    // スライディング延長 (NeonStore.extendSessionExpiry と同じ条件)
+    const now = Date.now();
+    if (s.expiresAt - now < SESSION_RENEW_WITHIN_MS) {
+      s.expiresAt = now + SESSION_DAYS * DAY_MS;
+    }
     return { status: 'valid', ...base };
   }
   async revokeSession(token) { if (token) this.sessions.delete(hashToken(token)); }

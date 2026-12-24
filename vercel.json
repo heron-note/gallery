@@ -6,6 +6,30 @@
       "maxDuration": 30
     }
   },
+  "rewrites": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i)(twitterbot|facebookexternalhit|facebookcatalog|slackbot|discordbot|telegrambot|whatsapp|linkedinbot|pinterest|googlebot|bingbot|duckduckbot|applebot|embedly|iframely|skypeuripreview|vkshare|redditbot|line/|yahoo|mastodon|bluesky|misskey)"
+        }
+      ],
+      "destination": "/api/ogp"
+    },
+    {
+      "source": "/index.html",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i)(twitterbot|facebookexternalhit|facebookcatalog|slackbot|discordbot|telegrambot|whatsapp|linkedinbot|pinterest|googlebot|bingbot|duckduckbot|applebot|embedly|iframely|skypeuripreview|vkshare|redditbot|line/|yahoo|mastodon|bluesky|misskey)"
+        }
+      ],
+      "destination": "/api/ogp"
+    }
+  ],
   "headers": [
     {
       "source": "/api/(.*)",

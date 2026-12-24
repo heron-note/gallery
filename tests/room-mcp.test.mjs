@@ -96,12 +96,32 @@ assert.equal(parsed.articles.length, 2);
 assert.equal(parsed.articles[0].title, '新しい記事');
 assert.equal(parsed.articles[0].url, 'https://note.com/heron/n/n1111111111a');
 assert.equal(parsed.articles[0].thumbnailUrl, 'https://example.com/new.jpg');
-const fakeFetch = async () => ({
-  ok: true, url: 'https://note.com/heron', text: async () => fixture });
+// プロフィールは creators 公開API (JSON) から拾う
+const apiFixture = JSON.stringify({ data: { isLastPage: true, contents: [
+  { key: 'n1111111111a', name: '新しい記事', status: 'published',
+    publishAt: '2026-12-17T10:00:00+09:00',
+    eyecatch: 'https://example.com/new.jpg', user: { urlname: 'heron' } },
+  { key: 'n2222222222b', name: '古い記事', status: 'published',
+    publishAt: '2026-12-16T10:00:00+09:00',
+    eyecatch: 'https://example.com/old.jpg', user: { urlname: 'heron' } },
+] } });
+const fakeFetch = async (u) => ({
+  ok: true, url: 'https://note.com/heron',
+  text: async () => (String(u).includes('/api/') ? apiFixture : fixture) });
 const fetched = await fetchNoteArticles('https://note.com/heron', 8, fakeFetch);
 assert.equal(fetched.articles.length, 2);
+assert.equal(fetched.articles[0].title, '新しい記事');
+assert.equal(fetched.articles[0].url, 'https://note.com/heron/n/n1111111111a');
 assert.equal((await fetchNoteArticles('https://evil.example/x', 8, fakeFetch)).error,
   'invalid-note-url');
+// 回帰: プロフィールから0件のとき、空の成功にせず拾えなかったことを返す
+const emptyFetch = async () => ({
+  ok: true, url: 'https://note.com/heron',
+  text: async () => JSON.stringify({ data: { isLastPage: true, contents: [] } }) });
+const emptyFetched = await fetchNoteArticles(
+  'https://note.com/heron', 8, emptyFetch);
+assert.equal(emptyFetched.error, 'note-articles-not-found');
+assert.equal(emptyFetched.articles, undefined);
 
 // 対応確認 → 固定枠を守って差し替え
 const preview = await callMcpTool(store, authW, 'preview_note_exhibits',
@@ -110,6 +130,8 @@ const preview = await callMcpTool(store, authW, 'preview_note_exhibits',
 assert.equal(preview.mapping.length, 2);
 assert.equal(preview.mapping[0].index, 1); // 固定枠0を飛ばす
 assert.equal(preview.mapping[0].next.title, '新しい記事');
+// 回帰: 対応表に画像を持たせない (展示へ画像は保存しない)
+assert.equal(preview.mapping[0].next.imageUrl, undefined);
 r = await callMcpTool(store, authW, 'apply_note_exhibits',
   { url: 'https://note.com/heron', keepIndexes: [0] }, { fetchImpl: fakeFetch });
 assert.equal(r.error, 'confirm-required');
@@ -120,6 +142,13 @@ assert.equal(r.ok, true);
 assert.equal(r.space.exhibits[0].title, '新展示'); // 固定枠は不変
 assert.equal(r.space.exhibits[1].title, '新しい記事');
 assert.equal(r.space.exhibits[2].title, '古い記事');
+// 回帰: 差し替え後の展示は title+url のみ。サムネイルは保存しない
+// (表示時にリンク先の og:image を取得する元の仕様)
+assert.equal(r.space.exhibits[1].url, 'https://note.com/heron/n/n1111111111a');
+assert.equal(r.space.exhibits[1].imageUrl, '');
+assert.ok(!r.space.exhibits[1].dataUrl);
+assert.equal(r.space.exhibits[2].imageUrl, '');
+assert.ok(!r.space.exhibits[2].dataUrl);
 // 他人の家へのnote差し替えは不可
 r = await callMcpTool(store, authW, 'apply_note_exhibits',
   { roomId: roomB, url: 'https://note.com/heron', confirm: true },
