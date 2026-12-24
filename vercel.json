@@ -6,30 +6,6 @@
       "maxDuration": 30
     }
   },
-  "rewrites": [
-    {
-      "source": "/",
-      "has": [
-        {
-          "type": "header",
-          "key": "user-agent",
-          "value": ".*(Twitterbot|twitterbot|facebookexternalhit|facebookcatalog|Slackbot|slackbot|Discordbot|discordbot|Telegrambot|telegrambot|WhatsApp|whatsapp|LinkedInBot|linkedinbot|Pinterest|pinterest|Googlebot|googlebot|bingbot|DuckDuckBot|duckduckbot|Applebot|applebot|Embedly|embedly|iframely|SkypeUriPreview|skypeuripreview|VKShare|vkshare|redditbot|Line/|line/|Yahoo|yahoo|Mastodon|mastodon|Bluesky|bluesky|Misskey|misskey).*"
-        }
-      ],
-      "destination": "/api/ogp"
-    },
-    {
-      "source": "/index.html",
-      "has": [
-        {
-          "type": "header",
-          "key": "user-agent",
-          "value": ".*(Twitterbot|twitterbot|facebookexternalhit|facebookcatalog|Slackbot|slackbot|Discordbot|discordbot|Telegrambot|telegrambot|WhatsApp|whatsapp|LinkedInBot|linkedinbot|Pinterest|pinterest|Googlebot|googlebot|bingbot|DuckDuckBot|duckduckbot|Applebot|applebot|Embedly|embedly|iframely|SkypeUriPreview|skypeuripreview|VKShare|vkshare|redditbot|Line/|line/|Yahoo|yahoo|Mastodon|mastodon|Bluesky|bluesky|Misskey|misskey).*"
-        }
-      ],
-      "destination": "/api/ogp"
-    }
-  ],
   "headers": [
     {
       "source": "/api/(.*)",

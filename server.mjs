@@ -41,7 +41,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/ogp') { await ogpHandler(req, res); return; }
   if (url.pathname === '/api/ogp-image') { await ogpImageHandler(req, res); return; }
   // 家リンクへのクローラーアクセスは個別OGPのHTMLを返す
-  // (Vercel では vercel.json の rewrite が同じ振り分けをする)。
+  // (Vercel では middleware.js の Edge Middleware が同じ
+  // 振り分けをする。vercel.json の rewrites は静的ファイルが
+  // あるパスでは本番で発火しないため使わない)。
   // 通常ブラウザは従来どおり index.html のアプリを開く。
   if (req.method === 'GET' &&
       (url.pathname === '/' || url.pathname === '/index.html') &&
