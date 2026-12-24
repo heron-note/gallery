@@ -28,30 +28,29 @@ const segment = (start, end) => {
   const seasonal = readFileSync(new URL('../public/seasonal-stage.js', import.meta.url), 'utf8');
   assert.ok(!seasonal.includes("'photo'"));
 
-  // ステージ分岐: 状態取得完了を待ち、本体を取り切り、対象の家の
-  // 前 (外観が写る位置) へ出て全枠を即時登録する。プレゼンス接続は
-  // しない。家の中へ入る導線 (階移動ボタン) は室内撮影用に残る。
+  // ステージ分岐: 状態取得完了を待ち、本体を取り切り、対象の家へ
+  // 入って全枠を即時登録する。プレゼンス接続はしない。
   const stageInit = segment("document.body.classList.add('photo-stage');\n    await stateLoad;", 'const params = new URLSearchParams(location.search);');
   assert.ok(stageInit.includes('await stateLoad;'));
   assert.ok(stageInit.includes("ensureFullSpace('room', roomId, PRIORITY.operation)"));
-  assert.ok(stageInit.includes('teleportToBuilding(roomId, false);'));
+  assert.ok(stageInit.includes('teleportToBuilding(roomId, true);'));
   assert.ok(stageInit.includes("refreshExhibitPreviewsForSpace('room', roomId);"));
   assert.ok(!stageInit.includes('startMulti();'));
 
-  // 個別OGPは外観 (外から見た家全体) が正。ボタン文言・登録後の
-  // 案内・撮影処理とも外観で揃い、撮影は家の正面から家全体が
-  // 収まる位置へカメラを回してから撮り、元の視点へ戻す。
-  assert.ok(app.includes('この外観をOGP画像に登録'));
-  assert.ok(!app.includes('この内観をOGP画像に登録'));
-  assert.ok(app.includes('共有するとこの外観がカード画像になります'));
+  // 個別OGPは室内 (今見えている内観) が正。ボタン文言・登録後の
+  // 案内・撮影処理とも内観で揃い、撮影はカメラを動かさず現在の
+  // 画面をそのまま切り取る (外観を撮るための正面移動はしない)。
+  assert.ok(app.includes('この内観をOGP画像に登録'));
+  assert.ok(!app.includes('この外観をOGP画像に登録'));
+  assert.ok(app.includes('共有するとこの内観がカード画像になります'));
   const capture = segment('async function captureAndRegisterOgp() {',
     '(async function init() {');
-  assert.ok(capture.includes('houseShapeOf(roomData)'));
-  assert.ok(capture.includes('plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2, 0)'));
-  assert.ok(capture.includes('camera.lookAt(center.x, totalH * 0.45, center.z);'));
-  assert.ok(capture.includes('camera.position.copy(savedCamPos);'));
-  assert.ok(capture.includes('player.avatar.visible = false;'));
-  // 階移動は室内へ入る形のまま (室内の展示撮影もできる)。
+  assert.ok(capture.includes('renderer.render(scene, camera);'));
+  assert.ok(capture.includes('renderer.domElement'));
+  assert.ok(!capture.includes('houseShapeOf(roomData)'));
+  assert.ok(!capture.includes('camera.lookAt'));
+  assert.ok(!capture.includes('camera.position.copy(savedCamPos);'));
+  // 階移動も室内へ入る形 (室内の展示撮影が主目的)。
   assert.ok(app.includes('teleportToBuilding(roomId, true, next);'));
   // 通常初期化側は従来どおり startMulti する (ステージだけ止める)。
   const normalInit = segment('renderRoomPanel();\n  setBootProgress(92', '})().catch((err) => {');
@@ -203,13 +202,15 @@ try {
     'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15');
   assert.equal(r.status, 200);
   assert.ok(r.text.includes('id="scene"'), '通常ブラウザにはアプリを返す');
-  assert.ok(!r.text.includes('og:image'));
-  // クローラー: 家名の og:title、未登録なので og:image は無い。
+  assert.ok(r.text.includes('/api/ogp-image?common=1'),
+    '通常ブラウザにも共通OGPの静的メタが入る');
+  // クローラー: 家名の og:title、画像は共通OGPへフォールバック。
   r = await get('/?building=01', 'Twitterbot/1.0');
   assert.equal(r.status, 200);
   assert.ok(r.text.includes('og:title'));
   assert.ok(r.text.includes('へろんの部屋'), '家名が og:title に入る');
-  assert.ok(!r.text.includes('og:image'), '未登録の家は共通OGP (画像なし)');
+  assert.ok(r.text.includes('/api/ogp-image?common=1'),
+    '未登録の家は共通OGP画像へフォールバック');
   // 未登録の間は画像配信も 404。
   r = await get('/api/ogp-image?building=01');
   assert.equal(r.status, 404);
@@ -247,7 +248,7 @@ try {
   // 家が無い番号は共通OGPへフォールバック。
   r = await get('/?building=77', 'Twitterbot/1.0');
   assert.equal(r.status, 200);
-  assert.ok(!r.text.includes('og:image'));
+  assert.ok(r.text.includes('/api/ogp-image?common=1'));
   console.log('ogp http checks ok');
   console.log('ALL OK');
 } finally {

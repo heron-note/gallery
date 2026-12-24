@@ -506,7 +506,7 @@ export function sanitizeSpace(raw) {
         color: cleanColor(ex.color, d.color),
       };
     }),
-    // 家の個別OGP画像 (撮影ステージで登録した外観写真の dataURL)。
+    // 家の個別OGP画像 (撮影ステージで登録した内観写真の dataURL)。
     // 通常の家編集では送られてこないため、保持は mergePreservedSpace
     // 側でも行う。登録・差し替えは /api/ogp の専用経路だけ。
     ogpImage: cleanDataUrl(raw.ogpImage, ['image'], 2 * 1024 * 1024),
