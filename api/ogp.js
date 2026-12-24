@@ -5,7 +5,8 @@
 //   vercel.json の rewrite (User-Agent条件) と server.mjs 側で行い、
 //   通常のブラウザには従来どおりアプリ (index.html) が開く。
 //   OGP画像が未登録の家・空き家・家が無い場合は共通OGPへ
-//   フォールバックする (画像なしは現行の共通表示と同じ)。
+//   フォールバックする (共通画像は api/ogp-image.js が
+//   ?common=1 で返すサイト共通OGP画像)。
 // POST /api/ogp { building, image }
 //   撮影ステージ (?stage=photo) からのOGP画像登録。書き込みは
 //   この経路だけで、対象は ogpImage フィールドのみ。権限は
@@ -16,6 +17,10 @@ import { readBody, requireSession, send } from './_auth.js';
 export const COMMON_OGP = {
   title: '3D展示室',
   description: '歩き回れる3D展示室。中央公園と通りに家が並び、家の中が展示室になります。',
+  // サイト共通OGP画像の配信パス (実物は api/_common-ogp.js、
+  // 配信は api/ogp-image.js)。index.html の静的 og:image も
+  // 本番ドメインの絶対URLで同じ先を指す。
+  image: '/api/ogp-image?common=1',
 };
 
 // SNS・リンクプレビューのクローラー判定。ブラウザのUAには
@@ -162,7 +167,8 @@ export default async function handler(req, res) {
       encodeURIComponent(validBuildingId(building) ? building : '01');
     let title = COMMON_OGP.title;
     let description = COMMON_OGP.description;
-    let imageUrl = '';
+    // 個別OGP未登録の家・空き家・家が無い場合は共通OGP画像。
+    let imageUrl = origin + COMMON_OGP.image;
     if (room && room.occupied) {
       const name = String(room.sign || room.name || '').trim() ||
         ('家' + building);
@@ -184,7 +190,7 @@ export default async function handler(req, res) {
       const origin = requestOrigin(req);
       sendHtml(res, 200, buildOgpHtml({
         title: COMMON_OGP.title, description: COMMON_OGP.description,
-        pageUrl: origin + '/', imageUrl: '',
+        pageUrl: origin + '/', imageUrl: origin + COMMON_OGP.image,
       }));
     } catch (e) {
       send(res, 500, { ok: false, reason: 'server-error' });
