@@ -28,14 +28,31 @@ const segment = (start, end) => {
   const seasonal = readFileSync(new URL('../public/seasonal-stage.js', import.meta.url), 'utf8');
   assert.ok(!seasonal.includes("'photo'"));
 
-  // ステージ分岐: 状態取得完了を待ち、本体を取り切り、対象の家へ
-  // 入って全枠を即時登録する。プレゼンス接続はしない。
+  // ステージ分岐: 状態取得完了を待ち、本体を取り切り、対象の家の
+  // 前 (外観が写る位置) へ出て全枠を即時登録する。プレゼンス接続は
+  // しない。家の中へ入る導線 (階移動ボタン) は室内撮影用に残る。
   const stageInit = segment("document.body.classList.add('photo-stage');\n    await stateLoad;", 'const params = new URLSearchParams(location.search);');
   assert.ok(stageInit.includes('await stateLoad;'));
   assert.ok(stageInit.includes("ensureFullSpace('room', roomId, PRIORITY.operation)"));
-  assert.ok(stageInit.includes('teleportToBuilding(roomId, true);'));
+  assert.ok(stageInit.includes('teleportToBuilding(roomId, false);'));
   assert.ok(stageInit.includes("refreshExhibitPreviewsForSpace('room', roomId);"));
   assert.ok(!stageInit.includes('startMulti();'));
+
+  // 個別OGPは外観 (外から見た家全体) が正。ボタン文言・登録後の
+  // 案内・撮影処理とも外観で揃い、撮影は家の正面から家全体が
+  // 収まる位置へカメラを回してから撮り、元の視点へ戻す。
+  assert.ok(app.includes('この外観をOGP画像に登録'));
+  assert.ok(!app.includes('この内観をOGP画像に登録'));
+  assert.ok(app.includes('共有するとこの外観がカード画像になります'));
+  const capture = segment('async function captureAndRegisterOgp() {',
+    '(async function init() {');
+  assert.ok(capture.includes('houseShapeOf(roomData)'));
+  assert.ok(capture.includes('plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2, 0)'));
+  assert.ok(capture.includes('camera.lookAt(center.x, totalH * 0.45, center.z);'));
+  assert.ok(capture.includes('camera.position.copy(savedCamPos);'));
+  assert.ok(capture.includes('player.avatar.visible = false;'));
+  // 階移動は室内へ入る形のまま (室内の展示撮影もできる)。
+  assert.ok(app.includes('teleportToBuilding(roomId, true, next);'));
   // 通常初期化側は従来どおり startMulti する (ステージだけ止める)。
   const normalInit = segment('renderRoomPanel();\n  setBootProgress(92', '})().catch((err) => {');
   assert.ok(normalInit.includes('startMulti();'));

@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261224-stage1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261224-stage1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261224-stage1';
+} from './town-layout.js?v=20261224-stage2';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261224-stage2';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261224-stage2';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,17 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261224-stage1';
+} from './town-life.js?v=20261224-stage2';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261224-stage1';
+} from './avatar-catalog.js?v=20261224-stage2';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261224-stage1';
+} from './asset-manifest.js?v=20261224-stage2';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261224-stage1';
+} from './seasonal-stage.js?v=20261224-stage2';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +32,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261224-stage1';
+const BOOT_VERSION = '20261224-stage2';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -15775,10 +15775,10 @@ function setupPhotoStageUi() {
       '<button type="button" id="stageCamera">視点切替</button>' +
     '</div>' +
     '<div class="stage-row">' +
-      '<button type="button" id="stageOgp">この内観をOGP画像に登録</button>' +
+      '<button type="button" id="stageOgp">この外観をOGP画像に登録</button>' +
     '</div>' +
     '<div class="stage-status" id="stageStatus">' +
-      '展示が実物画像になるまで待ってから撮影してください。</div>';
+      '最初は家の外観が写る位置から始まります。家の中へ入ると展示も撮影できます。展示が実物画像になるまで待ってから撮影してください。</div>';
   document.body.appendChild(ui);
   const syncFloor = () => {
     const label = $('stageFloorLabel');
@@ -15808,9 +15808,11 @@ function setupPhotoStageUi() {
   });
 }
 
-// 今見えている内観を 1200x630 (OGP標準比率) で切り取り、
-// その家の個別OGP画像として登録する。書き込みはこの専用API
-// だけで、家の展示・設定データには触らない。
+// 家の外観 (外から見た家全体) を 1200x630 (OGP標準比率) で
+// 切り取り、その家の個別OGP画像として登録する。撮影の間だけ
+// カメラを家の正面へ回し、撮り終えたら元の視点へ戻す。自分の
+// 姿も撮影中だけ隠す。書き込みはこの専用APIだけで、家の
+// 展示・設定データには触らない。
 async function captureAndRegisterOgp() {
   const status = $('stageStatus');
   const roomId = stageRoomId();
@@ -15820,17 +15822,46 @@ async function captureAndRegisterOgp() {
       '登録にはログインが必要です。通常画面でログインしてから開き直してください。';
     return;
   }
-  if (status) status.textContent = '撮影しています…';
+  if (status) status.textContent = '外観を撮影しています…';
+  const plot = townPlotById(roomId);
+  const roomData = state.rooms[roomId] || {};
+  const shape = houseShapeOf(roomData);
+  const floors = buildingFloors(roomData);
+  let totalH = shape.roofHeight;
+  for (let f = 1; f <= floors; f++) totalH += floorHeightOf(shape, f);
+  const src = renderer.domElement;
+  // 切り取り領域 (中央の 1200:630 比率) に効く実効の画角から、
+  // 家全体 (幅・高さとも) が収まる距離を出す。
+  const target = 1200 / 630;
+  let cw = src.width;
+  let ch = cw / target;
+  if (ch > src.height) { ch = src.height; cw = ch * target; }
+  const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const tanV = tanHalf * (ch / src.height);
+  const tanH = tanHalf * camera.aspect * (cw / src.width);
+  const dist = Math.max(
+    (totalH / 2 + 1.2) / Math.max(tanV, 0.05),
+    (shape.width / 2 + 1.2) / Math.max(tanH, 0.05)) * 1.15 +
+    shape.depth / 2;
+  const center = plotWorld(plot, 0, HOUSE_FRONT_Z + shape.depth / 2, 0);
+  const savedCamPos = camera.position.clone();
+  const savedCamQuat = camera.quaternion.clone();
+  const avatarWasVisible = !!(player.avatar && player.avatar.visible);
+  if (player.avatar) player.avatar.visible = false;
+  camera.position.set(
+    center.x + plot.front.x * dist, totalH * 0.55,
+    center.z + plot.front.z * dist);
+  camera.lookAt(center.x, totalH * 0.45, center.z);
   // 描画バッファは保持していないため、撮影直前に1フレーム描いて即読む。
   renderer.render(scene, camera);
-  const src = renderer.domElement;
+  camera.position.copy(savedCamPos);
+  camera.quaternion.copy(savedCamQuat);
+  if (player.avatar) player.avatar.visible = avatarWasVisible;
   const canvas = document.createElement('canvas');
   canvas.width = 1200; canvas.height = 630;
   const ctx = canvas.getContext('2d');
-  const target = 1200 / 630;
-  let sw = src.width;
-  let sh = sw / target;
-  if (sh > src.height) { sh = src.height; sw = sh * target; }
+  const sw = cw;
+  const sh = ch;
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, 1200, 630);
   ctx.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh,
@@ -15850,7 +15881,7 @@ async function captureAndRegisterOgp() {
     return;
   }
   if (status) status.textContent =
-    'OGP画像を登録しました。SNSで家のリンクを共有するとこの内観がカード画像になります。';
+    'OGP画像を登録しました。SNSで家のリンクを共有するとこの外観がカード画像になります。';
 }
 
 (async function init() {
@@ -15867,15 +15898,17 @@ async function captureAndRegisterOgp() {
   refreshPlayerAvatar();
   setBootProgress(58, '近くの家と街灯を用意しています…');
   if (PHOTO_STAGE) {
-    // 撮影ステージ: 状態取得の完了を待ってから対象の家へ入る。
-    // 仮状態で組み立てると展示が仮画像のまま固まるため、800msの
-    // 先行表示は使わない。本体 (アップロード素材) まで取り切り、
-    // 展示は refreshExhibitPreviewsForSpace で全枠を即時登録する。
+    // 撮影ステージ: 状態取得の完了を待ってから対象の家の前へ出る。
+    // 初期視点は外観が写る位置 (家の正面) を基本とし、家の中へ
+    // 入れば展示の撮影もできる。仮状態で組み立てると展示が
+    // 仮画像のまま固まるため、800msの先行表示は使わない。
+    // 本体 (アップロード素材) まで取り切り、展示は
+    // refreshExhibitPreviewsForSpace で全枠を即時登録する。
     document.body.classList.add('photo-stage');
     await stateLoad;
     const roomId = stageRoomId();
     await ensureFullSpace('room', roomId, PRIORITY.operation);
-    teleportToBuilding(roomId, true);
+    teleportToBuilding(roomId, false);
     refreshExhibitPreviewsForSpace('room', roomId);
     setupPhotoStageUi();
     renderRoomPanel();
@@ -15951,7 +15984,7 @@ async function captureAndRegisterOgp() {
     // 撮影ステージの失敗時もプレゼンス接続はしない。対象の家へ
     // 入るだけを試し、それも無理なら空のまま表示する。
     document.body.classList.add('photo-stage');
-    try { teleportToBuilding(stageRoomId(), true); } catch (e) { console.error('stage teleport fallback failed', e); }
+    try { teleportToBuilding(stageRoomId(), false); } catch (e) { console.error('stage teleport fallback failed', e); }
     try { setupPhotoStageUi(); } catch (e) { /* UIが無くても撮影対象は出す */ }
     try { animate(); } catch (e) { console.error('animate fallback failed', e); }
     finishBoot();

@@ -1,5 +1,5 @@
 // Vercel Function: GET /api/ogp-image?building=01
-// 家の個別OGP画像 (撮影ステージで登録した内観写真) の実物を返す。
+// 家の個別OGP画像 (撮影ステージで登録した外観写真) の実物を返す。
 // 未登録・空き家・家が無い場合は 404。og:image のURLとして
 // /api/ogp が返す先。
 import { getStore } from './_store.js';
