@@ -1,4 +1,4 @@
-// CharaCraft モデル組み込み Phase 1 (20261225-deployfix1) の回帰テスト。
+// CharaCraft モデル組み込み Phase 1 (20261225-dispatch1) の回帰テスト。
 // - chara パラメータの正規化 (未知値・範囲外・型違いを既定へ)
 // - プロフィール保存・presence の検証で model/chara が通ること
 // - 自キャラだけ新モデル、他人は従来モデルという配線の静的確認

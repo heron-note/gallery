@@ -3,7 +3,7 @@
 // 解放・再割り当て、詳細、操作記録。実アカウント・実DBは使わない。
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { filterAccounts, addressOfRoom } from '../api/accounts.js';
+import { filterAccounts, addressOfRoom } from '../api/_accounts.js';
 
 const PORT = 3219;
 const BASE = 'http://127.0.0.1:' + PORT;

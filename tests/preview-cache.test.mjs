@@ -11,7 +11,7 @@ delete process.env.DATABASE_URL;
 delete process.env.VERCEL;
 const {
   default: handler, PREVIEW_FRESH_MS, flushPreviewRevalidations,
-} = await import('../api/preview.js');
+} = await import('../api/_preview.js');
 const { getStore, createMemoryStore } = await import('../api/_store.js');
 
 const PAGE_URL = 'https://note.com/testuser/n/n123';
@@ -198,7 +198,7 @@ try {
     'Neon に preview_cache テーブルがある');
   assert.ok(neon.includes('async getPreviewCache(urlHash)'), 'Neon getPreviewCache');
   assert.ok(neon.includes('async putPreviewCache(entry)'), 'Neon putPreviewCache');
-  const previewSrc = readFileSync(new URL('../api/preview.js', import.meta.url), 'utf8');
+  const previewSrc = readFileSync(new URL('../api/_preview.js', import.meta.url), 'utf8');
   assert.ok(previewSrc.includes('stale-while-revalidate'), 'preview は SWR 方式');
   assert.ok(previewSrc.includes('revalidateInBackground'), '裏取り直しの実装がある');
 }

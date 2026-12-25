@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { COMMON_OGP } from '../api/ogp.js';
+import { COMMON_OGP } from '../api/_ogp.js';
 import { COMMON_OGP_IMAGE_DATA_URL } from '../api/_common-ogp.js';
 
 const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');

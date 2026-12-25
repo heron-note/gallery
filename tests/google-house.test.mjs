@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemoryStore } from '../api/_store.js';
-import { filterAccounts } from '../api/accounts.js';
+import { filterAccounts } from '../api/_accounts.js';
 import { readFileSync } from 'node:fs';
 
 async function googleAccount(store, name, sub) {
@@ -119,7 +119,7 @@ test('ユーザー情報の名前はプレイヤー名だけ (Google実名を出
   rows = filterAccounts(accounts, {});
   assert.equal(rows.accounts[0].displayName, 'ぷれいやー');
   // 実名の保存・表示経路がコードに残っていない
-  const profile = readFileSync(new URL('../api/profile.js', import.meta.url), 'utf8');
+  const profile = readFileSync(new URL('../api/_profile.js', import.meta.url), 'utf8');
   assert.doesNotMatch(profile, /claims\.name/);
   const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(app, /claims\.name/);

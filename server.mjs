@@ -5,23 +5,12 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import handler from './api/state.js';
-import previewHandler from './api/preview.js';
-import assetHandler from './api/asset.js';
-import multiHandler from './api/multi.js';
-import profileHandler from './api/profile.js';
-import accountsHandler from './api/accounts.js';
-import mcpHandler from './api/mcp.js';
-import ogpHandler, { isCrawlerUa } from './api/ogp.js';
+import dispatchHandler from './api/index.js';
+import ogpHandler, { isCrawlerUa } from './api/_ogp.js';
 
-// 関数数上限対策で統合したエンドポイントは、本番では vercel.json の
-// rewrites が __ep マーカー付きでホスト側の関数へ振り分ける。
-// ローカルでも同じ経路を通すため、ここで req.url を書き換えてから
-// ホスト側ハンドラを呼ぶ (本番の振り分けそのものを検証できる)。
-function rewrittenUrl(url, destPath, ep) {
-  const q = url.search ? url.search.slice(1) : '';
-  return destPath + '?__ep=' + ep + (q ? '&' + q : '');
-}
+// /api/<name> は本番 (vercel.json の rewrites) と同じく、単一
+// ディスパッチャ api/index.js へ __path マーカー付きで渡す。
+// 本番の振り分けそのものをローカルでも検証できる。
 
 const root = join(fileURLToPath(new URL('.', import.meta.url)), 'public');
 const port = Number(process.env.PORT || 3000);
@@ -35,17 +24,13 @@ const types = {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/api/state') { await handler(req, res); return; }
-  if (url.pathname === '/api/preview') { await previewHandler(req, res); return; }
-  if (url.pathname === '/api/asset') { assetHandler(req, res); return; }
-  if (url.pathname === '/api/multi') { await multiHandler(req, res); return; }
-  if (url.pathname === '/api/profile') { await profileHandler(req, res); return; }
-  if (url.pathname === '/api/config') { req.url = rewrittenUrl(url, '/api/state', 'config'); await handler(req, res); return; }
-  if (url.pathname === '/api/accounts') { await accountsHandler(req, res); return; }
-  if (url.pathname === '/api/mcp') { await mcpHandler(req, res); return; }
-  if (url.pathname === '/api/facebook') { req.url = rewrittenUrl(url, '/api/accounts', 'facebook'); await accountsHandler(req, res); return; }
-  if (url.pathname === '/api/ogp') { await ogpHandler(req, res); return; }
-  if (url.pathname === '/api/ogp-image') { req.url = rewrittenUrl(url, '/api/ogp', 'image'); await ogpHandler(req, res); return; }
+  const apiMatch = /^\/api\/([a-z][a-z0-9-]*)$/.exec(url.pathname);
+  if (apiMatch) {
+    const q = url.search ? url.search.slice(1) : '';
+    req.url = '/api/index?__path=' + apiMatch[1] + (q ? '&' + q : '');
+    await dispatchHandler(req, res);
+    return;
+  }
   // 家リンクへのクローラーアクセスは個別OGPのHTMLを返す
   // (Vercel では middleware.js の Edge Middleware が同じ
   // 振り分けをする。vercel.json の rewrites は静的ファイルが

@@ -4,7 +4,7 @@ import assert from 'node:assert';
 import { createMemoryStore } from '../api/_store.js';
 import {
   callMcpTool, parseNoteHtml, validateNoteUrl, fetchNoteArticles,
-} from '../api/mcp.js';
+} from '../api/_mcp.js';
 
 const store = createMemoryStore();
 const a = await store.issueAccount({

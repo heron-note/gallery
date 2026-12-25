@@ -8,7 +8,7 @@ import {
 } from '../api/_store.js';
 import {
   buildOgpHtml, isCrawlerUa, validBuildingId, validOgpImage,
-} from '../api/ogp.js';
+} from '../api/_ogp.js';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const indexHtml = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');

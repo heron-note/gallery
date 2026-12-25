@@ -1,4 +1,4 @@
-// 重さ対策 第2弾 (20261225-deployfix1) の回帰テスト。
+// 重さ対策 第2弾 (20261225-dispatch1) の回帰テスト。
 // - 読み込みキューの非同期レーン分離 (生成に取得が塞がれない)
 // - 実時間ドライバ (フレームレートに連動しない pump)
 // - 展示テクスチャの2段構え (遠景・窓越しは縮小版、近距離・入室は原寸)
@@ -136,8 +136,8 @@ assert.match(app, /assetQueue\.cacheFor\('exhibit'\)\.set\(taskId, record,/,
   assert.ok(appBoot, 'app.js の BOOT_VERSION がある');
   versions.add(appBoot[1]);
   for (const m of app.matchAll(/\?v=([0-9a-z-]+)/g)) versions.add(m[1]);
-  assert.deepEqual([...versions], ['20261225-deployfix1'],
-    '版数は 20261225-deployfix1 に統一: ' + [...versions].join(','));
+  assert.deepEqual([...versions], ['20261225-dispatch1'],
+    '版数は 20261225-dispatch1 に統一: ' + [...versions].join(','));
 }
 
 console.log('perf-round2.test.mjs OK');
