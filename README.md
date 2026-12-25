@@ -566,7 +566,7 @@ DATABASE_URL='postgresql://...' npm start
   `ogpImage` フィールドのみで、配信は `/api/ogp-image?building=01`。
   通常の家編集では未送信でも保持される (mergePreservedSpace)。
   初期取得 (bootstrap) には本体を含めず `hasOgpImage` だけ残す。
-- 自動撮影 (20261225-autoogp1): 通常運用では手作業登録は不要。
+- 自動撮影 (20261225-listfix1): 通常運用では手作業登録は不要。
   オーナーが自分の家を開いている間、そのクライアントが裏で
   固定の標準視点 (1階・入口側から展示壁を見渡す位置) を
   オフスクリーンに描いて自動登録する。本人の視点は動かさない。
