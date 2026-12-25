@@ -1,6 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/ogp-image", "destination": "/api/ogp?__ep=image" },
+    { "source": "/api/config", "destination": "/api/state?__ep=config" },
+    { "source": "/api/facebook", "destination": "/api/accounts?__ep=facebook" }
+  ],
   "functions": {
     "api/state.js": {
       "maxDuration": 30

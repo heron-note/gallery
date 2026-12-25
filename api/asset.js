@@ -1,6 +1,6 @@
 // GET /api/asset?name=<ファイル名>
-// 部屋01の展示画像とBGM実ファイルを配信する (asset-data.js のbase64を復号)。
-import { ASSETS } from './asset-data.js';
+// 部屋01の展示画像とBGM実ファイルを配信する (_asset-data.js のbase64を復号)。
+import { ASSETS } from './_asset-data.js';
 
 export default function handler(req, res) {
   const q = new URL(req.url, 'http://localhost').searchParams;

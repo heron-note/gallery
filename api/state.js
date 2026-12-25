@@ -10,6 +10,7 @@ import {
   authFailureReason, followTokenForReplaced, isProviderCreatedAccount,
   playerNameForAccount, playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
+import configHandler from './_config.js';
 
 // 家のオーナー・看板に旧版で入った実名が残っていても表示しない。
 // Google等で作られたアカウントの家は、プレイヤー名基準へ置き換える。
@@ -42,6 +43,13 @@ async function scrubHouseNames(store, fullState) {
 export { seedState };
 
 export default async function handler(req, res) {
+  // 関数数上限 (Hobby 12個) 対策: /api/config は vercel.json の
+  // rewrite で /api/state?__ep=config として届く。設定応答はそちらへ。
+  const routeUrl = new URL(req.url || '/', 'http://localhost');
+  if (routeUrl.searchParams.get('__ep') === 'config') {
+    configHandler(req, res);
+    return;
+  }
   try {
     const store = await getStore();
     if (req.method === 'GET') {

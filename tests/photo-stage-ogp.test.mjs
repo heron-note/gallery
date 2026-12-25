@@ -138,9 +138,14 @@ const segment = (start, end) => {
 // Vercel 本番で発火しない (2026-12-24 本番検証)。振り分けは
 // ルーティングより前に動く middleware.js が担い、vercel.json
 // 側に UA 条件 rewrite を残さない (二重管理の防止)。
+// ただし 2026-12-25 の関数数対策で、実ファイルの無い /api/* の
+// 統合 rewrite (宛先は実在する関数) だけは vercel.json に置く。
+// クローラー振り分け ("/" "/index.html") を rewrite に戻さない。
 {
-  assert.equal(vercel.rewrites, undefined,
-    'vercel.json に rewrites を戻さない (発火しないため)');
+  const rewriteSources = (vercel.rewrites || []).map((r) => r.source);
+  assert.ok(!rewriteSources.includes('/') &&
+    !rewriteSources.includes('/index.html'),
+    'クローラー振り分けを vercel.json の rewrites に戻さない');
   const mw = readFileSync(new URL('../middleware.js', import.meta.url), 'utf8');
   assert.ok(mw.includes("from './crawler-ua.js'"));
   assert.ok(mw.includes('x-middleware-rewrite'));
