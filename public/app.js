@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261225-autoogp1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-autoogp1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-autoogp1';
+} from './town-layout.js?v=20261225-listfix1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-listfix1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-listfix1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,21 +12,21 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261225-autoogp1';
+} from './town-life.js?v=20261225-listfix1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261225-autoogp1';
+} from './avatar-catalog.js?v=20261225-listfix1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261225-autoogp1';
+} from './asset-manifest.js?v=20261225-listfix1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261225-autoogp1';
+} from './seasonal-stage.js?v=20261225-listfix1';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261225-autoogp1';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp1';
+} from './chara-params.js?v=20261225-listfix1';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261225-listfix1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -36,7 +36,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp1';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261225-autoogp1';
+const BOOT_VERSION = '20261225-listfix1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -11676,6 +11676,18 @@ function updateTour(dt) {
 $('btnTour').addEventListener('click', () => { if (followMode.active) { toast('追従中は操作できません'); return; } tour.active ? stopTour('自動巡回を止めました') : startTour(); });
 
 /* ---------------- 部屋コントロール (開閉式) ---------------- */
+// 家一覧は読み取り専用モーダル。編集系モーダルの下書きを守るための
+// 共有状態の保留は一覧には当てず、開いている間も取り直しを進めて、
+// 取り直しが済んだら一覧を描き直す (古い入居状態が出続けないように)。
+let buildingListRenderFn = null;
+function buildingListIsOpen() {
+  return loadContext.modalKind === 'building-list' &&
+    !!document.getElementById('buildingList');
+}
+function rerenderBuildingListIfOpen() {
+  if (!buildingListRenderFn || !buildingListIsOpen()) return;
+  try { buildingListRenderFn(); } catch (e) { /* 閉じた直後などは無視 */ }
+}
 function openBuildingList() {
   if (followMode.active) { toast('追従中は操作できません'); return; }
   let html = '<p class="muted">家を選ぶと、その家の前へ移動します。' +
@@ -11712,6 +11724,7 @@ function openBuildingList() {
         teleportToBuilding(b.dataset.building);
       }));
   };
+  buildingListRenderFn = render;
   $('buildingSearch').addEventListener('input', render);
   render();
 }
@@ -11949,6 +11962,7 @@ function closeModal() {
     ? beginSwitchGate('avatar-settings-close') : null;
   modalGeneration += 1;
   placeMenuOpen = false;
+  buildingListRenderFn = null;
   if (avatarSettingsOpen) setAvatarSettingsFocus(false);
   $('modalOverlay').classList.add('hidden');
   $('modalBody').innerHTML = '';
@@ -13094,8 +13108,10 @@ let sharedStateRefreshPendingRev = null;
 async function refreshSharedState(rev) {
   if (sharedStateRefreshInFlight) { sharedStateRefreshPendingRev = rev; return; }
   // 編集・キャラメイク・ログイン切り替え中は壊さず、閉じた後の
-  // 次のポーリングで反映する。
-  if (modalIsOpen() || avatarSettingsOpen || loginLoadPaused()) {
+  // 次のポーリングで反映する。読み取り専用の家一覧だけは例外で、
+  // 開いている間も取り直して一覧を描き直す。
+  if ((modalIsOpen() && !buildingListIsOpen()) ||
+      avatarSettingsOpen || loginLoadPaused()) {
     sharedStateRefreshPendingRev = rev;
     return;
   }
@@ -13118,6 +13134,7 @@ async function refreshSharedState(rev) {
     bootStateServerLoaded = true;
     storageMode = 'neon';
     refreshScene();
+    rerenderBuildingListIfOpen();
     syncLoadContextFromLocation('shared-state-refresh');
     // MCP等で自分の家の配置が変わっていたら、自動撮影の確認を
     // ここでも回す (ハッシュ不一致なら室内にいる間に撮り直す)。
