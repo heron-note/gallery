@@ -1,4 +1,4 @@
-// GET /api/asset?name=<ファイル名>
+// 共有モジュール: GET /api/asset?name=<ファイル名> の実体 (入口は api/index.js)。
 // 部屋01の展示画像とBGM実ファイルを配信する (_asset-data.js のbase64を復号)。
 import { ASSETS } from './_asset-data.js';
 

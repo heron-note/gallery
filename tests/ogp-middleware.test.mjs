@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import middleware, { config } from '../middleware.js';
 import { isCrawlerUa } from '../crawler-ua.js';
-import { isCrawlerUa as isCrawlerUaViaOgp } from '../api/ogp.js';
+import { isCrawlerUa as isCrawlerUaViaOgp } from '../api/_ogp.js';
 
 const CRAWLERS = [
   'Twitterbot/1.0',
@@ -30,7 +30,7 @@ const BROWSERS = [
 assert.deepEqual([...config.matcher].sort(), ['/', '/index.html']);
 console.log('middleware matcher checks ok');
 
-// --- クローラー判定は crawler-ua.js と api/ogp.js で一致する ---
+// --- クローラー判定は crawler-ua.js と api/_ogp.js で一致する ---
 for (const ua of [...CRAWLERS, ...BROWSERS]) {
   assert.equal(isCrawlerUa(ua), isCrawlerUaViaOgp(ua),
     'isCrawlerUa の判定が一致する: ' + ua);

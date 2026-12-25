@@ -1,4 +1,5 @@
-// Vercel Function: 家ごとの個別OGP
+// 共有モジュール: 家ごとの個別OGP (/api/ogp の実体)。
+// 入口は api/index.js の単一ディスパッチャ (詳細はそちら)。
 // GET  /api/ogp?building=01
 //   SNSクローラー向けに、その家の og:title / og:description /
 //   og:image を含む最小HTMLを返す。クローラー振り分けは
@@ -9,15 +10,13 @@
 //   ため使わない (2026-12-24 本番検証で確認)。
 //   OGP画像が未登録の家・空き家・家が無い場合は共通OGPへ
 //   フォールバックする (共通画像は api/_ogp-image.js が
-//   ?common=1 で返すサイト共通OGP画像。関数数上限対策で
-//   /api/ogp-image は rewrite 経由でこのファイルへ同梱)。
+//   ?common=1 で返すサイト共通OGP画像)。
 // POST /api/ogp { building, image }
 //   撮影ステージ (?stage=photo) からのOGP画像登録。書き込みは
 //   この経路だけで、対象は ogpImage フィールドのみ。権限は
 //   家の編集と同じ (スーパーユーザー / 自分の家のアカウント)。
 import { getStore } from './_store.js';
 import { readBody, requireSession, send } from './_auth.js';
-import ogpImageHandler from './_ogp-image.js';
 
 export const COMMON_OGP = {
   title: '3D展示室',
@@ -106,13 +105,6 @@ async function loadRoom(store, building) {
 }
 
 export default async function handler(req, res) {
-  // 関数数上限 (Hobby 12個) 対策: /api/ogp-image は vercel.json の
-  // rewrite で /api/ogp?__ep=image として届く。画像配信はそちらへ。
-  const routeUrl = new URL(req.url || '/', 'http://localhost');
-  if (routeUrl.searchParams.get('__ep') === 'image') {
-    await ogpImageHandler(req, res);
-    return;
-  }
   try {
     const store = await getStore();
     if (req.method === 'POST') {

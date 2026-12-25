@@ -1,39 +1,54 @@
 // Vercel Hobby の関数数上限 (1デプロイあたり Serverless Functions
-// 12個まで) の回帰テスト。2026-12-25、api/ のエンドポイントが
-// 12個 + Middleware で上限を超え、全デプロイが Deploy 段階で
-// 失敗した事故の再発防止。エンドポイントを増やすときは、
-// 既存エンドポイントへの同梱 (rewrite + __ep 振り分け) を検討する。
+// 12個まで) の回帰テスト。
+// 2026-12-25、api/ のエンドポイントが12個 + Middleware で上限を
+// 超え、全デプロイが Deploy 段階で失敗した。再発防止として構造を
+// 「入口は api/index.js の単一ディスパッチャだけ。各処理は
+// api/_<name>.js の共有モジュールに置き、vercel.json の rewrites で
+// 振り分ける」に変えた。エンドポイントを増やすときは
+// モジュール + ROUTES + rewrites に足すだけで、入口関数は増やさない。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-test('api/ のエンドポイント (関数) は12個以下', () => {
-  const endpoints = readdirSync(join(root, 'api'))
+// 入口関数の上限。単一ディスパッチャが原則で、増やす場合も
+// ここを超えたら事故として落とす。
+const ENTRY_LIMIT = 3;
+
+test('api/ の入口関数 (非 _ ファイル) は上限以下', () => {
+  const entries = readdirSync(join(root, 'api'))
     .filter((f) => f.endsWith('.js') && !f.startsWith('_'))
     .sort();
   assert.ok(
-    endpoints.length <= 12,
-    `関数数が上限超過: ${endpoints.length}個 (${endpoints.join(', ')})`);
+    entries.length <= ENTRY_LIMIT,
+    `入口関数が上限超過: ${entries.length}個 (${entries.join(', ')})`);
+  assert.deepEqual(entries, ['index.js'],
+    '入口は単一ディスパッチャ api/index.js だけ');
 });
 
-test('統合エンドポイントの rewrite と __ep 振り分けが揃っている', () => {
+test('全公開パスがディスパッチャ経由でモジュールに届く', async () => {
+  const { ROUTES } = await import('../api/index.js');
   const vercel = JSON.parse(readFileSync(join(root, 'vercel.json'), 'utf8'));
   const rewrites = new Map(
     (vercel.rewrites || []).map((r) => [r.source, r.destination]));
-  assert.equal(rewrites.get('/api/ogp-image'), '/api/ogp?__ep=image');
-  assert.equal(rewrites.get('/api/config'), '/api/state?__ep=config');
-  assert.equal(rewrites.get('/api/facebook'), '/api/accounts?__ep=facebook');
-  const ogp = readFileSync(join(root, 'api/ogp.js'), 'utf8');
-  assert.ok(ogp.includes("searchParams.get('__ep') === 'image'"),
-    'api/ogp.js に画像振り分けがある');
-  const state = readFileSync(join(root, 'api/state.js'), 'utf8');
-  assert.ok(state.includes("searchParams.get('__ep') === 'config'"),
-    'api/state.js に config 振り分けがある');
-  const accounts = readFileSync(join(root, 'api/accounts.js'), 'utf8');
-  assert.ok(accounts.includes("searchParams.get('__ep') === 'facebook'"),
-    'api/accounts.js に facebook 振り分けがある');
+  const names = Object.keys(ROUTES).sort();
+  assert.ok(names.length > 0, 'ROUTES が空でない');
+  for (const name of names) {
+    assert.equal(typeof ROUTES[name], 'function', `ROUTES.${name} は関数`);
+    assert.equal(
+      rewrites.get('/api/' + name), '/api/index?__path=' + name,
+      `vercel.json に /api/${name} の rewrite がある`);
+    assert.ok(
+      existsSync(join(root, 'api', '_' + name + '.js')),
+      `api/_${name}.js モジュールが存在する`);
+  }
+  // rewrite だけあって処理が無いパスが無いことも確認する。
+  for (const source of rewrites.keys()) {
+    if (!source.startsWith('/api/')) continue;
+    const name = source.slice('/api/'.length);
+    assert.ok(name in ROUTES, `${source} に対応する ROUTES がある`);
+  }
 });

@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 const auth = readFileSync(new URL('../api/_auth.js', import.meta.url), 'utf8');
-const accounts = readFileSync(new URL('../api/accounts.js', import.meta.url), 'utf8');
+const accounts = readFileSync(new URL('../api/_accounts.js', import.meta.url), 'utf8');
 
 // 自動再生が拒否されても「解除済み」にしない
 assert.match(app, /function tryPlayBgm\(\)/, 'tryPlayBgm がある');

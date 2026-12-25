@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const profileApi = readFileSync(new URL('../api/profile.js', import.meta.url), 'utf8');
+const profileApi = readFileSync(new URL('../api/_profile.js', import.meta.url), 'utf8');
 
 function segment(start, end) {
   const from = app.indexOf(start);

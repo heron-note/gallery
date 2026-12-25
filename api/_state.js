@@ -1,4 +1,5 @@
-// Vercel Function: GET /api/state , PUT /api/state
+// 共有モジュール: GET /api/state , PUT /api/state の実体。
+// 入口は api/index.js の単一ディスパッチャ (詳細はそちら)。
 // GET は誰でも閲覧可。PUT は家/屋台1件分の編集だけを受け付ける。
 // - スーパーユーザー: 全ての家・屋台を編集可
 // - ID/passアカウント (Google連携後も同じ): 割り当て家だけ編集可
@@ -10,7 +11,7 @@ import {
   authFailureReason, followTokenForReplaced, isProviderCreatedAccount,
   playerNameForAccount, playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
-import configHandler from './_config.js';
+
 
 // 家のオーナー・看板に旧版で入った実名が残っていても表示しない。
 // Google等で作られたアカウントの家は、プレイヤー名基準へ置き換える。
@@ -43,13 +44,6 @@ async function scrubHouseNames(store, fullState) {
 export { seedState };
 
 export default async function handler(req, res) {
-  // 関数数上限 (Hobby 12個) 対策: /api/config は vercel.json の
-  // rewrite で /api/state?__ep=config として届く。設定応答はそちらへ。
-  const routeUrl = new URL(req.url || '/', 'http://localhost');
-  if (routeUrl.searchParams.get('__ep') === 'config') {
-    configHandler(req, res);
-    return;
-  }
   try {
     const store = await getStore();
     if (req.method === 'GET') {

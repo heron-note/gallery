@@ -1,4 +1,4 @@
-// Vercel Function: GET /api/preview?url=<展示リンク>
+// 共有モジュール: GET /api/preview?url=<展示リンク> の実体 (入口は api/index.js)。
 // リンク先ページの og:image を取得して画像そのものを返す。
 // 額縁のテクスチャと拡大表示に使う (ブラウザから直接読めないCORS回避)。
 // SSRF対策: 許可ホストのみ、httpsのみ。

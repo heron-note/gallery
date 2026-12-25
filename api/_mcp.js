@@ -1,4 +1,4 @@
-// 部屋設定MCP: POST /api/mcp (JSON-RPC 2.0 / MCP tools)
+// 共有モジュール: 部屋設定MCP POST /api/mcp (JSON-RPC 2.0 / MCP tools) の実体 (入口は api/index.js)。
 // 認証は専用トークン (Authorization: Bearer mcp_...) のみ。
 // パスワードやメールアドレスは受け取らない。トークンはユーザー管理画面で
 // 発行・失効し、平文は保存しない (ハッシュのみ)。

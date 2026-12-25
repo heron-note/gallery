@@ -1,4 +1,5 @@
-// Vercel Function: /api/accounts
+// 共有モジュール: /api/accounts の実体。
+// 入口は api/index.js の単一ディスパッチャ (詳細はそちら)。
 // スーパーユーザー専用のユーザー管理: 一覧 (検索・絞り込み・並び替え・
 // ページ分け)、詳細、ID/pass発行・再発行・停止/再開・家の解放・
 // 家の再割り当て、操作記録。画面を隠すだけでなくサーバー側で権限を強制する。
@@ -11,7 +12,6 @@ import {
   playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
 import { buildTownPlots } from '../public/town-layout.js';
-import facebookHandler from './_facebook.js';
 
 const ADDRESS_BY_ROOM = new Map(
   buildTownPlots().map((p) => [p.roomId, p.address]));
@@ -121,13 +121,6 @@ function vacantRooms(state, accounts, exceptAccountId) {
 }
 
 export default async function handler(req, res) {
-  // 関数数上限 (Hobby 12個) 対策: /api/facebook は vercel.json の
-  // rewrite で /api/accounts?__ep=facebook として届く。FB処理はそちらへ。
-  const routeUrl = new URL(req.url || '/', 'http://localhost');
-  if (routeUrl.searchParams.get('__ep') === 'facebook') {
-    await facebookHandler(req, res);
-    return;
-  }
   try {
     const store = await getStore();
     if (store.kind === 'none') { send(res, 503, { ok: false, reason: 'no-database' }); return; }

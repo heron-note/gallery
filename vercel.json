@@ -2,12 +2,20 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/api/ogp-image", "destination": "/api/ogp?__ep=image" },
-    { "source": "/api/config", "destination": "/api/state?__ep=config" },
-    { "source": "/api/facebook", "destination": "/api/accounts?__ep=facebook" }
+    { "source": "/api/state", "destination": "/api/index?__path=state" },
+    { "source": "/api/preview", "destination": "/api/index?__path=preview" },
+    { "source": "/api/asset", "destination": "/api/index?__path=asset" },
+    { "source": "/api/multi", "destination": "/api/index?__path=multi" },
+    { "source": "/api/profile", "destination": "/api/index?__path=profile" },
+    { "source": "/api/accounts", "destination": "/api/index?__path=accounts" },
+    { "source": "/api/mcp", "destination": "/api/index?__path=mcp" },
+    { "source": "/api/facebook", "destination": "/api/index?__path=facebook" },
+    { "source": "/api/ogp", "destination": "/api/index?__path=ogp" },
+    { "source": "/api/ogp-image", "destination": "/api/index?__path=ogp-image" },
+    { "source": "/api/config", "destination": "/api/index?__path=config" }
   ],
   "functions": {
-    "api/state.js": {
+    "api/index.js": {
       "maxDuration": 30
     }
   },

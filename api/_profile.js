@@ -1,4 +1,4 @@
-// Vercel Function: /api/profile
+// 共有モジュール: /api/profile の実体 (入口は api/index.js)。
 // ログインと個人設定。ログイン方法は ID/pass (発行制・部屋権限付き) と
 // Google / Apple。どちらもアカウント単位で、後勝ち1セッション。
 // Googleログインでアカウントが作られ、地図から空き家を選んで持てる。

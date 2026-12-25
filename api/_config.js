@@ -1,7 +1,6 @@
 // 共有モジュール: GET /api/config の実体。公開してよい設定だけ返す
-// (クライアントIDは公開値)。Vercel の関数数上限 (Hobby 12個) 対策で
-// 単独エンドポイントにはせず api/state.js に同梱し、vercel.json の
-// rewrite (/api/config -> /api/state?__ep=config) で振り分ける。
+// (クライアントIDは公開値)。入口は api/index.js の単一
+// ディスパッチャ (rewrite: /api/config -> /api/index?__path=config)。
 export default function handler(req, res) {
   const body = {
     googleClientId: process.env.GOOGLE_CLIENT_ID || '',
