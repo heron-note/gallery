@@ -5,8 +5,8 @@
 // - animateAvatar が駆動する userData.parts への関節ファサード
 // - まばたき・髪揺れの継続更新 (charaTick)
 import * as THREE from 'three';
-import { buildCharaCharacter } from './chara-engine.js?v=20261225-listfix1';
-import { normalizeCharaParams } from './chara-params.js?v=20261225-listfix1';
+import { buildCharaCharacter } from './chara-engine.js?v=20261225-autoogp2';
+import { normalizeCharaParams } from './chara-params.js?v=20261225-autoogp2';
 
 // まん丸モデルの頭頂 (約1.84) を基準に、体型で僅かに差を付ける
 export const CHARA_BASE_HEIGHT = 1.84;
