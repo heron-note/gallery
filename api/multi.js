@@ -12,6 +12,9 @@ import { bearerToken, readBody, send } from './_auth.js';
 import {
   normalizeAvatarCatalog, sanitizeEmote,
 } from '../public/avatar-catalog.js';
+import {
+  CHARA_PRESETS, normalizeCharaParams,
+} from '../public/chara-params.js';
 
 function sanitizeName(raw) {
   return String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
@@ -27,6 +30,13 @@ function sanitizeAvatar(raw) {
   }
   const fp = Math.trunc(Number(a.facePattern));
   out.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
+  // モデル種別と CharaCraft パラメータ (Phase 1 では他人の表示に使わないが、
+  // プロフィール保存と同じ形で通し、Phase 2 の他人表示に備える)
+  out.model = a.model === 'chara' ? 'chara' : 'round';
+  out.charaPreset = CHARA_PRESETS.some((p) => p.id === a.charaPreset)
+    ? a.charaPreset : '';
+  out.chara = (a.chara && typeof a.chara === 'object' && !Array.isArray(a.chara))
+    ? normalizeCharaParams(a.chara) : null;
   out.name = sanitizeName(a.name);
   return out;
 }

@@ -165,6 +165,8 @@ fieldset.ex legend{font-size:12px;font-weight:800;padding:0 4px}
 .avatar-layout{display:grid;grid-template-columns:220px 1fr;gap:14px;align-items:start}
 #avatarPreview{width:220px;height:260px;border-radius:14px;background:linear-gradient(#cfe4f5,#f7ead2);border:1px solid var(--line)}
 .avatar-controls{display:grid;gap:9px;align-content:start}
+.model-select-row{display:flex;gap:10px;flex-wrap:wrap}
+.model-select-row label{flex:1;min-width:140px}
 .avatar-controls label{display:grid;gap:4px;font-size:12.5px;font-weight:700}
 .avatar-controls select,.avatar-controls input[type=color],.avatar-controls input[type=text]{padding:7px;border:1px solid var(--line);border-radius:9px;background:#fff;font:inherit;color:var(--ink)}
 .exhibit-hero{width:100%;max-height:68dvh;object-fit:contain;border-radius:12px;background:#fff;cursor:zoom-in}
