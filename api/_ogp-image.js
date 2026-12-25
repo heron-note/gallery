@@ -1,7 +1,9 @@
 // 共有モジュール: GET /api/ogp-image?building=01 の実体。
 // 入口は api/index.js の単一ディスパッチャ (rewrite:
 // /api/ogp-image -> /api/index?__path=ogp-image)。
-// 家の個別OGP画像 (撮影ステージで登録した内観写真) の実物を返す。
+// 家の個別OGP画像 (登録された内観写真) の実物を返す。
+// 登録は /api/ogp 経由だけ (撮影ステージの手作業 / 通常アプリの
+// 自動撮影)。
 // 未登録・空き家・家が無い場合は 404。og:image のURLとして
 // /api/ogp が返す先。
 // GET /api/ogp-image?common=1

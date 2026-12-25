@@ -80,6 +80,8 @@ function stripHeavySpace(space) {
   if (!space || typeof space !== 'object') return space;
   // 個別OGP画像の本体は初期取得に入れない (有無だけ残す)。
   // 実物は /api/ogp-image が配信し、表示側は使わない。
+  // 撮影時ハッシュ (ogpHash) は小さいのでそのまま残し、通常アプリの
+  // 自動撮影が「配置が変わったか」の判定に使う。
   if (space.ogpImage) {
     space.ogpImage = '';
     space.hasOgpImage = true;
@@ -145,6 +147,14 @@ function cleanDataUrl(v, kinds, max) {
   return m && kinds.includes(m[1].toLowerCase().split('/')[0]) ? url : '';
 }
 const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLowerCase() : fallback);
+// 個別OGP画像が「どの配置から撮影されたか」を示すハッシュ。
+// 通常アプリの自動撮影がクライアント側で計算して登録時に付ける。
+// 配置が変わったのにハッシュが古いままなら、次にオーナーが家を
+// 開いたときに自動で撮り直す判定に使う。英数字とハイフンだけ。
+function cleanOgpHash(v) {
+  const s = String(v == null ? '' : v).trim();
+  return /^[a-z0-9-]{1,64}$/i.test(s) ? s : '';
+}
 // 建物外観の部品カタログID (クライアント側 PART_CATALOG と一致させる)。
 // 未知部品は捨てるが、建物自体は preset から生成されて表示される。
 export const BUILDING_PRESETS = ['gallery', 'cafe', 'house', 'shop'];
@@ -404,7 +414,10 @@ export function mergePreservedSpace(existing, incoming) {
   restoreHeavy(existing, out);
   // 個別OGP画像は家の編集保存では送られてこない。未送信なら
   // 登録済みの画像を保持し、編集のたびに消えないようにする。
+  // 撮影時ハッシュも対で保持する (配置が変わっても、ハッシュは
+  // 「撮影時点の配置」を指したままにして、自動撮り直しの判定に使う)。
   if (!out.ogpImage && existing.ogpImage) out.ogpImage = existing.ogpImage;
+  if (!out.ogpHash && existing.ogpHash) out.ogpHash = existing.ogpHash;
   if (out.building && out.building.upper && existing.building &&
       existing.building.upper) {
     out.building = { ...out.building, upper: { ...out.building.upper } };
@@ -506,10 +519,14 @@ export function sanitizeSpace(raw) {
         color: cleanColor(ex.color, d.color),
       };
     }),
-    // 家の個別OGP画像 (撮影ステージで登録した内観写真の dataURL)。
-    // 通常の家編集では送られてこないため、保持は mergePreservedSpace
-    // 側でも行う。登録・差し替えは /api/ogp の専用経路だけ。
+    // 家の個別OGP画像 (内観写真の dataURL)。登録・差し替えは
+    // /api/ogp の専用経路だけ (撮影ステージの手作業か、通常アプリ
+    // の自動撮影)。通常の家編集では送られてこないため、保持は
+    // mergePreservedSpace 側でも行う。
     ogpImage: cleanDataUrl(raw.ogpImage, ['image'], 2 * 1024 * 1024),
+    // その画像がどの配置から撮影されたかのハッシュ (自動撮影用)。
+    // 小さい文字列なのでブートストラップにもそのまま載る。
+    ogpHash: cleanOgpHash(raw.ogpHash),
   };
   if (!out.exterior) delete out.exterior;
   if (!out.building) delete out.building;
@@ -698,14 +715,20 @@ class NeonStore {
       WHERE key = ${STATE_KEY} RETURNING value`;
     return stripPersonal(clone(rows[0].value));
   }
-  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
+  // 個別OGP画像だけを差し替える (/api/ogp からの登録専用)。
   // 家の他のデータには触らない。家が無い場合は null。
-  async setRoomOgpImage(id, dataUrl) {
+  // hash は撮影時点の配置ハッシュ (自動撮影が付ける)。省略時は
+  // 空にして「どの配置で撮ったか不明」として扱い、通常アプリの
+  // 自動撮影が次回入室時に標準視点で撮り直す。
+  async setRoomOgpImage(id, dataUrl, hash) {
     await this.ensure();
     const rows = await this.sql`
       UPDATE kv SET value = jsonb_set(
-        jsonb_set(value, ARRAY['rooms', ${id}, 'ogpImage'],
-          to_jsonb(${String(dataUrl || '')}::text), true),
+        jsonb_set(
+          jsonb_set(value, ARRAY['rooms', ${id}, 'ogpImage'],
+            to_jsonb(${String(dataUrl || '')}::text), true),
+          ARRAY['rooms', ${id}, 'ogpHash'],
+          to_jsonb(${cleanOgpHash(hash)}::text), true),
         ARRAY['rev'], to_jsonb(COALESCE((value ->> 'rev')::bigint, 0) + 1), true)
       WHERE key = ${STATE_KEY} AND value -> 'rooms' -> ${id} IS NOT NULL
       RETURNING value`;
@@ -1594,10 +1617,11 @@ class MemoryStore {
     this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
   }
-  // 個別OGP画像だけを差し替える (撮影ステージからの登録専用)。
-  async setRoomOgpImage(id, dataUrl) {
+  // 個別OGP画像だけを差し替える (/api/ogp からの登録専用)。
+  async setRoomOgpImage(id, dataUrl, hash) {
     if (!this.state.rooms || !this.state.rooms[id]) return null;
-    this.state.rooms[id] = { ...this.state.rooms[id], ogpImage: String(dataUrl || '') };
+    this.state.rooms[id] = { ...this.state.rooms[id],
+      ogpImage: String(dataUrl || ''), ogpHash: cleanOgpHash(hash) };
     this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
   }

@@ -1,0 +1,222 @@
+// 個別OGPの自動撮影・登録 (通常アプリ側) の回帰テスト。
+// 実アカウント・実DBは使わない (メモリストア + ローカルサーバー)。
+// ブラウザ実機での自動撮影そのものの確認は別途行う。ここでは
+// クライアントの配線 (ソース確認) と、撮影時ハッシュの保存・
+// 保持・受け渡し (ストア + HTTP) を固定する。
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import {
+  createMemoryStore, sanitizeSpace, stripHeavyState,
+} from '../api/_store.js';
+import { validOgpHash } from '../api/_ogp.js';
+
+const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+const segment = (start, end) => {
+  const a = app.indexOf(start);
+  const b = app.indexOf(end, a + start.length);
+  assert.ok(a >= 0 && b > a, 'segment missing: ' + start);
+  return app.slice(a, b);
+};
+
+// --- クライアント配線 (ソース確認) ---
+{
+  // 自動撮影の部品が揃っている。
+  for (const needle of [
+    'function ogpLayoutHash(room)',
+    'function ogpExhibitsSettled(roomId)',
+    'function renderOgpInteriorImage(roomId)',
+    'async function ogpAutoRegister(roomId, hash)',
+    'function ogpAutoTick()',
+    'function ogpAutoNoteSaved(roomId)',
+    'function startOgpAuto()',
+    'ogpAuto: () => ogpAutoSnapshot(),',
+  ]) {
+    assert.ok(app.includes(needle), 'missing: ' + needle);
+  }
+
+  const tick = segment('function ogpAutoTick() {', 'function ogpAutoNoteSaved(roomId)');
+  // 撮影ステージ・追従・ログイン切替中・モーダル・家具配置中は動かない。
+  assert.ok(tick.includes('if (PHOTO_STAGE || ogpAuto.inFlight || !townGroup) return;'));
+  assert.ok(tick.includes('if (followMode.active || loginLoadPaused()) return;'));
+  assert.ok(tick.includes('if (modalIsOpen() || furniturePlacement) return;'));
+  // 自分の家の中だけ。他人の家 (管理者でも) では自動登録しない。
+  assert.ok(tick.includes("if (myHouseRoomId() !== roomId || !canEditSpace('room', roomId)) return;"));
+  // 本体未取得の間はハッシュ判定をせず、取得を促して待つ。
+  assert.ok(tick.includes('if (spaceHasHeavyClient(room)) {'));
+  assert.ok(tick.includes("ensureFullSpace('room', roomId, PRIORITY.context)"));
+  // 未登録・ハッシュ無し・ハッシュ不一致が撮り直し条件。
+  assert.ok(tick.includes('const stale = !registered || !room.ogpHash || room.ogpHash !== hash;'));
+  assert.ok(tick.includes('ogpAuto.forceRoom !== roomId'));
+  // 展示の落ち着き待ちと上限・再試行間隔。
+  assert.ok(tick.includes('ogpExhibitsSettled(roomId)'));
+  assert.ok(tick.includes('OGP_AUTO_SETTLE_LIMIT_MS'));
+  assert.ok(tick.includes('OGP_AUTO_MAX_ATTEMPTS'));
+
+  // 撮影はオフスクリーンの固定視点。本人のカメラには触らない。
+  const render = segment('function renderOgpInteriorImage(roomId) {',
+    'async function ogpAutoRegister(roomId, hash)');
+  assert.ok(render.includes('new THREE.WebGLRenderTarget(OGP_AUTO_W, OGP_AUTO_H)'));
+  assert.ok(render.includes('new THREE.PerspectiveCamera('));
+  assert.ok(render.includes('renderer.readRenderTargetPixels('));
+  assert.ok(render.includes('HOUSE_FRONT_Z + 3.4'), '入口側の固定視点');
+  assert.ok(!render.includes('renderer.domElement'),
+    '表示中キャンバスからは撮らない');
+  assert.ok(!render.includes('camera.position') &&
+    !render.includes('camera.lookAt'),
+    '本人のカメラ (camera) は動かさない');
+  // 人物は撮影の間だけ隠す。
+  assert.ok(render.includes('hideAvatar(player.avatar);'));
+  assert.ok(render.includes('for (const user of remoteUsers.values()) hideAvatar(user.avatar);'));
+
+  // 登録はハッシュ付きで専用APIへ。
+  const register = segment('async function ogpAutoRegister(roomId, hash) {',
+    'function ogpAutoTick()');
+  assert.ok(register.includes("fetch('/api/ogp', {"));
+  assert.ok(register.includes('body: JSON.stringify({ building: roomId, image, hash })'));
+  assert.ok(register.includes('room.hasOgpImage = true;'));
+  assert.ok(register.includes('room.ogpHash = hash;'));
+
+  // 保存フック: 自分の家の保存成功で撮り直しを予約する。
+  assert.ok(app.includes("if (kind === 'room') ogpAutoNoteSaved(id);"));
+  // 共有状態の更新 (MCP等の外部変更の反映) でも確認を回す。
+  const refresh = segment('async function refreshSharedState(rev) {',
+    'function pollMultiSoon()');
+  assert.ok(refresh.includes('ogpAutoTick();'));
+  // 初期化で定期確認を始める (通常経路のみ)。
+  const normalInit = segment('renderRoomPanel();\n  setBootProgress(92', '})().catch((err) => {');
+  assert.ok(normalInit.includes('startOgpAuto();'));
+  // 手作業のステージ撮影も配置ハッシュを付けて登録する。
+  const capture = segment('async function captureAndRegisterOgp() {',
+    '(async function init() {');
+  assert.ok(capture.includes('hash: ogpLayoutHash(state.rooms[roomId])'));
+  console.log('auto ogp source checks ok');
+}
+
+// --- ハッシュ形式 ---
+{
+  assert.equal(validOgpHash('v1-0123456789abcdef'), true);
+  assert.equal(validOgpHash('abc'), true);
+  assert.equal(validOgpHash(''), false);
+  assert.equal(validOgpHash('bad hash!'), false);
+  assert.equal(validOgpHash('a'.repeat(65)), false);
+  assert.equal(validOgpHash(null), false);
+  console.log('ogp hash checks ok');
+}
+
+// --- ストア: ハッシュの保存・保持 ---
+{
+  const store = createMemoryStore();
+  const img = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg').toString('base64');
+  const hash = 'v1-0123456789abcdef';
+  // ハッシュ付き登録: 画像とハッシュが対で残る。
+  let updated = await store.setRoomOgpImage('01', img, hash);
+  assert.equal(updated.rooms['01'].ogpImage, img);
+  assert.equal(updated.rooms['01'].ogpHash, hash);
+  // ハッシュ無し登録: 不明として空になる (自動撮影が撮り直す)。
+  updated = await store.setRoomOgpImage('01', img);
+  assert.equal(updated.rooms['01'].ogpHash, '');
+  // sanitize: 正しい形式だけ残る。
+  assert.equal(sanitizeSpace({ ogpHash: hash }).ogpHash, hash);
+  assert.equal(sanitizeSpace({ ogpHash: 'bad hash!' }).ogpHash, '');
+  assert.equal(sanitizeSpace({}).ogpHash, '');
+  // 配置の保存 (ogpImage / ogpHash 未送信) で対のまま保持される。
+  await store.setRoomOgpImage('01', img, hash);
+  const { state } = await store.getState();
+  const saved = await store.putSpace('room', '01',
+    sanitizeSpace({ ...state.rooms['01'], ogpImage: undefined, ogpHash: undefined, name: '名前変更' }));
+  assert.equal(saved.rooms['01'].ogpImage, img, '配置保存で画像が消えない');
+  assert.equal(saved.rooms['01'].ogpHash, hash, '配置保存でハッシュが消えない');
+  // ブートストラップ: 本体は外れ、ハッシュは残る。
+  const boot = stripHeavyState((await store.getState()).state);
+  assert.equal(boot.rooms['01'].ogpImage, '');
+  assert.equal(boot.rooms['01'].hasOgpImage, true);
+  assert.equal(boot.rooms['01'].ogpHash, hash);
+  console.log('store ogp hash checks ok');
+}
+
+// --- HTTP: 登録・保持・ブートストラップ ---
+const PORT = 3225;
+const BASE = 'http://127.0.0.1:' + PORT;
+const SUPER = 'local-super-token-for-test';
+const server = spawn(process.execPath, ['server.mjs'], {
+  cwd: new URL('..', import.meta.url).pathname,
+  env: {
+    ...process.env, PORT: String(PORT), DATABASE_URL: '',
+    GALLERY_LOCAL_SUPERUSER_TOKEN: SUPER,
+  },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+try {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const res = await fetch(BASE + '/api/state');
+      if (res.ok) break;
+    } catch { /* 起動待ち */ }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  const img = 'data:image/jpeg;base64,' +
+    Buffer.from('auto-jpeg-bytes').toString('base64');
+  const hash = 'v1-0123456789abcdef';
+  // 未ログインは 401。
+  let res = await fetch(BASE + '/api/ogp', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ building: '01', image: img, hash }),
+  });
+  assert.equal(res.status, 401);
+  // ハッシュ付き登録: 応答にも保存したハッシュが返る。
+  res = await fetch(BASE + '/api/ogp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + SUPER },
+    body: JSON.stringify({ building: '01', image: img, hash }),
+  });
+  assert.equal(res.status, 200);
+  const posted = await res.json();
+  assert.equal(posted.ok, true);
+  assert.equal(posted.hash, hash);
+  // 画像が配信される。
+  res = await fetch(BASE + '/api/ogp-image?building=01');
+  assert.equal(res.status, 200);
+  assert.equal(Buffer.from(await res.arrayBuffer()).toString(), 'auto-jpeg-bytes');
+  // ブートストラップ: ハッシュと有無が見える (本体は無い)。
+  const bootRes = await fetch(BASE + '/api/state?view=bootstrap');
+  const bootData = await bootRes.json();
+  assert.equal(bootData.state.rooms['01'].ogpImage, '');
+  assert.equal(bootData.state.rooms['01'].hasOgpImage, true);
+  assert.equal(bootData.state.rooms['01'].ogpHash, hash);
+  // 配置の保存 (クライアント同様 ogp 系を送らない) をしても
+  // 画像とハッシュは保持される = 外部変更の検知材料が消えない。
+  const fullRes = await fetch(BASE + '/api/state');
+  const full = (await fullRes.json()).state.rooms['01'];
+  const space = { ...full, name: '自動テストの家' };
+  delete space.ogpImage; delete space.ogpHash; delete space.hasOgpImage;
+  space.exhibits = space.exhibits.map((ex, i) =>
+    i === 0 ? { ...ex, title: '差し替えた展示' } : ex);
+  res = await fetch(BASE + '/api/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + SUPER },
+    body: JSON.stringify({ edit: { kind: 'room', id: '01', space } }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ok, true);
+  res = await fetch(BASE + '/api/ogp-image?building=01');
+  assert.equal(res.status, 200, '配置保存後も画像は残る');
+  const boot2 = await (await fetch(BASE + '/api/state?view=bootstrap')).json();
+  assert.equal(boot2.state.rooms['01'].ogpHash, hash,
+    '配置保存後も撮影時ハッシュは撮影時点のまま');
+  assert.equal(boot2.state.rooms['01'].exhibits[0].title, '差し替えた展示');
+  // ハッシュ無しの登録は「不明」になり、自動撮影の撮り直し対象になる。
+  res = await fetch(BASE + '/api/ogp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + SUPER },
+    body: JSON.stringify({ building: '01', image: img }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).hash, '');
+  const boot3 = await (await fetch(BASE + '/api/state?view=bootstrap')).json();
+  assert.equal(boot3.state.rooms['01'].ogpHash, '');
+  console.log('auto ogp http checks ok');
+  console.log('ALL OK');
+} finally {
+  server.kill('SIGTERM');
+}

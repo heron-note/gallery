@@ -11,10 +11,15 @@
 //   OGP画像が未登録の家・空き家・家が無い場合は共通OGPへ
 //   フォールバックする (共通画像は api/_ogp-image.js が
 //   ?common=1 で返すサイト共通OGP画像)。
-// POST /api/ogp { building, image }
-//   撮影ステージ (?stage=photo) からのOGP画像登録。書き込みは
-//   この経路だけで、対象は ogpImage フィールドのみ。権限は
-//   家の編集と同じ (スーパーユーザー / 自分の家のアカウント)。
+// POST /api/ogp { building, image, hash? }
+//   個別OGP画像の登録。書き込みはこの経路だけで、対象は
+//   ogpImage / ogpHash フィールドのみ。権限は家の編集と同じ
+//   (スーパーユーザー / 自分の家のアカウント)。
+//   登録元は2つ: 撮影ステージ (?stage=photo) の手作業ボタンと、
+//   通常アプリの自動撮影 (オーナーが自分の家を開いている間に
+//   裏で標準視点を撮影する)。hash は撮影時点の配置ハッシュで、
+//   自動撮影が「配置が変わったか」を判定するために一緒に保存
+//   する。手作業登録でも現在の配置ハッシュを送れば対で残る。
 import { getStore } from './_store.js';
 import { readBody, requireSession, send } from './_auth.js';
 
@@ -35,6 +40,10 @@ export { CRAWLER_UA_PATTERN, isCrawlerUa } from '../crawler-ua.js';
 
 export function validBuildingId(v) {
   return /^\d{2,3}$/.test(String(v || ''));
+}
+
+export function validOgpHash(v) {
+  return /^[a-z0-9-]{1,64}$/i.test(String(v || ''));
 }
 
 export function validOgpImage(v) {
@@ -122,6 +131,10 @@ export default async function handler(req, res) {
       }
       const building = body && body.building;
       const image = body && body.image;
+      // 撮影時点の配置ハッシュ。形式が違うものは「不明」として
+      // 空で保存し、自動撮影が次回入室時に撮り直せるようにする。
+      const hash = validOgpHash(body && body.hash)
+        ? String(body.hash) : '';
       if (!validBuildingId(building)) {
         send(res, 400, { ok: false, reason: 'invalid-building' });
         return;
@@ -142,12 +155,12 @@ export default async function handler(req, res) {
         send(res, 503, { ok: false, reason: 'no-database' });
         return;
       }
-      const updated = await store.setRoomOgpImage(building, image);
+      const updated = await store.setRoomOgpImage(building, image, hash);
       if (!updated) {
         send(res, 404, { ok: false, reason: 'not-found' });
         return;
       }
-      send(res, 200, { ok: true, building });
+      send(res, 200, { ok: true, building, hash });
       return;
     }
     if (req.method !== 'GET') {
