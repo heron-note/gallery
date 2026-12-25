@@ -136,8 +136,8 @@ assert.match(app, /assetQueue\.cacheFor\('exhibit'\)\.set\(taskId, record,/,
   assert.ok(appBoot, 'app.js の BOOT_VERSION がある');
   versions.add(appBoot[1]);
   for (const m of app.matchAll(/\?v=([0-9a-z-]+)/g)) versions.add(m[1]);
-  assert.deepEqual([...versions], ['20261225-dispatch1'],
-    '版数は 20261225-dispatch1 に統一: ' + [...versions].join(','));
+  assert.deepEqual([...versions], ['20261225-autoogp1'],
+    '版数は 20261225-autoogp1 に統一: ' + [...versions].join(','));
 }
 
 console.log('perf-round2.test.mjs OK');
