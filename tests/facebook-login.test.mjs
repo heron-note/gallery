@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { createMemoryStore } from '../api/_store.js';
 import {
   verifyFacebookToken, verifySignedRequest,
-} from '../api/facebook.js';
+} from '../api/_facebook.js';
 
 const cfg = { appId: '123', appSecret: 'secret' };
 const fakeFetch = (debug, me) => async (url) => ({

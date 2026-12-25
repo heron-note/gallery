@@ -1,4 +1,7 @@
-// Vercel Function: /api/facebook
+// 共有モジュール: /api/facebook の実体。Vercel の関数数上限
+// (Hobby 12個) 対策で単独エンドポイントにはせず api/accounts.js に
+// 同梱し、vercel.json の rewrite
+// (/api/facebook -> /api/accounts?__ep=facebook) で振り分ける。
 // Facebookログイン (Meta)。サーバー側で認可コードを交換し、
 // debug_token でアプリIDと有効性を検証する。取得は識別子のみで、
 // メールアドレスや実名は取得・保存・表示しない (scope は public_profile)。

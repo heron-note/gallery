@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261224-ogpfix1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261224-ogpfix1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261224-ogpfix1';
+} from './town-layout.js?v=20261225-deployfix1';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-deployfix1';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-deployfix1';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,17 +12,21 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261224-ogpfix1';
+} from './town-life.js?v=20261225-deployfix1';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261224-ogpfix1';
+} from './avatar-catalog.js?v=20261225-deployfix1';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261224-ogpfix1';
+} from './asset-manifest.js?v=20261225-deployfix1';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261224-ogpfix1';
+} from './seasonal-stage.js?v=20261225-deployfix1';
+import {
+  CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
+} from './chara-params.js?v=20261225-deployfix1';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261225-deployfix1';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -32,7 +36,7 @@ import {
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261224-ogpfix1';
+const BOOT_VERSION = '20261225-deployfix1';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -43,6 +47,7 @@ const QUALITY = IS_MOBILE ? {
   rainCount: 520, snowCount: 380, nearDetailRadius: 22,
   interiorRadius: 19, detailRadius: 24, furnitureRadius: 20,
   signRadius: 24, walkerRadius: 32, queueBudgetMs: 2.5, queueConcurrency: 1,
+  queueAsyncConcurrency: 4,
   signTextureScale: 0.75,
 } : {
   name: 'pc', pixelRatioCap: 2, shadowSize: 1024, shadowRange: 42,
@@ -50,6 +55,7 @@ const QUALITY = IS_MOBILE ? {
   rainCount: 1100, snowCount: 800, nearDetailRadius: 30,
   interiorRadius: 26, detailRadius: 30, furnitureRadius: 26,
   signRadius: 32, walkerRadius: 42, queueBudgetMs: 4, queueConcurrency: 2,
+  queueAsyncConcurrency: 6,
   signTextureScale: 1,
 };
 setSurfaceQuality(IS_MOBILE
@@ -121,6 +127,7 @@ function updateLoadChip(force) {
 }
 const assetQueue = new AssetQueue({
   concurrency: QUALITY.queueConcurrency,
+  asyncConcurrency: QUALITY.queueAsyncConcurrency,
   budgetMs: QUALITY.queueBudgetMs,
   onProgress: () => updateLoadChip(),
 });
@@ -619,6 +626,12 @@ function normalizePersonal(raw) {
   avatar.heightScale = clamp(Number(a.heightScale) || 1, 0.92, 1.08);
   const fp = Math.trunc(Number(a.facePattern));
   avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
+  // モデル種別と CharaCraft パラメータ (Phase 1: 自キャラ表示だけに使う)
+  avatar.model = a.model === 'chara' ? 'chara' : 'round';
+  avatar.charaPreset = CHARA_PRESETS.some((p) => p.id === a.charaPreset)
+    ? a.charaPreset : '';
+  avatar.chara = (a.chara && typeof a.chara === 'object' && !Array.isArray(a.chara))
+    ? normalizeCharaParams(a.chara) : null;
   // 髪・服の色: 保存が無ければランダム (全員同じ初期色にしない)
   if (isColor(a.hairColor)) avatar.hairColor = a.hairColor.toLowerCase();
   else { avatar.hairColor = pickRandom(HAIR_COLORS); filled = true; }
@@ -1152,7 +1165,8 @@ function seedState() {
     avatar: { name: '', nameCustom: false, gender: 'female', facePattern: 1, skin: '#ffe0bd', hairStyle: 'bob', hairColor: '#6b4226',
       topStyle: 'hoodie', topColor: '#7fb3d5', bottomType: 'longPants',
       bottomColor: '#4a5a7a', accessory: 'none', shoeType: 'sneaker',
-      shoeColor: '#5a4a6a' }, emoteOrder: null };
+      shoeColor: '#5a4a6a', model: 'round', charaPreset: '', chara: null },
+    emoteOrder: null };
   const r1 = defaultRoom(1);
   r1.name = 'へろんの家'; r1.owner = 'へろん'; r1.occupied = true;
   r1.sign = 'へろんの家'; r1.wallColor = '#f3e2c7';
@@ -2687,11 +2701,95 @@ function scheduleExhibitPreviewRetry(frameState, delayMs) {
     queueExhibitPreview(frameState);
   }, Math.max(50, delayMs || EXHIBIT_PREVIEW_RETRY_MS));
 }
-function applyExhibitTexture(frameState, tex, src) {
+// 展示テクスチャの2段構え。遠景・窓越しの枠は縮小版 (長辺480px) を
+// 使い、近付いた枠と入室中の家の枠だけ原寸を使う。原寸は表示に
+// 切り替わるまで GPU へ転送されない (Texture を作るだけでは転送
+// されない)。切り替えにはヒステリシスを持たせ、境界でちらつかせない。
+const EXHIBIT_SMALL_MAX = 480;
+const EXHIBIT_FULL_NEAR_M = 9;
+const EXHIBIT_FULL_FAR_M = 15;
+function makeExhibitSmallTexture(fullTex) {
+  const img = fullTex && fullTex.image;
+  if (!img || !img.width || !img.height) return fullTex;
+  const scale = Math.min(1,
+    EXHIBIT_SMALL_MAX / Math.max(img.width, img.height));
+  if (scale >= 1) return fullTex;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fullTex;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const small = new THREE.CanvasTexture(canvas);
+    small.colorSpace = THREE.SRGBColorSpace;
+    small.anisotropy = IS_MOBILE ? 2 : 4;
+    small.userData.shared = true;
+    small.userData.exhibitSmall = true;
+    return small;
+  } catch (e) {
+    return fullTex;
+  }
+}
+function makeExhibitTexRecord(fullTex) {
+  const small = makeExhibitSmallTexture(fullTex);
+  return {
+    full: fullTex,
+    small,
+    isExhibitTexRecord: true,
+    dispose() {
+      try { fullTex.dispose(); } catch (e) { /* ignore */ }
+      if (small !== fullTex) {
+        try { small.dispose(); } catch (e) { /* ignore */ }
+      }
+    },
+  };
+}
+// その枠に今どちらの版を出すべきか。窓越しは常に縮小版 (街路から
+// 見る大きさでは原寸と見分けがつかない)。撮影ステージの対象家は
+// 撮影用に常時原寸。
+function exhibitTierFor(frameState, currentTier) {
+  const ref = (frameState && frameState.ref) || {};
+  if (ref.window) return 'small';
+  if (PHOTO_STAGE && ref.kind === 'room' &&
+      String(ref.id || '') === stageRoomId()) return 'full';
+  const target = loadContextTarget();
+  if (target && target.kind === ref.kind &&
+      String(target.id || '') === String(ref.id || '')) return 'full';
+  if (!Number.isFinite(ref.x) || !Number.isFinite(ref.z)) return 'full';
+  const d = Math.hypot(player.pos.x - ref.x, player.pos.z - ref.z);
+  if (currentTier === 'full') {
+    return d > EXHIBIT_FULL_FAR_M ? 'small' : 'full';
+  }
+  return d <= EXHIBIT_FULL_NEAR_M ? 'full' : 'small';
+}
+// 距離・文脈の変化に合わせて、表示中の展示テクスチャを縮小版と
+// 原寸の間で差し替える。約1秒間隔の確認で十分 (境界では
+// ヒステリシスが効く)。シーンから外れた枠は対象外。
+let exhibitTierCheckedAt = 0;
+function refreshExhibitTextureTiers(now) {
+  if (now - exhibitTierCheckedAt < 900) return;
+  exhibitTierCheckedAt = now;
+  for (const frameState of [...exhibitPreviewFrames]) {
+    if (!frameState.loaded || !frameState.texRecord) continue;
+    if (frameState.wasInScene && !exhibitFrameInScene(frameState)) continue;
+    const want = exhibitTierFor(frameState, frameState.texTier);
+    if (want === frameState.texTier) continue;
+    frameState.texTier = want;
+    frameState.planeMat.map = want === 'full'
+      ? frameState.texRecord.full : frameState.texRecord.small;
+    frameState.planeMat.needsUpdate = true;
+  }
+}
+function applyExhibitTexture(frameState, record, src) {
   const ex = currentExhibitForRef(frameState.ref) || frameState.exhibit;
-  if (!tex || !tex.isTexture || exhibitPreviewUrl(ex) !== src) return false;
+  if (!record || !record.full || !record.full.isTexture ||
+      exhibitPreviewUrl(ex) !== src) return false;
   frameState.exhibit = ex;
-  frameState.planeMat.map = tex;
+  frameState.texRecord = record;
+  frameState.texTier = exhibitTierFor(frameState, '');
+  frameState.planeMat.map = frameState.texTier === 'full'
+    ? record.full : record.small;
   frameState.planeMat.needsUpdate = true;
   frameState.loaded = true;
   frameState.loadedSrc = src;
@@ -2750,6 +2848,8 @@ function queueExhibitPreview(frameState) {
     // 編集や本体取得で展示が変わったら、古い実物・仮画像のままにしない。
     frameState.loaded = false;
     frameState.loadedSrc = '';
+    frameState.texRecord = null;
+    frameState.texTier = '';
     frameState.planeMat.map = panelTexture(ex, ex.url ? 'クリックで開く' : '');
     frameState.planeMat.needsUpdate = true;
   }
@@ -2815,6 +2915,9 @@ function queueExhibitPreview(frameState) {
     : (ref && Number.isFinite(ref.distance) ? ref.distance : undefined);
   const entry = {
     id: taskId, manifestId: 'exhibit:image',
+    // 画像取得は Promise で終わる軽い処理。生成系の枠とは別の
+    // 非同期レーンで並列に進める (室内生成に塞がれない)。
+    async: true,
     distance: dist,
     loadRadius: QUALITY.detailRadius + 8,
     position: ref && Number.isFinite(ref.x) ? { x: ref.x, z: ref.z } : null,
@@ -2852,18 +2955,19 @@ function queueExhibitPreview(frameState) {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.anisotropy = IS_MOBILE ? 2 : 4;
         tex.userData.shared = true;
+        const record = makeExhibitTexRecord(tex);
         // キューの時間切れ・取り消しの後に画像が届いても捨てない。
         // 同じ画像を使う仮画像すべてへ実物を差し替え、次回用に残す。
         try {
-          assetQueue.cacheFor('exhibit').set(taskId, tex, { version: 1 });
+          assetQueue.cacheFor('exhibit').set(taskId, record, { version: 1 });
         } catch (e) { /* 表示への差し替えを優先する */ }
         for (const other of [...exhibitPreviewFrames]) {
           const otherEx = currentExhibitForRef(other.ref) || other.exhibit;
           if (exhibitPreviewUrl(otherEx) === src && !other.loaded) {
-            applyExhibitTexture(other, tex, src);
+            applyExhibitTexture(other, record, src);
           }
         }
-        resolve(tex);
+        resolve(record);
       }, undefined, reject);
     }),
   });
@@ -2884,7 +2988,7 @@ function queueExhibitPreview(frameState) {
   handle.promise.then((tex) => {
     if (frameState.attemptSeq !== attempt) return;
     clearTimeout(frameState.watchdogTimer);
-    if (tex && tex.isTexture) {
+    if (tex && tex.isExhibitTexRecord) {
       if (!applyExhibitTexture(frameState, tex, src)) {
         // 展示内容が変わっていたら、新しい内容で読み直す。
         frameState.loadingSrc = '';
@@ -2925,6 +3029,7 @@ function exhibitPreviewStats(kind, id) {
         kind: f.ref && f.ref.kind, id: f.ref && f.ref.id,
         floor: f.ref && f.ref.floor, index: f.ref && f.ref.index,
         window: !!(f.ref && f.ref.window),
+        texTier: f.texTier || '',
         loaded: !!f.loaded, failed: !!f.failed,
         loading: !!f.loadingSrc, hasSrc: !!src,
         srcKind: src.startsWith('data:') ? 'data'
@@ -2954,13 +3059,18 @@ function makeExhibitFrame(ex, w, h, ref) {
   const frame = boxSurf(w + 0.14, h + 0.14, 0.07, 'wood', '#8a6544', 0, 0, -0.02);
   g.add(frame);
   const trimMat = mat('#c9a86a', { roughness: 0.35, metalness: 0.6 });
-  for (const [tw, th, tx, ty] of [
-    [w + 0.05, 0.035, 0, h / 2 + 0.025], [w + 0.05, 0.035, 0, -h / 2 - 0.025],
-    [0.035, h + 0.05, -w / 2 - 0.025, 0], [0.035, h + 0.05, w / 2 + 0.025, 0]]) {
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(tw, th, 0.075), trimMat);
-    trim.position.set(tx, ty, -0.015);
-    g.add(trim);
-  }
+  // 金縁4本は見た目を変えずに1つのインスタンス描画へまとめる
+  // (額1つあたり描画コール 4→1)。
+  addInstanced(g, unitBoxGeo(), trimMat, [
+    { pos: new THREE.Vector3(0, h / 2 + 0.025, -0.015),
+      sx: w + 0.05, sy: 0.035, sz: 0.075 },
+    { pos: new THREE.Vector3(0, -h / 2 - 0.025, -0.015),
+      sx: w + 0.05, sy: 0.035, sz: 0.075 },
+    { pos: new THREE.Vector3(-w / 2 - 0.025, 0, -0.015),
+      sx: 0.035, sy: h + 0.05, sz: 0.075 },
+    { pos: new THREE.Vector3(w / 2 + 0.025, 0, -0.015),
+      sx: 0.035, sy: h + 0.05, sz: 0.075 },
+  ]);
   const planeMat = new THREE.MeshBasicMaterial({ map: panelTexture(ex, ex.url ? 'クリックで開く' : '') });
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, h), planeMat);
   plane.position.z = 0.02;
@@ -2981,6 +3091,7 @@ function makeExhibitFrame(ex, w, h, ref) {
     loadingSrc: '', src: '', fullRequested: false, fullRetryAt: 0,
     retryAt: 0, retryTimer: 0, watchdogTimer: 0,
     attempts: 0, attemptSeq: 0, wasInScene: false,
+    texRecord: null, texTier: '',
   };
   exhibitPreviewFrames.add(frameState);
   queueExhibitPreview(frameState);
@@ -3902,6 +4013,23 @@ function buildAvatar(cfg) {
   return g;
 }
 
+// 自キャラ専用の生成: モデル種別が chara のときだけ CharaCraft モデルで作る。
+// 他ユーザー・NPC・サムネイルは常に従来モデル (組み込み Phase 1 の範囲)。
+// 生成に失敗したら従来モデルへ落とし、表示が止まらないようにする。
+function buildSelfAvatar(cfg) {
+  if (cfg && cfg.model === 'chara' && cfg.chara) {
+    try {
+      return buildCharaAvatar(cfg.chara, {
+        heightScale: cfg.heightScale,
+        nameplate: makeNameplate(cfg),
+      });
+    } catch (e) {
+      console.warn('chara avatar build failed; fallback to round model', e);
+    }
+  }
+  return buildAvatar(cfg);
+}
+
 const emoteMarkTextures = new Map();
 function emoteMarkSprite(id) {
   const def = emoteById(id);
@@ -4210,6 +4338,8 @@ function animateAvatar(avatar, phase, moving, dt, t, emote) {
     avatar.userData.mark.position.set(0.66, 2.5 + Math.sin(t * 3.2) * 0.04, 0);
   }
   updateHearts(avatar, id === 'heart' && prog < 1, e);
+  // CharaCraft モデルはまばたき・髪揺れを自前で進める
+  if (avatar.userData.charaTick) avatar.userData.charaTick(dt, t, moving);
 }
 
 /* ---------------- フロア構築 ---------------- */
@@ -8371,7 +8501,7 @@ let cameraContextKey = '';
 
 function refreshPlayerAvatar() {
   if (player.avatar) { scene.remove(player.avatar); disposeGroup(player.avatar); }
-  player.avatar = buildAvatar(state.avatar);
+  player.avatar = buildSelfAvatar(state.avatar);
   player.avatar.position.copy(player.pos);
   player.avatar.rotation.y = player.yaw;
   syncPlayerAvatarVisibility();
@@ -12535,7 +12665,7 @@ function setPreviewAvatar(cfg) {
   preview.cfg = cfg;
   if (preview.fallback) { preview.avatar = {}; drawPreviewFallback(cfg); return; }
   if (preview.avatar) { preview.scene.remove(preview.avatar); disposeGroup(preview.avatar); }
-  preview.avatar = buildAvatar(Object.assign({}, cfg, { name: '' }));
+  preview.avatar = buildSelfAvatar(Object.assign({}, cfg, { name: '' }));
   preview.scene.add(preview.avatar);
   renderPreviewNow(); // 選んだ髪・服などをすぐ反映する
 }
@@ -12612,6 +12742,16 @@ function openAvatarSettings() {
     '<form class="avatar-controls" id="avatarForm">' +
     '<label>プレイヤー名 (頭上に表示・空欄でゲスト名)<input type="text" name="name" maxlength="16" placeholder="' +
     escapeHtml(guestName()) + '" value="' + escapeHtml(cfg.name || '') + '"></label>' +
+    '<div class="model-select-row">' +
+    '<label>モデル<select id="avatarModelSelect">' +
+    '<option value="round"' + (cfg.model !== 'chara' ? ' selected' : '') + '>まん丸モデル</option>' +
+    '<option value="chara"' + (cfg.model === 'chara' ? ' selected' : '') + '>新しいモデル (テスト)</option>' +
+    '</select></label>' +
+    '<label id="charaPresetWrap"' + (cfg.model === 'chara' ? '' : ' class="hidden"') + '>キャラ<select id="charaPresetSelect">' +
+    CHARA_PRESETS.map((p) => '<option value="' + p.id + '"' +
+      (cfg.charaPreset === p.id ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>').join('') +
+    '</select></label>' +
+    '</div>' +
     '<div id="pickerArea"></div>' +
     '<div class="btn-row"><button type="submit" class="btn primary">保存する</button></div>' +
     '</form></div>');
@@ -12724,6 +12864,27 @@ function openAvatarSettings() {
       });
     });
   };
+  // モデル種別の切替 (Phase 1: プリセットから選ぶ形)
+  const modelSelect = $('avatarModelSelect');
+  const presetWrap = $('charaPresetWrap');
+  const presetSelect = $('charaPresetSelect');
+  modelSelect.addEventListener('change', () => {
+    cfg.model = modelSelect.value === 'chara' ? 'chara' : 'round';
+    presetWrap.classList.toggle('hidden', cfg.model !== 'chara');
+    if (cfg.model === 'chara') {
+      if (!cfg.charaPreset) {
+        cfg.charaPreset = presetSelect.value || CHARA_PRESETS[0].id;
+        presetSelect.value = cfg.charaPreset;
+      }
+      if (!cfg.chara) cfg.chara = charaPresetParams(cfg.charaPreset);
+    }
+    applyCfg();
+  });
+  presetSelect.addEventListener('change', () => {
+    cfg.charaPreset = presetSelect.value;
+    cfg.chara = charaPresetParams(cfg.charaPreset);
+    if (cfg.model === 'chara') applyCfg();
+  });
   // まず設定画面自体を描画させる。プレビュー生成とサンプル画像で
   // 画面が開く前に止めない。開いた後は裏側を止め、プレビューと
   // サンプルだけを優先する。
@@ -14035,6 +14196,7 @@ function animate() {
   updateWalkers(dt, t);
   {
     updateTownInteriors();
+    refreshExhibitTextureTiers(performance.now());
     if (townWater) {
       townWater.position.y = 0.64 + Math.sin(performance.now() / 420) * 0.012;
       townWater.rotation.z += dt * 0.12;
@@ -14129,6 +14291,40 @@ function animate() {
     }
   }
 }
+
+// 読み込みをフレームレートに連動させないための実時間ドライバ。
+// animate 内の pump は描画フレームごとにしか回らないため、低fpsの
+// 端末では読み込み自体も遅くなる悪循環があった。rAF とは別の
+// 周期 (120ms) でも pump し、1回分の予算は前回からの経過時間に
+// 比例させる (上限 10ms)。メインスレッドの占有は周期あたり
+// 予算分までに限られ、描画や操作を長時間塞がない。
+// 操作中・モーダル中は文脈先頭のものだけを少し進める (animate 側と
+// 同じ方針)。ログイン切り替え中・裏側タブでは進めない。
+let queueRealtimeLastAt = 0;
+function pumpQueueRealtime() {
+  if (!bootPlayable || loginLoadPaused() || assetQueue.paused) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const now = performance.now();
+  const elapsed = queueRealtimeLastAt > 0
+    ? now - queueRealtimeLastAt : 120;
+  queueRealtimeLastAt = now;
+  if (avatarSettingsOpen) {
+    assetQueue.pump(IS_MOBILE ? 5 : 7, { maxSteps: 1, maxStarts: 1 });
+    return;
+  }
+  if (!assetQueue.busy) return;
+  const interacting = player.moving || joy.active || viewJoy.active ||
+    !!drag || Object.values(keys).some(Boolean);
+  const contextOnly = interacting || modalIsOpen() ||
+    now < operationPriorityUntil;
+  if (contextOnly && !assetQueue.hasContextWork()) return;
+  const budget = Math.min(10, Math.max(2, elapsed / 12));
+  assetQueue.pump(budget, {
+    maxSteps: contextOnly ? 4 : 32,
+    maxStarts: contextOnly ? 2 : 8,
+  });
+}
+setInterval(pumpQueueRealtime, 120);
 
 
 /* ---------------- ログイン (任意。未ログインでも閲覧可) ----------------

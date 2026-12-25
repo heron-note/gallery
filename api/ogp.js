@@ -8,21 +8,24 @@
 //   は静的ファイルが存在するパスでは Vercel 本番で発火しない
 //   ため使わない (2026-12-24 本番検証で確認)。
 //   OGP画像が未登録の家・空き家・家が無い場合は共通OGPへ
-//   フォールバックする (共通画像は api/ogp-image.js が
-//   ?common=1 で返すサイト共通OGP画像)。
+//   フォールバックする (共通画像は api/_ogp-image.js が
+//   ?common=1 で返すサイト共通OGP画像。関数数上限対策で
+//   /api/ogp-image は rewrite 経由でこのファイルへ同梱)。
 // POST /api/ogp { building, image }
 //   撮影ステージ (?stage=photo) からのOGP画像登録。書き込みは
 //   この経路だけで、対象は ogpImage フィールドのみ。権限は
 //   家の編集と同じ (スーパーユーザー / 自分の家のアカウント)。
 import { getStore } from './_store.js';
 import { readBody, requireSession, send } from './_auth.js';
+import ogpImageHandler from './_ogp-image.js';
 
 export const COMMON_OGP = {
   title: '3D展示室',
   description: '歩き回れる3D展示室。中央公園と通りに家が並び、家の中が展示室になります。',
   // サイト共通OGP画像の配信パス (実物は api/_common-ogp.js、
-  // 配信は api/ogp-image.js)。index.html の静的 og:image も
-  // 本番ドメインの絶対URLで同じ先を指す。
+  // 配信は api/_ogp-image.js をこのファイルから振り分け)。
+  // index.html の静的 og:image も本番ドメインの絶対URLで
+  // 同じ先を指す。
   image: '/api/ogp-image?common=1',
 };
 
@@ -103,6 +106,13 @@ async function loadRoom(store, building) {
 }
 
 export default async function handler(req, res) {
+  // 関数数上限 (Hobby 12個) 対策: /api/ogp-image は vercel.json の
+  // rewrite で /api/ogp?__ep=image として届く。画像配信はそちらへ。
+  const routeUrl = new URL(req.url || '/', 'http://localhost');
+  if (routeUrl.searchParams.get('__ep') === 'image') {
+    await ogpImageHandler(req, res);
+    return;
+  }
   try {
     const store = await getStore();
     if (req.method === 'POST') {

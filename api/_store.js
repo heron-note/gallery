@@ -658,6 +658,14 @@ class NeonStore {
         await sql`CREATE INDEX IF NOT EXISTS chat_messages_session_idx
           ON chat_messages (session_id, created_at)`;
         await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS zone text NOT NULL DEFAULT ''`;
+        // 展示プレビュー画像のサーバー側キャッシュ (api/preview.js の SWR 用)。
+        // キーは展示リンクURLのハッシュ。画像実物は base64 で持つ。
+        await sql`CREATE TABLE IF NOT EXISTS preview_cache (
+          url_hash text PRIMARY KEY, url text NOT NULL,
+          content_type text NOT NULL, data_base64 text NOT NULL,
+          fetched_at timestamptz NOT NULL DEFAULT now())`;
+        await sql`CREATE INDEX IF NOT EXISTS preview_cache_fetched_idx
+          ON preview_cache (fetched_at)`;
         await sql`INSERT INTO kv (key, value) VALUES (${STATE_KEY}, ${JSON.stringify(seedState())}::jsonb)
           ON CONFLICT (key) DO NOTHING`;
       })().catch((e) => { this.ready = null; throw e; });
@@ -703,6 +711,34 @@ class NeonStore {
       RETURNING value`;
     if (!rows.length) return null;
     return stripPersonal(clone(rows[0].value));
+  }
+  // 展示プレビュー画像キャッシュの読み出し。無い場合は null。
+  async getPreviewCache(urlHash) {
+    await this.ensure();
+    const rows = await this.sql`SELECT url, content_type, data_base64, fetched_at
+      FROM preview_cache WHERE url_hash = ${urlHash}`;
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      url: r.url, contentType: r.content_type, dataBase64: r.data_base64,
+      fetchedAt: new Date(r.fetched_at).getTime(),
+    };
+  }
+  // 展示プレビュー画像キャッシュの保存 (URL単位で差し替え)。
+  // 容量配慮: 30日より古いものと、最新300件を超えた古いものを一緒に掃除する。
+  async putPreviewCache(entry) {
+    await this.ensure();
+    const fetchedAt = new Date(entry.fetchedAt || Date.now()).toISOString();
+    await this.sql`INSERT INTO preview_cache (url_hash, url, content_type, data_base64, fetched_at)
+      VALUES (${entry.urlHash}, ${entry.url}, ${entry.contentType}, ${entry.dataBase64},
+        ${fetchedAt}::timestamptz)
+      ON CONFLICT (url_hash) DO UPDATE SET url = EXCLUDED.url,
+        content_type = EXCLUDED.content_type, data_base64 = EXCLUDED.data_base64,
+        fetched_at = EXCLUDED.fetched_at`;
+    await this.sql`DELETE FROM preview_cache
+      WHERE fetched_at < now() - interval '30 days'`;
+    await this.sql`DELETE FROM preview_cache WHERE url_hash IN (
+      SELECT url_hash FROM preview_cache ORDER BY fetched_at DESC OFFSET 300)`;
   }
   async getStateRev() {
     await this.ensure();
@@ -1541,6 +1577,7 @@ class MemoryStore {
     this.auditLog = [];
     this.nextAuditId = 1;
     this.mcpTokens = new Map(); // tokenHash -> record (平文なし)
+    this.previewCache = new Map(); // urlHash -> {url, contentType, dataBase64, fetchedAt}
   }
   async ensure() {}
   async getState() {
@@ -1563,6 +1600,26 @@ class MemoryStore {
     this.state.rooms[id] = { ...this.state.rooms[id], ogpImage: String(dataUrl || '') };
     this.state.rev = (Number(this.state.rev) || 0) + 1;
     return stripPersonal(clone(this.state));
+  }
+  // 展示プレビュー画像キャッシュ (NeonStore と同じ形・同じ掃除ルール)。
+  async getPreviewCache(urlHash) {
+    const e = this.previewCache.get(urlHash);
+    return e ? { ...e } : null;
+  }
+  async putPreviewCache(entry) {
+    this.previewCache.set(entry.urlHash, {
+      url: entry.url, contentType: entry.contentType,
+      dataBase64: entry.dataBase64, fetchedAt: entry.fetchedAt || Date.now(),
+    });
+    const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+    for (const [k, v] of this.previewCache) {
+      if (v.fetchedAt < cutoff) this.previewCache.delete(k);
+    }
+    if (this.previewCache.size > 300) {
+      const byAge = [...this.previewCache.entries()]
+        .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
+      for (const [k] of byAge.slice(300)) this.previewCache.delete(k);
+    }
   }
   async getStateRev() { return Number(this.state.rev) || 0; }
   async getProfile(userKey) {

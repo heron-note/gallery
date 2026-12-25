@@ -11,6 +11,7 @@ import {
   playerNamesForAccounts, readBody, requireSession, send,
 } from './_auth.js';
 import { buildTownPlots } from '../public/town-layout.js';
+import facebookHandler from './_facebook.js';
 
 const ADDRESS_BY_ROOM = new Map(
   buildTownPlots().map((p) => [p.roomId, p.address]));
@@ -120,6 +121,13 @@ function vacantRooms(state, accounts, exceptAccountId) {
 }
 
 export default async function handler(req, res) {
+  // 関数数上限 (Hobby 12個) 対策: /api/facebook は vercel.json の
+  // rewrite で /api/accounts?__ep=facebook として届く。FB処理はそちらへ。
+  const routeUrl = new URL(req.url || '/', 'http://localhost');
+  if (routeUrl.searchParams.get('__ep') === 'facebook') {
+    await facebookHandler(req, res);
+    return;
+  }
   try {
     const store = await getStore();
     if (store.kind === 'none') { send(res, 503, { ok: false, reason: 'no-database' }); return; }

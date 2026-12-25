@@ -1,6 +1,6 @@
 // サイト共通OGP画像 (1200x630 JPEG) の実物。
 // 昼間・通常ステージの家の外観 (看板は初期名「家01」、キャラなし) を
-// 撮影したもの。配信は api/ogp-image.js が ?common=1 でこのデータを返す。
+// 撮影したもの。配信は api/_ogp-image.js が ?common=1 でこのデータを返す。
 // 差し替える場合は public/ogp.jpg と同じ画像で base64 を作り直す。
 export const COMMON_OGP_IMAGE_DATA_URL =
   'data:image/jpeg;base64,' +

@@ -1,4 +1,7 @@
-// Vercel Function: GET /api/ogp-image?building=01
+// 共有モジュール: GET /api/ogp-image?building=01 の実体。
+// Vercel の関数数上限 (Hobby 12個) 対策で、単独エンドポイントには
+// せず api/ogp.js に同梱し、vercel.json の rewrite
+// (/api/ogp-image -> /api/ogp?__ep=image) で振り分ける。
 // 家の個別OGP画像 (撮影ステージで登録した内観写真) の実物を返す。
 // 未登録・空き家・家が無い場合は 404。og:image のURLとして
 // /api/ogp が返す先。

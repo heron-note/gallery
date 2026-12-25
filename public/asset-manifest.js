@@ -215,12 +215,20 @@ export class LruCache {
 export class AssetQueue {
   constructor({
     concurrency = 2,
+    asyncConcurrency = null,
     budgetMs = 6,
     now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
     onProgress = null,
     cacheLimits = null,
   } = {}) {
     this.concurrency = Math.max(1, concurrency);
+    // 非同期レーン (Promise で終わる軽い取得専用) の同時実行数。
+    // 同期生成 (ジェネレータ) の枠とは別に数える。生成が長時間
+    // 占有しても取得は進み、取得待ちで生成が塞がれることもない。
+    // 未指定なら従来どおり同期枠と同じ数 (挙動不変)。
+    this.asyncConcurrency = Math.max(1,
+      asyncConcurrency === null || asyncConcurrency === undefined
+        ? concurrency : asyncConcurrency);
     this.budgetMs = Math.max(1, budgetMs);
     this.now = now;
     this.onProgress = onProgress;
@@ -367,6 +375,8 @@ export class AssetQueue {
         ? entry.loadRadius : (manifest ? manifest.loadRadius : undefined),
       timeoutMs: entry.timeoutMs !== undefined ? entry.timeoutMs : 20000,
       label: entry.label || (manifest && manifest.label) || id,
+      // 非同期レーン対象か (entry.async === true で宣言した取得系のみ)。
+      async: entry.async === true,
       load: entry.load,
       placeholder: entry.placeholder !== undefined
         ? entry.placeholder : (manifest ? manifest.placeholder : null),
@@ -596,6 +606,20 @@ export class AssetQueue {
     let progressed = false;
     let steps = 0;
     let starts = 0;
+    // レーンごとの空き判定。非同期レーン (展示画像などの取得系) と
+    // 同期レーン (街・室内などの生成系) は別々に数える。生成が
+    // 占有していても取得は始められ、取得待ちが生成を塞がない。
+    const laneHasRoom = (cand) => {
+      let syncActive = 0;
+      let asyncActive = 0;
+      for (const task of this.active.values()) {
+        if (!this.isFocused(task)) continue;
+        if (task.async) asyncActive++; else syncActive++;
+      }
+      return cand.async
+        ? asyncActive < this.asyncConcurrency
+        : syncActive < this.concurrency;
+    };
     // 固定順にしない。開始済み生成と未開始素材を同じ物差しで比べ、
     // 今の文脈で必要なものが後ろにあれば、背景生成を一旦置いて
     // 割り込ませる。移動中は maxSteps=1 で、大きな生成単位を
@@ -609,20 +633,37 @@ export class AssetQueue {
           (!contextWork || task.priority < 0))
         .sort((a, b) => (a.priority - b.priority) || (a.seq - b.seq));
       const candidate = this.nextEligible();
-      const startCandidate = () => {
-        this._eligibleIndex++;
-        this.pending.delete(candidate.id);
-        this.active.set(candidate.id, candidate);
+      const startCandidate = (cand = candidate) => {
+        // 先頭以外 (非同期レーンの先行開始) を始めても、並びの
+        // インデックスはその素材が先頭のときだけ進める。
+        if (this._eligibleCache &&
+            this._eligibleCache[this._eligibleIndex] === cand) {
+          this._eligibleIndex++;
+        }
+        this.pending.delete(cand.id);
+        this.active.set(cand.id, cand);
         progressed = true;
         starts++;
         const anyActiveGenerator = [...this.active.values()]
-          .some((task) => task !== candidate && task.generator &&
-            candidate.priority < task.priority);
+          .some((task) => task !== cand && task.generator &&
+            cand.priority < task.priority);
         if (anyActiveGenerator) {
           this.stats.preemptions++;
         }
-        steps += this.startTask(candidate, start + budget, maxSteps - steps);
+        steps += this.startTask(cand, start + budget, maxSteps - steps);
       };
+      // 非同期レーンの先行開始。取得系は開始コストがほぼ無く、
+      // 生成の優先順位や予算消化に引きずられると展示表示が
+      // 階段状に遅れる。空きがある限り、生成を進める前に
+      // 開始だけ済ませる (完了は非同期に返ってくる)。
+      if (starts < maxStarts) {
+        const asyncCand = this.eligiblePending()
+          .find((task) => task.async);
+        if (asyncCand && laneHasRoom(asyncCand)) {
+          startCandidate(asyncCand);
+          continue;
+        }
+      }
       if (candidate && starts < maxStarts &&
           (!activeGenerators.length ||
            candidate.priority < activeGenerators[0].priority)) {
@@ -632,7 +673,7 @@ export class AssetQueue {
           (focusedActive.length &&
            candidate.priority < Math.min(
              ...focusedActive.map((task) => task.priority)));
-        if (focusedActive.length < this.concurrency || canPreemptSlot) {
+        if (laneHasRoom(candidate) || canPreemptSlot) {
           startCandidate();
           continue;
         }
@@ -644,10 +685,7 @@ export class AssetQueue {
         continue;
       }
       if (!candidate || starts >= maxStarts) break;
-      const focusedActiveCount = [...this.active.values()]
-        .filter((task) => this.isFocused(task)).length;
-      if (focusedActiveCount >= this.concurrency &&
-          candidate.priority >= 0) break;
+      if (!laneHasRoom(candidate) && candidate.priority >= 0) break;
       startCandidate();
     }
     const turnMs = this.now() - start;

@@ -9,6 +9,9 @@ import { accountHashOf } from './_store.js';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, normalizeEmoteOrder,
 } from '../public/avatar-catalog.js';
+import {
+  CHARA_PRESETS, normalizeCharaParams,
+} from '../public/chara-params.js';
 
 export function send(res, status, obj) {
   if (typeof res.status === 'function' && typeof res.json === 'function') {
@@ -186,6 +189,12 @@ export function sanitizeProfile(raw) {
   Object.assign(avatar, normalizeAvatarCatalog(a));
   const fp = Math.trunc(Number(a.facePattern));
   avatar.facePattern = fp >= 1 && fp <= 10 ? fp : 1;
+  // モデル種別と CharaCraft パラメータ (検証は chara-params.js に寄せる)
+  avatar.model = a.model === 'chara' ? 'chara' : 'round';
+  avatar.charaPreset = CHARA_PRESETS.some((p) => p.id === a.charaPreset)
+    ? a.charaPreset : '';
+  avatar.chara = (a.chara && typeof a.chara === 'object' && !Array.isArray(a.chara))
+    ? normalizeCharaParams(a.chara) : null;
   for (const field of ['skin', 'hairColor', 'topColor', 'bottomColor', 'shoeColor', 'eyeColor']) {
     avatar[field] = /^#[0-9a-fA-F]{6}$/.test(a[field] || '') ? a[field].toLowerCase() : null;
   }
