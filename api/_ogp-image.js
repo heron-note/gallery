@@ -9,7 +9,7 @@
 // GET /api/ogp-image?common=1
 // サイト共通OGP画像 (api/_common-ogp.js の実物) を返す。
 // index.html の静的 og:image と、個別OGPのフォールバック先。
-import { getStore } from './_store.js';
+import { getStore, isCurrentOgpHash } from './_store.js';
 import { COMMON_OGP_IMAGE_DATA_URL } from './_common-ogp.js';
 
 function fail(res, status, msg) {
@@ -56,7 +56,10 @@ export default async function handler(req, res) {
     const result = await store.getState();
     const state = result && result.state;
     const room = state && state.rooms ? state.rooms[building] : null;
-    return sendDataUrlImage(res, room && room.ogpImage);
+    // 旧パイプライン版の登録は未登録として扱い、配信しない (404)。
+    // 次にオーナーが家を開いたときに現行方式で撮り直される。
+    return sendDataUrlImage(res, room && isCurrentOgpHash(room.ogpHash)
+      ? room.ogpImage : null);
   } catch (err) {
     console.error('gallery ogp-image error:', err && err.message);
     return fail(res, 500, 'server-error');
