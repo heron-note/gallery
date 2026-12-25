@@ -82,9 +82,10 @@ function stripHeavySpace(space) {
   // 実物は /api/ogp-image が配信し、表示側は使わない。
   // 撮影時ハッシュ (ogpHash) は小さいのでそのまま残し、通常アプリの
   // 自動撮影が「配置が変わったか」の判定に使う。
+  // 旧パイプライン版の登録は未登録として扱う (有無フラグを立てない)。
   if (space.ogpImage) {
     space.ogpImage = '';
-    space.hasOgpImage = true;
+    space.hasOgpImage = isCurrentOgpHash(space.ogpHash);
   }
   const stripFloor = (fd) => {
     if (!fd || typeof fd !== 'object') return;
@@ -154,6 +155,18 @@ const cleanColor = (v, fallback) => (/^#[0-9a-fA-F]{6}$/.test(v || '') ? v.toLow
 function cleanOgpHash(v) {
   const s = String(v == null ? '' : v).trim();
   return /^[a-z0-9-]{1,64}$/i.test(s) ? s : '';
+}
+// 撮影パイプラインの版。クライアントの配置ハッシュはこの
+// プレフィックスで始まるものだけを「現行の登録」とみなす。
+// 撮影方式を変えたら版を上げ、旧版プレフィックスの登録は
+// 未登録として扱う (配信しない・有無フラグを立てない)。
+// 旧画像の実物はDBに残るが、どこからも配信されなくなり、
+// 次にオーナーが家を開いたときに現行方式で撮り直される。
+// 個別OGPは家ごとに1枚だけ (ogpImage / ogpHash の1対) で、
+// 撮り直しは常にその1枠の上書き。履歴は保持しない。
+export const OGP_CURRENT_HASH_PREFIX = 'v2-';
+export function isCurrentOgpHash(v) {
+  return String(v || '').startsWith(OGP_CURRENT_HASH_PREFIX);
 }
 // 建物外観の部品カタログID (クライアント側 PART_CATALOG と一致させる)。
 // 未知部品は捨てるが、建物自体は preset から生成されて表示される。

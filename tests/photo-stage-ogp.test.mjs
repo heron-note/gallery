@@ -159,7 +159,10 @@ const segment = (start, end) => {
 {
   const store = createMemoryStore();
   const img = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg').toString('base64');
-  const updated = await store.setRoomOgpImage('01', img);
+  // 登録は現行パイプライン版のハッシュ付き (撮影ステージ・自動
+  // 撮影とも ogpLayoutHash を一緒に送る)。ハッシュ無し・旧版の
+  // 登録は未登録扱いになる (ogp-auto.test.mjs で固定)。
+  const updated = await store.setRoomOgpImage('01', img, 'v2-0123456789abcdef');
   assert.equal(updated.rooms['01'].ogpImage, img);
   // 家が無い場合は null (作らない)。
   assert.equal(await store.setRoomOgpImage('99', img), null);
@@ -239,7 +242,7 @@ try {
   res = await fetch(BASE + '/api/ogp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + SUPER },
-    body: JSON.stringify({ building: '01', image: img }),
+    body: JSON.stringify({ building: '01', image: img, hash: 'v2-0123456789abcdef' }),
   });
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ok, true);

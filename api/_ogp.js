@@ -20,7 +20,7 @@
 //   裏で標準視点を撮影する)。hash は撮影時点の配置ハッシュで、
 //   自動撮影が「配置が変わったか」を判定するために一緒に保存
 //   する。手作業登録でも現在の配置ハッシュを送れば対で残る。
-import { getStore } from './_store.js';
+import { getStore, isCurrentOgpHash } from './_store.js';
 import { readBody, requireSession, send } from './_auth.js';
 
 export const COMMON_OGP = {
@@ -131,10 +131,11 @@ export default async function handler(req, res) {
       }
       const building = body && body.building;
       const image = body && body.image;
-      // 撮影時点の配置ハッシュ。形式が違うものは「不明」として
-      // 空で保存し、自動撮影が次回入室時に撮り直せるようにする。
-      const hash = validOgpHash(body && body.hash)
-        ? String(body.hash) : '';
+      // 撮影時点の配置ハッシュ。形式が違うもの・旧パイプライン版の
+      // ものは「不明」として空で保存し、自動撮影が次回入室時に
+      // 現行方式で撮り直せるようにする。
+      const hash = validOgpHash(body && body.hash) &&
+        isCurrentOgpHash(body.hash) ? String(body.hash) : '';
       if (!validBuildingId(building)) {
         send(res, 400, { ok: false, reason: 'invalid-building' });
         return;
@@ -184,7 +185,9 @@ export default async function handler(req, res) {
         ('家' + building);
       title = name + ' | ' + COMMON_OGP.title;
       description = name + '。' + COMMON_OGP.description;
-      if (room.ogpImage) {
+      // 旧パイプライン版の登録は未登録として扱い、共通OGPへ
+      // フォールバックする (タイトル・説明は家別のまま)。
+      if (room.ogpImage && isCurrentOgpHash(room.ogpHash)) {
         imageUrl = origin + '/api/ogp-image?building=' + building;
       }
     }

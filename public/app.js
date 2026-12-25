@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261225-autoogp2';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-autoogp2';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-autoogp2';
+} from './town-layout.js?v=20261225-autoogp3';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-autoogp3';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-autoogp3';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,21 +12,21 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261225-autoogp2';
+} from './town-life.js?v=20261225-autoogp3';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261225-autoogp2';
+} from './avatar-catalog.js?v=20261225-autoogp3';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261225-autoogp2';
+} from './asset-manifest.js?v=20261225-autoogp3';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261225-autoogp2';
+} from './seasonal-stage.js?v=20261225-autoogp3';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261225-autoogp2';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp2';
+} from './chara-params.js?v=20261225-autoogp3';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp3';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -36,7 +36,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp2';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261225-autoogp2';
+const BOOT_VERSION = '20261225-autoogp3';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -14096,6 +14096,9 @@ function animate() {
   const rawDt = clock.getDelta();
   const dt = Math.min(rawDt, 0.066);
   frameStats.push(rawDt * 1000);
+  // 個別OGP撮影の非同期読み出しの完了確認 (fence のポーリング)。
+  // 完了までは通常描画を止めない。
+  pollOgpCapture();
   // 移動・視点操作中は解像度を上げない (再確保の瞬間に引っかかる)。
   // 逆にフレーム落ちが続く端末では解像度を下げて歩行を滑らかにする。
   const interactingNow = player.moving || joy.active || viewJoy.active ||
@@ -15988,7 +15991,16 @@ window.__galleryPerf = {
    落ち着きを長く待たずに仮撮影で先に登録し、落ち着いた後に
    本撮影で差し替える。再試行の上限は「家に入り直すたび」に
    数え直す (セッション通算で諦めない)。どの条件で止まったかは
-   ogpAuto.lastGate に残し、スナップショットで追えるようにする。 */
+   ogpAuto.lastGate に残し、スナップショットで追えるようにする。
+   画素の読み出しは WebGL2 の非同期方式 (PIXEL_PACK_BUFFER +
+   fenceSync) で数フレームに分けて行い、撮影の瞬間も移動・
+   視点操作を止めない。非同期が使えない環境では同期読み出しに
+   落ちるが、その場合はプレイヤーが静止しているときだけ
+   撮影する。撮影パイプラインの版は配置ハッシュの接頭辞
+   (現在 v2-) で表し、旧版の登録はサーバー側で未登録扱いに
+   なる (デプロイと同時に旧画像は出なくなり、撮り直される)。
+   個別OGPは家ごとに1枚だけを保持し、撮り直しは常に上書き
+   (履歴は残さない)。 */
 const OGP_AUTO_W = 1200;
 const OGP_AUTO_H = 630;
 const OGP_AUTO_INTERVAL_MS = 4000;
@@ -16016,6 +16028,10 @@ const ogpAuto = {
   lastSuccessAt: 0,
   entries: 0,
   insideOwn: false,
+  // 直近の撮影の読み出し実績 (方式・待ちフレーム数・待ち時間・
+  // 待ちの間の最長フレーム間隔)。撮影が操作を止めていないかの
+  // 切り分けに使う (__galleryPerf.ogpAuto() で読める)。
+  capture: null,
 };
 function ogpAutoSnapshot() {
   return { ...ogpAuto, nowMs: Math.round(performance.now()) };
@@ -16077,7 +16093,7 @@ function ogpLayoutHash(room) {
     floorsCount: building.floors,
     floors,
   };
-  return 'v1-' + ogpHash53(JSON.stringify(signature));
+  return 'v2-' + ogpHash53(JSON.stringify(signature));
 }
 // 1階の展示プレビューが実物まで読み終わっているか。枠が1つも
 // 無い (内装がまだ組み上がっていない) 間は未完了として待つ。
@@ -16096,10 +16112,11 @@ function ogpExhibitsSettled(roomId) {
   }
   return seen > 0;
 }
-// 固定の標準視点で1階の内観をオフスクリーンに描き、1200x630 の
-// JPEG (dataURL) を返す。本人のカメラは一切動かさない。人物は
+// 固定の標準視点で1階の内観をオフスクリーン (レンダー
+// ターゲット) へ描く。本人のカメラは一切動かさない。人物は
 // 撮影の間だけ隠す (自分の家の中に写り込まないように)。
-function renderOgpInteriorImage(roomId) {
+// 描いた画素の読み出しは ogpCapturePixels が担当する。
+function ogpCaptureRender(roomId, samples) {
   const plot = townPlotById(roomId);
   const data = state.rooms[roomId];
   if (!plot || !data) return null;
@@ -16120,59 +16137,259 @@ function renderOgpInteriorImage(roomId) {
   for (const npc of npcs) hideAvatar(npc.avatar);
   for (const walker of walkers) hideAvatar(walker.avatar);
   for (const user of remoteUsers.values()) hideAvatar(user.avatar);
-  let rt = null;
+  const rt = new THREE.WebGLRenderTarget(OGP_AUTO_W, OGP_AUTO_H);
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  if (samples) rt.samples = samples;
   try {
-    const renderOnce = (samples) => {
-      rt = new THREE.WebGLRenderTarget(OGP_AUTO_W, OGP_AUTO_H);
-      rt.texture.colorSpace = THREE.SRGBColorSpace;
-      if (samples) rt.samples = samples;
-      const pixels = new Uint8Array(OGP_AUTO_W * OGP_AUTO_H * 4);
-      renderer.setRenderTarget(rt);
-      renderer.render(scene, cam);
-      renderer.readRenderTargetPixels(
-        rt, 0, 0, OGP_AUTO_W, OGP_AUTO_H, pixels);
-      renderer.setRenderTarget(null);
-      return pixels;
-    };
-    let pixels = renderOnce(IS_MOBILE ? 0 : 4);
-    // MSAA付きターゲットから読み出せない環境では真っ黒になる。
-    // その場合はアンチエイリアス無しで描き直す。
-    let brightest = 0;
-    for (let i = 0; i < pixels.length; i += 4096) {
-      if (pixels[i] > brightest) brightest = pixels[i];
-    }
-    if (!brightest) {
-      rt.dispose();
-      rt = null;
-      pixels = renderOnce(0);
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = OGP_AUTO_W; canvas.height = OGP_AUTO_H;
-    const ctx = canvas.getContext('2d');
-    const img = ctx.createImageData(OGP_AUTO_W, OGP_AUTO_H);
-    const rowBytes = OGP_AUTO_W * 4;
-    for (let y = 0; y < OGP_AUTO_H; y++) {
-      img.data.set(
-        pixels.subarray((OGP_AUTO_H - 1 - y) * rowBytes,
-          (OGP_AUTO_H - y) * rowBytes),
-        y * rowBytes);
-    }
-    ctx.putImageData(img, 0, 0);
-    return canvas.toDataURL('image/jpeg', 0.82);
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, cam);
+    renderer.setRenderTarget(null);
   } catch (e) {
-    console.warn('ogp auto capture failed', e);
+    try { renderer.setRenderTarget(null); } catch (err) { /* 復帰済み */ }
+    try { rt.dispose(); } catch (err) { /* 無視 */ }
+    throw e;
+  } finally {
+    for (const obj of hidden) obj.visible = true;
+  }
+  return rt;
+}
+// WebGL2 の非同期読み出し (PIXEL_PACK_BUFFER + fenceSync) が
+// 使えるか。同期読み出しは描画完了待ちでメインスレッドを止める
+// ため、使える環境では必ずこちらを使う。
+let ogpAsyncSupport = null;
+function ogpAsyncReadbackAvailable() {
+  if (ogpAsyncSupport !== null) return ogpAsyncSupport;
+  ogpAsyncSupport = false;
+  try {
+    const gl = renderer && renderer.getContext
+      ? renderer.getContext() : null;
+    ogpAsyncSupport = !!gl &&
+      typeof WebGL2RenderingContext !== 'undefined' &&
+      gl instanceof WebGL2RenderingContext &&
+      typeof gl.fenceSync === 'function' &&
+      typeof gl.clientWaitSync === 'function' &&
+      typeof gl.getBufferSubData === 'function';
+  } catch (e) { ogpAsyncSupport = false; }
+  return ogpAsyncSupport;
+}
+// 非同期読み出しの発行。レンダーターゲットから PIXEL_PACK_BUFFER
+// へ readPixels を発行し、fence を立てる。完了確認は
+// pollOgpCapture が毎フレーム少しずつ行い、その間も通常描画と
+// 操作は止まらない。発行に失敗したら null (呼び出し側が同期
+// 読み出しへフォールバックする)。
+function ogpIssueAsyncReadback(rt) {
+  const gl = renderer.getContext();
+  const props = renderer.properties.get(rt);
+  const fb = props && props.__webglFramebuffer;
+  if (!fb) return null;
+  const byteSize = OGP_AUTO_W * OGP_AUTO_H * 4;
+  const pbo = gl.createBuffer();
+  if (!pbo) return null;
+  let fence = null;
+  try {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, byteSize, gl.STREAM_READ);
+    gl.readPixels(0, 0, OGP_AUTO_W, OGP_AUTO_H,
+      gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) throw new Error('fenceSync failed');
+    gl.flush();
+  } catch (e) {
+    try { if (fence) gl.deleteSync(fence); } catch (err) { /* 無視 */ }
+    try { gl.deleteBuffer(pbo); } catch (err) { /* 無視 */ }
     return null;
   } finally {
-    try { renderer.setRenderTarget(null); } catch (e) { /* 復帰済み */ }
-    for (const obj of hidden) obj.visible = true;
-    if (rt) rt.dispose();
+    try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); } catch (e) { /* 無視 */ }
+    try { gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); } catch (e) { /* 無視 */ }
   }
+  return {
+    gl, rt, pbo, fence,
+    pixels: new Uint8Array(byteSize),
+    startedAt: performance.now(), lastPollAt: performance.now(),
+    frames: 0, maxFrameMs: 0, longFrames: 0, resolve: null,
+  };
+}
+// 読み出し待ちの撮影ジョブは同時に1つだけ (自動撮影の inFlight
+// ゲートと合わせて二重に走らない)。
+let ogpCaptureJob = null;
+const OGP_CAPTURE_TIMEOUT_MS = 20000;
+function finishOgpCaptureJob(pixels) {
+  const job = ogpCaptureJob;
+  if (!job) return;
+  ogpCaptureJob = null;
+  try { job.gl.deleteBuffer(job.pbo); } catch (e) { /* 無視 */ }
+  try { job.gl.deleteSync(job.fence); } catch (e) { /* 無視 */ }
+  try { job.rt.dispose(); } catch (e) { /* 無視 */ }
+  ogpAuto.capture = {
+    method: 'async-gl2',
+    waitFrames: job.frames,
+    waitMs: Math.round(performance.now() - job.startedAt),
+    maxFrameMs: Math.round(job.maxFrameMs * 10) / 10,
+    longFrames: job.longFrames,
+    at: Date.now(),
+  };
+  const resolve = job.resolve;
+  job.resolve = null;
+  if (resolve) resolve(pixels);
+}
+// 毎フレーム animate から呼ぶ。fence の完了をタイムアウト0で
+// 確認するだけなので、完了までは通常描画を止めない。完了したら
+// バッファから画素を取り出してジョブを終える。
+function pollOgpCapture() {
+  const job = ogpCaptureJob;
+  if (!job) return;
+  const now = performance.now();
+  const frameMs = now - job.lastPollAt;
+  job.lastPollAt = now;
+  job.frames++;
+  if (frameMs > job.maxFrameMs) job.maxFrameMs = frameMs;
+  if (frameMs > 50) job.longFrames++;
+  const gl = job.gl;
+  let status = gl.TIMEOUT_EXPIRED;
+  try {
+    status = gl.clientWaitSync(job.fence, 0, 0);
+  } catch (e) {
+    finishOgpCaptureJob(null);
+    return;
+  }
+  if (status === gl.ALREADY_SIGNALED ||
+      status === gl.CONDITION_SATISFIED) {
+    let pixels = null;
+    try {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.pbo);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, job.pixels);
+      pixels = job.pixels;
+    } catch (e) { pixels = null; }
+    try { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); } catch (e) { /* 無視 */ }
+    finishOgpCaptureJob(pixels);
+    return;
+  }
+  if (status === gl.WAIT_FAILED ||
+      now - job.startedAt > OGP_CAPTURE_TIMEOUT_MS) {
+    finishOgpCaptureJob(null);
+  }
+}
+// 同期読み出し (フォールバック)。描画完了までメインスレッドが
+// 止まるため、非同期が使えない環境でだけ使う。その場合、自動
+// 撮影はプレイヤーが操作していないときに限る (ogpAutoTick)。
+function ogpReadPixelsSync(rt) {
+  const pixels = new Uint8Array(OGP_AUTO_W * OGP_AUTO_H * 4);
+  renderer.readRenderTargetPixels(
+    rt, 0, 0, OGP_AUTO_W, OGP_AUTO_H, pixels);
+  return pixels;
+}
+// 標準視点で描いて画素を返す。WebGL2 では非同期読み出し、
+// それ以外は同期読み出し。
+function ogpCapturePixels(roomId, samples) {
+  return new Promise((resolve) => {
+    let rt = null;
+    try {
+      rt = ogpCaptureRender(roomId, samples);
+    } catch (e) {
+      console.warn('ogp auto capture failed', e);
+      resolve(null);
+      return;
+    }
+    if (!rt) { resolve(null); return; }
+    if (ogpAsyncReadbackAvailable() && !ogpCaptureJob) {
+      const job = ogpIssueAsyncReadback(rt);
+      if (job) {
+        job.resolve = resolve;
+        ogpCaptureJob = job;
+        return;
+      }
+      // 発行に失敗したら、その場で同期読み出しへ落とす。
+    }
+    const startedAt = performance.now();
+    try {
+      const pixels = ogpReadPixelsSync(rt);
+      ogpAuto.capture = {
+        method: 'sync-fallback', waitFrames: 0,
+        waitMs: Math.round(performance.now() - startedAt),
+        maxFrameMs: 0, longFrames: 0, at: Date.now(),
+      };
+      resolve(pixels);
+    } catch (e) {
+      console.warn('ogp auto capture failed', e);
+      resolve(null);
+    } finally {
+      try { rt.dispose(); } catch (e) { /* 無視 */ }
+    }
+  });
+}
+// 画素 (上下反転した RGBA) を 1200x630 の JPEG (dataURL) へ。
+// エンコードは toBlob の非同期経路を優先し、長いブロッキングを
+// 作らない (無い環境では toDataURL)。
+function ogpPixelsToJpeg(pixels) {
+  return new Promise((resolve) => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = OGP_AUTO_W; canvas.height = OGP_AUTO_H;
+      const ctx = canvas.getContext('2d');
+      const img = ctx.createImageData(OGP_AUTO_W, OGP_AUTO_H);
+      const rowBytes = OGP_AUTO_W * 4;
+      for (let y = 0; y < OGP_AUTO_H; y++) {
+        img.data.set(
+          pixels.subarray((OGP_AUTO_H - 1 - y) * rowBytes,
+            (OGP_AUTO_H - y) * rowBytes),
+          y * rowBytes);
+      }
+      ctx.putImageData(img, 0, 0);
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob((blob) => {
+          if (!blob) {
+            try { resolve(canvas.toDataURL('image/jpeg', 0.82)); }
+            catch (e) { resolve(null); }
+            return;
+          }
+          const reader = new FileReader();
+          reader.onload = () => {
+            const url = String(reader.result || '');
+            resolve(url || null);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        }, 'image/jpeg', 0.82);
+      } else {
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      }
+    } catch (e) {
+      resolve(null);
+    }
+  });
+}
+// 固定の標準視点で1階の内観を撮影し、1200x630 の JPEG
+// (dataURL) を返す。本人のカメラは一切動かさない。
+async function renderOgpInteriorImage(roomId) {
+  const samples = IS_MOBILE ? 0 : 4;
+  let pixels = await ogpCapturePixels(roomId, samples);
+  if (!pixels) return null;
+  // MSAA付きターゲットから読み出せない環境では真っ黒になる。
+  // その場合はアンチエイリアス無しで描き直す。
+  let brightest = 0;
+  for (let i = 0; i < pixels.length; i += 4096) {
+    if (pixels[i] > brightest) brightest = pixels[i];
+  }
+  if (!brightest && samples) {
+    pixels = await ogpCapturePixels(roomId, 0);
+    if (!pixels) return null;
+  }
+  return ogpPixelsToJpeg(pixels);
+}
+// プレイヤーが移動・視点操作の最中かどうか。同期読み出ししか
+// できない環境では、操作中は撮影を始めない判定に使う。
+function ogpPlayerBusy() {
+  try {
+    return !!(player.moving || joy.active || viewJoy.active || drag ||
+      Object.values(keys).some(Boolean));
+  } catch (e) { return false; }
 }
 async function ogpAutoRegister(roomId, hash, provisional) {
   ogpAuto.lastAttemptAt = performance.now();
   const token = currentAuthToken();
   if (!token) { ogpAuto.lastError = 'login-required'; return false; }
-  const image = renderOgpInteriorImage(roomId);
+  const image = await renderOgpInteriorImage(roomId);
   if (!image) { ogpAuto.lastError = 'capture-failed'; return false; }
   try {
     const res = await fetch('/api/ogp', {
@@ -16280,6 +16497,13 @@ function ogpAutoTick() {
       : !registered ? OGP_AUTO_PROVISIONAL_WAIT_MS
       : OGP_AUTO_SETTLE_LIMIT_MS;
     if (waited < waitLimit) { gate('waiting-settle'); return; }
+  }
+  // 同期読み出ししかできない環境では、読み出しの間だけ操作が
+  // 止まる。プレイヤーが操作している間は撮影を始めず、次の
+  // 確認 (静止したとき) へ回す。WebGL2 の非同期読み出しが
+  // 使える環境では操作中でも止まらないので、この門は通す。
+  if (!ogpAsyncReadbackAvailable() && ogpPlayerBusy()) {
+    gate('waiting-idle'); return;
   }
   const provisional = !settled;
   gate('capturing');
