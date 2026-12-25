@@ -26,7 +26,7 @@ const segment = (start, end) => {
     'function ogpLayoutHash(room)',
     'function ogpExhibitsSettled(roomId)',
     'function renderOgpInteriorImage(roomId)',
-    'async function ogpAutoRegister(roomId, hash)',
+    'async function ogpAutoRegister(roomId, hash, provisional)',
     'function ogpAutoTick()',
     'function ogpAutoNoteSaved(roomId)',
     'function startOgpAuto()',
@@ -37,25 +37,48 @@ const segment = (start, end) => {
 
   const tick = segment('function ogpAutoTick() {', 'function ogpAutoNoteSaved(roomId)');
   // 撮影ステージ・追従・ログイン切替中・モーダル・家具配置中は動かない。
-  assert.ok(tick.includes('if (PHOTO_STAGE || ogpAuto.inFlight || !townGroup) return;'));
-  assert.ok(tick.includes('if (followMode.active || loginLoadPaused()) return;'));
-  assert.ok(tick.includes('if (modalIsOpen() || furniturePlacement) return;'));
+  // 止まった条件は lastGate に残して追えるようにする。
+  assert.ok(tick.includes('if (PHOTO_STAGE || ogpAuto.inFlight || !townGroup) {'));
+  assert.ok(tick.includes("gate('not-ready')"));
+  assert.ok(tick.includes('if (followMode.active || loginLoadPaused())'));
+  assert.ok(tick.includes("gate('paused')"));
+  assert.ok(tick.includes('if (modalIsOpen() || furniturePlacement)'));
+  assert.ok(tick.includes("gate('modal')"));
   // 自分の家の中だけ。他人の家 (管理者でも) では自動登録しない。
-  assert.ok(tick.includes("if (myHouseRoomId() !== roomId || !canEditSpace('room', roomId)) return;"));
+  assert.ok(tick.includes("if (myHouseRoomId() !== roomId || !canEditSpace('room', roomId)) {"));
+  assert.ok(tick.includes("gate('not-own-house')"));
+  // 家に入り直したら再試行の上限を数え直す (セッション通算で諦めない)。
+  assert.ok(tick.includes('ogpAuto.entries++;'));
+  assert.ok(tick.includes('ogpAuto.attempts = 0;'));
+  assert.ok(tick.includes("gate('attempts-exhausted')"));
   // 本体未取得の間はハッシュ判定をせず、取得を促して待つ。
   assert.ok(tick.includes('if (spaceHasHeavyClient(room)) {'));
+  assert.ok(tick.includes("gate('heavy-loading')"));
   assert.ok(tick.includes("ensureFullSpace('room', roomId, PRIORITY.context)"));
   // 未登録・ハッシュ無し・ハッシュ不一致が撮り直し条件。
-  assert.ok(tick.includes('const stale = !registered || !room.ogpHash || room.ogpHash !== hash;'));
+  // 仮撮影のままの配置は、落ち着いたら本撮影で差し替える。
+  assert.ok(tick.includes('const stale = !registered || !room.ogpHash || room.ogpHash !== hash ||'));
+  assert.ok(tick.includes('provisionalPending && settled'));
   assert.ok(tick.includes('ogpAuto.forceRoom !== roomId'));
+  assert.ok(tick.includes("gate('up-to-date')"));
   // 展示の落ち着き待ちと上限・再試行間隔。
   assert.ok(tick.includes('ogpExhibitsSettled(roomId)'));
   assert.ok(tick.includes('OGP_AUTO_SETTLE_LIMIT_MS'));
   assert.ok(tick.includes('OGP_AUTO_MAX_ATTEMPTS'));
+  // 未登録の家は仮撮影で先に登録する (短い入室でも届くように)。
+  assert.ok(tick.includes('OGP_AUTO_PROVISIONAL_WAIT_MS'));
+  assert.ok(tick.includes('interiorReady'));
+  assert.ok(tick.includes("gate('waiting-settle')"));
+  assert.ok(tick.includes('ogpAutoRegister(roomId, hash, provisional)'));
+  // バックグラウンドから戻った時点で1回すぐ確認する。
+  const startAuto = segment('function startOgpAuto() {',
+    '/* ---------------- 初期化 ---------------- */');
+  assert.ok(startAuto.includes('visibilitychange'));
+  assert.ok(startAuto.includes('ogpAutoTick();'));
 
   // 撮影はオフスクリーンの固定視点。本人のカメラには触らない。
   const render = segment('function renderOgpInteriorImage(roomId) {',
-    'async function ogpAutoRegister(roomId, hash)');
+    'async function ogpAutoRegister(roomId, hash, provisional)');
   assert.ok(render.includes('new THREE.WebGLRenderTarget(OGP_AUTO_W, OGP_AUTO_H)'));
   assert.ok(render.includes('new THREE.PerspectiveCamera('));
   assert.ok(render.includes('renderer.readRenderTargetPixels('));
@@ -69,13 +92,17 @@ const segment = (start, end) => {
   assert.ok(render.includes('hideAvatar(player.avatar);'));
   assert.ok(render.includes('for (const user of remoteUsers.values()) hideAvatar(user.avatar);'));
 
-  // 登録はハッシュ付きで専用APIへ。
-  const register = segment('async function ogpAutoRegister(roomId, hash) {',
+  // 登録はハッシュ付きで専用APIへ。仮撮影かどうかを覚え、
+  // 試行・成功の時刻をスナップショットで追えるようにする。
+  const register = segment('async function ogpAutoRegister(roomId, hash, provisional) {',
     'function ogpAutoTick()');
   assert.ok(register.includes("fetch('/api/ogp', {"));
   assert.ok(register.includes('body: JSON.stringify({ building: roomId, image, hash })'));
   assert.ok(register.includes('room.hasOgpImage = true;'));
   assert.ok(register.includes('room.ogpHash = hash;'));
+  assert.ok(register.includes('ogpAuto.provisionalHash = provisional ? hash : \'\';'));
+  assert.ok(register.includes('ogpAuto.lastAttemptAt = performance.now();'));
+  assert.ok(register.includes('ogpAuto.lastSuccessAt = performance.now();'));
 
   // 保存フック: 自分の家の保存成功で撮り直しを予約する。
   assert.ok(app.includes("if (kind === 'room') ogpAutoNoteSaved(id);"));

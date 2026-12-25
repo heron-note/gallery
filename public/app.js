@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261225-listfix1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-listfix1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-listfix1';
+} from './town-layout.js?v=20261225-autoogp2';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-autoogp2';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-autoogp2';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,21 +12,21 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261225-listfix1';
+} from './town-life.js?v=20261225-autoogp2';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261225-listfix1';
+} from './avatar-catalog.js?v=20261225-autoogp2';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261225-listfix1';
+} from './asset-manifest.js?v=20261225-autoogp2';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261225-listfix1';
+} from './seasonal-stage.js?v=20261225-autoogp2';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261225-listfix1';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261225-listfix1';
+} from './chara-params.js?v=20261225-autoogp2';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp2';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -36,7 +36,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261225-listfix1';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261225-listfix1';
+const BOOT_VERSION = '20261225-autoogp2';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -15983,11 +15983,19 @@ window.__galleryPerf = {
    オフスクリーンへ描く。本人の画面・視点には触らない。処理は
    展示プレビューの読み込みが落ち着いてから、操作の合間に
    1回だけ行い、失敗しても間隔を空けて上限回数までしか
-   再試行しない (重さ対策と矛盾させない)。 */
+   再試行しない (重さ対策と矛盾させない)。
+   短い入室でも登録まで届くよう、未登録の家はプレビューの
+   落ち着きを長く待たずに仮撮影で先に登録し、落ち着いた後に
+   本撮影で差し替える。再試行の上限は「家に入り直すたび」に
+   数え直す (セッション通算で諦めない)。どの条件で止まったかは
+   ogpAuto.lastGate に残し、スナップショットで追えるようにする。 */
 const OGP_AUTO_W = 1200;
 const OGP_AUTO_H = 630;
 const OGP_AUTO_INTERVAL_MS = 4000;
 const OGP_AUTO_SETTLE_LIMIT_MS = 30000;
+// 未登録の家の仮撮影までの待ち。内装が組み上がっていれば、
+// プレビューが仮画像でも先に登録してしまう (後で差し替える)。
+const OGP_AUTO_PROVISIONAL_WAIT_MS = 8000;
 const OGP_AUTO_MAX_ATTEMPTS = 3;
 const ogpAuto = {
   inFlight: false,
@@ -15999,9 +16007,18 @@ const ogpAuto = {
   waitSince: 0,
   lastRegisteredHash: '',
   lastError: '',
+  // 仮撮影で登録した配置ハッシュ。プレビューが落ち着いたら
+  // 本撮影で差し替える対象であることを覚えておく。
+  provisionalHash: '',
+  // 最後に止まった条件 (どの門で戻ったか)。'captured' は撮影実行。
+  lastGate: '',
+  lastAttemptAt: 0,
+  lastSuccessAt: 0,
+  entries: 0,
+  insideOwn: false,
 };
 function ogpAutoSnapshot() {
-  return { ...ogpAuto };
+  return { ...ogpAuto, nowMs: Math.round(performance.now()) };
 }
 // 配置の同一性を比べるための安定ハッシュ (cyrb53)。
 // 展示の画像本体やBGM本体のような重い文字列は含めず、有無と
@@ -16151,7 +16168,8 @@ function renderOgpInteriorImage(roomId) {
     if (rt) rt.dispose();
   }
 }
-async function ogpAutoRegister(roomId, hash) {
+async function ogpAutoRegister(roomId, hash, provisional) {
+  ogpAuto.lastAttemptAt = performance.now();
   const token = currentAuthToken();
   if (!token) { ogpAuto.lastError = 'login-required'; return false; }
   const image = renderOgpInteriorImage(roomId);
@@ -16176,7 +16194,11 @@ async function ogpAutoRegister(roomId, hash) {
       room.ogpHash = hash;
     }
     ogpAuto.lastRegisteredHash = hash;
+    ogpAuto.lastSuccessAt = performance.now();
     ogpAuto.lastError = '';
+    // 仮撮影で登録した場合は、その配置を差し替え対象として覚える。
+    // 本撮影 (プレビューが落ち着いた状態) で登録できたら解除する。
+    ogpAuto.provisionalHash = provisional ? hash : '';
     if (ogpAuto.forceRoom === roomId) ogpAuto.forceRoom = '';
     return true;
   } catch (e) {
@@ -16187,29 +16209,53 @@ async function ogpAutoRegister(roomId, hash) {
 // 条件が揃っていれば1回だけ自動撮影する。呼び出しは一定間隔の
 // 確認・共有状態の更新・自分の保存直後から行う。
 function ogpAutoTick() {
-  if (PHOTO_STAGE || ogpAuto.inFlight || !townGroup) return;
-  if (followMode.active || loginLoadPaused()) return;
-  if (modalIsOpen() || furniturePlacement) return;
+  const gate = (name) => { ogpAuto.lastGate = name; };
+  if (PHOTO_STAGE || ogpAuto.inFlight || !townGroup) {
+    gate('not-ready'); return;
+  }
+  if (followMode.active || loginLoadPaused()) { gate('paused'); return; }
+  if (modalIsOpen() || furniturePlacement) { gate('modal'); return; }
   let loc = null;
-  try { loc = detectLocation(); } catch (e) { return; }
-  if (!loc || loc.kind !== 'room' || loc.area) return;
+  try { loc = detectLocation(); } catch (e) { gate('no-location'); return; }
+  if (!loc || loc.kind !== 'room' || loc.area) {
+    ogpAuto.insideOwn = false;
+    gate('not-inside'); return;
+  }
   const roomId = loc.id;
   // 自分の家だけ (管理者でも他人の家では自動登録しない)。
-  if (myHouseRoomId() !== roomId || !canEditSpace('room', roomId)) return;
+  if (myHouseRoomId() !== roomId || !canEditSpace('room', roomId)) {
+    ogpAuto.insideOwn = false;
+    gate('not-own-house'); return;
+  }
+  // 家に入り直したら、再試行の上限を数え直す。短い入室や失敗が
+  // 続いたセッションでも、次に入ったときは再び試せるようにする。
+  if (!ogpAuto.insideOwn) {
+    ogpAuto.insideOwn = true;
+    ogpAuto.entries++;
+    ogpAuto.attempts = 0;
+    ogpAuto.nextTryAt = 0;
+  }
   const room = state.rooms[roomId];
-  if (!room || !room.occupied) return;
+  if (!room || !room.occupied) { gate('not-occupied'); return; }
   // アップロード本体がまだ手元に無い間は、配置ハッシュが
   // 取得前後で変わって安定しない。本体の取得を促し、揃って
   // から次の確認で判定する。
   if (spaceHasHeavyClient(room)) {
+    gate('heavy-loading');
     ensureFullSpace('room', roomId, PRIORITY.context).catch(() => {});
     return;
   }
   const hash = ogpLayoutHash(room);
-  if (!hash) return;
+  if (!hash) { gate('no-hash'); return; }
   const registered = room.hasOgpImage === true || !!room.ogpImage;
-  const stale = !registered || !room.ogpHash || room.ogpHash !== hash;
-  if (!stale && ogpAuto.forceRoom !== roomId) return;
+  const settled = ogpExhibitsSettled(roomId);
+  // 仮撮影のまま登録されている配置は、プレビューが落ち着いたら
+  // 本撮影で差し替える。
+  const provisionalPending = registered && room.ogpHash === hash &&
+    ogpAuto.provisionalHash === hash;
+  const stale = !registered || !room.ogpHash || room.ogpHash !== hash ||
+    (provisionalPending && settled);
+  if (!stale && ogpAuto.forceRoom !== roomId) { gate('up-to-date'); return; }
   const key = roomId + ':' + hash +
     (ogpAuto.forceRoom === roomId ? ':force' : '');
   if (ogpAuto.targetKey !== key) {
@@ -16218,16 +16264,27 @@ function ogpAutoTick() {
     ogpAuto.waitKey = key;
     ogpAuto.waitSince = performance.now();
   }
-  if (ogpAuto.attempts >= OGP_AUTO_MAX_ATTEMPTS) return;
-  if (performance.now() < ogpAuto.nextTryAt) return;
-  // 展示が仮画像のまま写らないよう、読み込みの落ち着きを待つ。
-  // 待ち上限を超えたら、その時点の状態で撮影する。
-  if (!ogpExhibitsSettled(roomId) &&
-      performance.now() - ogpAuto.waitSince < OGP_AUTO_SETTLE_LIMIT_MS) {
-    return;
+  if (ogpAuto.attempts >= OGP_AUTO_MAX_ATTEMPTS) {
+    gate('attempts-exhausted'); return;
   }
+  if (performance.now() < ogpAuto.nextTryAt) { gate('backoff'); return; }
+  // 展示が仮画像のまま写らないよう、読み込みの落ち着きを待つ。
+  // ただし未登録の家は長く待たない: 内装が組み上がっていれば
+  // 仮撮影で先に登録し、落ち着いた後に本撮影で差し替える。
+  // 内装そのものがまだ無い間は、空の家を撮らないよう待ち続ける。
+  const waited = performance.now() - ogpAuto.waitSince;
+  const interior = townInteriors.get(roomId);
+  const interiorReady = !!(interior && interior.userData.interiorComplete);
+  if (!settled) {
+    const waitLimit = !interiorReady ? OGP_AUTO_SETTLE_LIMIT_MS
+      : !registered ? OGP_AUTO_PROVISIONAL_WAIT_MS
+      : OGP_AUTO_SETTLE_LIMIT_MS;
+    if (waited < waitLimit) { gate('waiting-settle'); return; }
+  }
+  const provisional = !settled;
+  gate('capturing');
   ogpAuto.inFlight = true;
-  ogpAutoRegister(roomId, hash).then((ok) => {
+  ogpAutoRegister(roomId, hash, provisional).then((ok) => {
     ogpAuto.inFlight = false;
     if (ok) {
       ogpAuto.attempts = 0;
@@ -16250,6 +16307,11 @@ function ogpAutoNoteSaved(roomId) {
 }
 function startOgpAuto() {
   setInterval(ogpAutoTick, OGP_AUTO_INTERVAL_MS);
+  // バックグラウンドではタイマーが絞られて確認が遅れるため、
+  // タブに戻った時点で1回すぐ確認する。
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) ogpAutoTick();
+  });
 }
 
 /* ---------------- 初期化 ---------------- */
