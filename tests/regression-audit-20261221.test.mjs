@@ -19,7 +19,11 @@ assert.match(app, /townDoors = townDoors\.filter\(\(d\) => d\.cellKey !== cell\.
 // (a) クリスマス飾りの再試行で作りかけと当たり判定を二重に積まない
 assert.match(app, /seasonalCollisionCircles = seasonalCollisionCircles\s*\n\s*\.filter\(\(c\) => c\.cellKey !== cell\.key\);/,
   '季節飾りは再試行前に当たり判定を外す');
-assert.match(app, /cell\.seasonalGroup = g;/, '季節飾りグループをセルに保持する');
+// 季節飾りの構築はステージごとのモジュールへ分離された。
+const stageModules = ['../public/stage-christmas.js',
+  '../public/stage-newyear.js'].map((p) =>
+  readFileSync(new URL(p, import.meta.url), 'utf8')).join('\n');
+assert.match(stageModules, /cell\.seasonalGroup = g;/, '季節飾りグループをセルに保持する');
 
 // (a) 室内は登録済み＝完成にしない。作りかけは捨てて作り直す
 assert.match(app, /g\.userData\.interiorComplete = false;/,

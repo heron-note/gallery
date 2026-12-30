@@ -281,7 +281,10 @@ assert.ok(app.includes('ベランダのプランターは出入口の脇にあ�
   'ベランダへ出る動きをプランターで止めない');
 assert.ok(app.includes('const railX = stair.xMin + 0.08;'),
   '階段手すりの表示面で止まる');
-assert.ok(app.includes('雪だるまは枝の腕の先'),
+// 雪だるまはクリスマスステージのモジュール側に分離された。
+const christmasStageSrc = readFileSync(
+  new URL('../public/stage-christmas.js', import.meta.url), 'utf8');
+assert.ok(christmasStageSrc.includes('雪だるまは枝の腕の先'),
   '雪だるまの腕まで判定に入れる');
 
 // 室内床の質感を覆わない: 簡略表示の芝生の上面と詳細表示の
@@ -301,10 +304,10 @@ assert.ok(!app.includes("[7.5, 0.18, 8.5]"),
 // クリスマスの屋根雪がテラスデッキ (wallH+0.338) を覆わない。
 assert.ok(app.includes('wallH + 0.18 * flatSy'),
   '簡略表示の陸屋根スラブが詳細スラブの高さに合っている');
-assert.ok(app.includes('wallH + 0.36 * flatSy + 0.11'),
+assert.ok(christmasStageSrc.includes('wallH + 0.36 * flatSy + 0.11'),
   'クリスマスの屋根雪がテラスデッキより下にある');
 // 前庭の雪は敷石の道を避け、敷石の上面より下にある。
-assert.ok(app.includes('敷石の道 (|x|<0.65) を避け'),
+assert.ok(christmasStageSrc.includes('敷石の道 (|x|<0.65) を避け'),
   '前庭の雪が敷石を覆わない');
 // ラグ面は靴底より下。
 assert.ok(app.includes('rug.position.set(x, 0.02, z)'),

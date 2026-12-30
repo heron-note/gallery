@@ -4,6 +4,9 @@ import {
   jstParts, seasonalStageAt, seasonalStageInfo,
 } from '../public/seasonal-stage.js';
 import { manifestEntry } from '../public/asset-manifest.js';
+import {
+  OMIKUJI_RESULTS, drawOmikuji, omikujiShareText,
+} from '../public/omikuji.js';
 
 const utc = (iso) => Date.parse(iso);
 
@@ -33,30 +36,50 @@ assert.equal(seasonalStageAt(utc('2026-12-20T00:00:00Z'), 'normal'),
   'normal');
 
 const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+// ステージは物理的に別モジュール (全ステージ保持・翌年も再利用)。
+const christmas = readFileSync(
+  new URL('../public/stage-christmas.js', import.meta.url), 'utf8');
+const newyear = readFileSync(
+  new URL('../public/stage-newyear.js', import.meta.url), 'utf8');
+const stageKit = readFileSync(
+  new URL('../public/stage-kit.js', import.meta.url), 'utf8');
 // 通常ステージを残し、クリスマスは別レイヤーで重ねる。
-assert.match(app, /function buildChristmasBase\(parent\)/);
-assert.match(app, /g\.name = 'christmas-stage'/);
-assert.match(app, /if \(seasonalStage === 'christmas'\) \{\n    buildChristmasBase\(g\);/);
-assert.match(app, /function buildChristmasTree\(parent\)/);
-assert.match(app, /centralTreeHeight = 9\.9/);
+// ステージ分離: 共通側 (app.js) はステージを選んで差し込むだけ。
+// ステージ固有の構築は各モジュールに閉じ、app.js には残らない。
+assert.match(app, /const STAGE_FACTORIES = \{/);
+assert.match(app, /christmas: createChristmasStage/);
+assert.match(app, /newyear: createNewYearStage/);
+assert.match(app, /activeStage\.queueCellDecor\(cell, dist\)/);
+assert.match(app, /activeStage\.buildBase\(g\)/);
+assert.doesNotMatch(app, /function buildChristmasBase\(parent\)/);
+assert.doesNotMatch(app, /function buildNewYearBase\(parent\)/);
+assert.doesNotMatch(app, /function buildKagamiMochi\(/);
+assert.match(christmas, /export function createStage\(appCtx\)/);
+assert.match(newyear, /export function createStage\(appCtx\)/);
+assert.match(stageKit, /export function seasonalSphereGeo\(\)/);
+
+assert.match(christmas, /function buildChristmasBase\(parent\)/);
+assert.match(christmas, /g\.name = 'christmas-stage'/);
+assert.match(christmas, /function buildChristmasTree\(parent\)/);
+assert.match(christmas, /centralTreeHeight = 9\.9/);
 // ツリーの段下と雪の裏側が白く見えないよう、底面のない葉・雪と
 // 濃い緑の裏面で段同士をつなぐ。
-assert.match(app, /new THREE\.ConeGeometry\(tier\.r, tier\.h, 22, 1, true\)/);
-assert.match(app, /christmas-tree-underside/);
-assert.match(app, /sharedMat\('#06301e'/);
-assert.match(app, /snowPatches\.push/);
-assert.match(app, /christmas-tree-snow/);
-assert.doesNotMatch(app, /ConeGeometry\(tier\.r \* 0\.68/);
-assert.doesNotMatch(app, /ConeGeometry\(tier\.r \* 0\.475/);
-assert.match(app, /function buildChristmasSnowGround\(parent\)/);
-assert.match(app, /道路・歩道・市場レーン・中央公園/);
-assert.match(app, /function buildSnowman\(/);
-assert.match(app, /seasonalStats\.houseDecor\+\+/);
-assert.match(app, /seasonalStats\.lampDecor\+\+/);
-assert.match(app, /seasonalStats\.stallDecor\+\+/);
-assert.match(app, /seasonalStats\.parkTreeDecor\+\+/);
-assert.match(app, /queueChristmasCellDecor\(cell, dist\)/);
-assert.match(app, /manifestId: 'seasonal:christmas'/);
+assert.match(christmas, /new THREE\.ConeGeometry\(tier\.r, tier\.h, 22, 1, true\)/);
+assert.match(christmas, /christmas-tree-underside/);
+assert.match(christmas, /sharedMat\('#06301e'/);
+assert.match(christmas, /snowPatches\.push/);
+assert.match(christmas, /christmas-tree-snow/);
+assert.doesNotMatch(christmas, /ConeGeometry\(tier\.r \* 0\.68/);
+assert.doesNotMatch(christmas, /ConeGeometry\(tier\.r \* 0\.475/);
+assert.match(christmas, /function buildChristmasSnowGround\(parent\)/);
+assert.match(christmas, /道路・歩道・市場レーン・中央公園/);
+assert.match(christmas, /function buildSnowman\(/);
+assert.match(christmas, /stats\.houseDecor\+\+/);
+assert.match(christmas, /stats\.lampDecor\+\+/);
+assert.match(christmas, /stats\.stallDecor\+\+/);
+assert.match(christmas, /stats\.parkTreeDecor\+\+/);
+assert.match(christmas, /function queueChristmasCellDecor\(cell, distance\)/);
+assert.match(christmas, /manifestId: 'seasonal:christmas'/);
 // 家の中では季節飾りを家の中のもの全部より後ろへ回す。
 assert.match(app, /if \(kind === 'seasonal'\) return 70 \+ near;/);
 // 屋外では街の基本 (木・街灯・ベンチ) が季節飾りより先。
@@ -73,35 +96,82 @@ assert.match(app, /stage: \(\) => seasonalStageSnapshot\(\)/);
 assert.equal(manifestEntry('seasonal:christmas').kind, 'seasonal');
 // お正月ステージ: 公園の飾りは土台で先に出し、門松は区画ごとに積む。
 // クリスマスの資産・コードは残したまま、別レイヤーとして重ねる。
-assert.match(app, /function buildNewYearBase\(parent\)/);
-assert.match(app, /g\.name = 'newyear-stage'/);
-assert.match(app, /if \(seasonalStage === 'newyear'\) \{\n    buildNewYearBase\(g\);/);
-assert.match(app, /function buildShimenawaGate\(parent, x, z, ry\)/);
-assert.match(app, /function buildKagamiMochi\(parent, x, z, ry\)/);
-assert.match(app, /function buildNewYearKite\(parent, x, z, ry\)/);
-assert.match(app, /function\* buildNewYearCellDecor\(cell\)/);
-assert.match(app, /function queueNewYearCellDecor\(cell, distance\)/);
-assert.match(app, /manifestId: 'seasonal:newyear'/);
+assert.match(newyear, /function buildNewYearBase\(parent\)/);
+assert.match(newyear, /g\.name = 'newyear-stage'/);
+assert.match(newyear, /function buildShimenawaGate\(parent, x, z, ry\)/);
+assert.match(newyear, /function buildKagamiMochi\(parent, x, z, ry\)/);
+assert.match(newyear, /function buildNewYearKite\(parent, x, z, ry\)/);
+assert.match(newyear, /function\* buildNewYearCellDecor\(cell\)/);
+assert.match(newyear, /function queueNewYearCellDecor\(cell, distance\)/);
+assert.match(newyear, /manifestId: 'seasonal:newyear'/);
 // 門松は共通ジオメトリの InstancedMesh で出し、戸ごとに増やさない。
-assert.match(app, /function newYearBambooGeo\(\)/);
-assert.match(app, /seasonalStats\.kadomatsu\+\+/);
+assert.match(newyear, /function newYearBambooGeo\(\)/);
+assert.match(newyear, /stats\.kadomatsu\+\+/);
 assert.equal(manifestEntry('seasonal:newyear').kind, 'seasonal');
 // 門松は門の入口 (敷地前面) に大きめに置き、通りから見えるようにする。
-assert.match(app, /-plot\.lotFront \+ 0\.45, 0\)/);
-assert.match(app, /const KADO = 1\.45;/);
+assert.match(newyear, /-plot\.lotFront \+ 0\.45, 0\)/);
+assert.match(newyear, /const KADO = 1\.45;/);
 // 家の注連縄は看板の下端に沿わせ、ドアの上に付ける。
-assert.match(app, /function newYearHouseShimenawaRopeGeo\(\)/);
-assert.match(app, /seasonalStats\.houseShimenawa\+\+/);
-assert.match(app, /BUILDING_ANCHORS\.sign\.h \/ 2/);
+assert.match(newyear, /function newYearHouseShimenawaRopeGeo\(\)/);
+assert.match(newyear, /stats\.houseShimenawa\+\+/);
+assert.match(newyear, /BUILDING_ANCHORS\.sign\.h \/ 2/);
 // 広場は大げさに: 大門松・紅白幕・謹賀新年看板・空の凧・提灯。
-assert.match(app, /function buildKadomatsuUnit\(parent, x, z, ry, scale\)/);
-assert.match(app, /function buildKohakuCurtain\(parent, x, z, ry, length\)/);
-assert.match(app, /function buildSkyKite\(parent, x, y, z, ry, anchor\)/);
-assert.match(app, /function buildNewYearSign\(parent, x, z, ry\)/);
-assert.match(app, /seasonalStats\.plazaKadomatsu\+\+/);
-assert.match(app, /seasonalStats\.kohaku\+\+/);
-assert.match(app, /seasonalStats\.skyKites\+\+/);
-assert.match(app, /seasonalStats\.signs\+\+/);
-assert.match(app, /seasonalStats\.lanterns\+\+/);
+assert.match(newyear, /function buildKadomatsuUnit\(parent, x, z, ry, scale\)/);
+assert.match(newyear, /function buildKohakuCurtain\(parent, x, z, ry, length\)/);
+assert.match(newyear, /function buildSkyKite\(parent, x, y, z, ry, anchor\)/);
+assert.match(newyear, /function buildNewYearSign\(parent, x, z, ry\)/);
+assert.match(newyear, /stats\.plazaKadomatsu\+\+/);
+assert.match(newyear, /stats\.kohaku\+\+/);
+assert.match(newyear, /stats\.skyKites\+\+/);
+assert.match(newyear, /stats\.signs\+\+/);
+assert.match(newyear, /stats\.lanterns\+\+/);
+// 橙は丸い実＋小さなヘタ＋平たい葉。円錐の葉は使わない。
+assert.match(newyear, /function newYearDaidaiGeo\(\)/);
+assert.match(newyear, /function newYearDaidaiStemGeo\(\)/);
+assert.match(newyear, /function newYearDaidaiLeafGeo\(\)/);
+assert.doesNotMatch(newyear, /ConeGeometry\(0\.055, 0\.16, 6\)/);
+// 期間中は噴水を隠して社と鳥居に置き換える (噴水は消さない)。
+assert.match(newyear, /function buildShrine\(parent, x, z\)/);
+assert.match(newyear, /function buildTorii\(parent, x, z\)/);
+assert.match(newyear, /fountain\.visible = false/);
+assert.match(newyear, /stats\.shrine\+\+/);
+assert.match(newyear, /stats\.torii\+\+/);
+assert.match(app, /townFountain = new THREE\.Group\(\)/);
+// おみくじ: お正月モジュールの中だけにあり、期間外は存在しない。
+assert.match(newyear, /function createOmikujiRuntime\(rtCtx\)/);
+assert.match(newyear, /btnOmikuji/);
+assert.match(newyear, /shareChat\(omikujiShareText\(result\)\)/);
+assert.doesNotMatch(app, /btnOmikuji/);
+assert.doesNotMatch(christmas, /btnOmikuji/);
+
+// おみくじの抽選: 6段階・重みの境界・全結果が出ること。
+assert.deepEqual(OMIKUJI_RESULTS.map((r) => r.label),
+  ['大吉', '中吉', '小吉', '吉', '末吉', '凶']);
+assert.equal(OMIKUJI_RESULTS.reduce((a, r) => a + r.weight, 0), 100);
+assert.equal(drawOmikuji(() => 0).label, '大吉');
+assert.equal(drawOmikuji(() => 0.1499).label, '大吉');
+assert.equal(drawOmikuji(() => 0.15).label, '中吉');
+assert.equal(drawOmikuji(() => 0.9999).label, '凶');
+{
+  // 決定的な疑似乱数で全段階が出ることと、大まかな比率を見る。
+  let seed = 1234567;
+  const rng = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+    return (seed % 100000) / 100000;
+  };
+  const counts = {};
+  for (let i = 0; i < 6000; i++) {
+    const r = drawOmikuji(rng);
+    counts[r.label] = (counts[r.label] || 0) + 1;
+  }
+  for (const r of OMIKUJI_RESULTS) {
+    assert.ok(counts[r.label] > 0, r.label + ' が一度も出ない');
+    const ratio = counts[r.label] / 6000;
+    assert.ok(Math.abs(ratio - r.weight / 100) < 0.05,
+      r.label + ' の比率が重みから外れている: ' + ratio);
+  }
+}
+assert.ok(omikujiShareText(OMIKUJI_RESULTS[0]).includes('大吉'));
+assert.ok(omikujiShareText(OMIKUJI_RESULTS[5]).includes('凶'));
 
 console.log('seasonal-stage checks ok');
