@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261227-newyear1';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261227-newyear1';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261227-newyear1';
+} from './town-layout.js?v=20261230-newyear2';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261230-newyear2';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261230-newyear2';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,21 +12,21 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261227-newyear1';
+} from './town-life.js?v=20261230-newyear2';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261227-newyear1';
+} from './avatar-catalog.js?v=20261230-newyear2';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261227-newyear1';
+} from './asset-manifest.js?v=20261230-newyear2';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261227-newyear1';
+} from './seasonal-stage.js?v=20261230-newyear2';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261227-newyear1';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261227-newyear1';
+} from './chara-params.js?v=20261230-newyear2';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261230-newyear2';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -36,7 +36,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261227-newyear1';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261227-newyear1';
+const BOOT_VERSION = '20261230-newyear2';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -7899,8 +7899,10 @@ function queueChristmasCellDecor(cell, distance) {
   });
 }
 // ---- お正月ステージ (1月1日〜7日) ----
-// 門松は部品ごとに共通ジオメトリへまとめ、区画ごとに InstancedMesh
-// で出す (全戸分でも描画コールは部品の数だけ)。公園の飾りは
+// 門松と家の注連縄は部品ごとに共通ジオメトリへまとめ、区画ごとに
+// InstancedMesh で出す (全戸分でも描画コールは部品の数だけ)。
+// 門松は門の入口に大きめに置き、通りから見えるようにする。
+// 公園の飾り (注連縄門・大きな門松・紅白幕・看板・鏡餅・凧) は
 // buildNewYearBase が先に出す。室内には何も出さない。
 function newYearCutStalkGeo(rTop, rBottom, h, drop) {
   const geo = new THREE.CylinderGeometry(rTop, rBottom, h, 7, 1);
@@ -7962,6 +7964,52 @@ function newYearPlumGeo() {
   return sharedGeo('newyear-plum', () =>
     new THREE.SphereGeometry(0.5, 6, 5));
 }
+function newYearTasselStemGeo() {
+  return sharedGeo('newyear-tassel-stem', () =>
+    new THREE.CylinderGeometry(0.028, 0.028, 0.14, 6));
+}
+function newYearTasselGeo() {
+  return sharedGeo('newyear-tassel', () =>
+    new THREE.ConeGeometry(0.095, 0.44, 7));
+}
+function newYearDaidaiLeafGeo() {
+  return sharedGeo('newyear-daidai-leaf', () =>
+    new THREE.ConeGeometry(0.055, 0.16, 6));
+}
+// 家の玄関用の注連縄: ドア幅に合わせた小さな弧 (両端が高く中央が垂れる)。
+function newYearHouseShimenawaRopeGeo() {
+  return sharedGeo('newyear-house-shimenawa-rope', () => {
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-0.98, 0, 0),
+      new THREE.Vector3(0, -0.30, 0),
+      new THREE.Vector3(0.98, 0, 0));
+    return new THREE.TubeGeometry(curve, 12, 0.06, 7);
+  });
+}
+// 家用の紙垂: 上下2枚をくの字に折った形を1つのジオメトリにまとめる。
+function newYearHouseShideGeo() {
+  return sharedGeo('newyear-house-shide', () => {
+    const upper = new THREE.BoxGeometry(0.085, 0.17, 0.012);
+    upper.rotateX(0.45);
+    upper.translate(0, -0.085, 0);
+    const lower = new THREE.BoxGeometry(0.085, 0.17, 0.012);
+    lower.rotateX(-0.45);
+    lower.translate(0, -0.235, 0);
+    return mergeGeometries([upper, lower]);
+  });
+}
+// 提灯: 球を少し潰し、上下に口金を付けた形を1つにまとめる。
+function newYearLanternGeo() {
+  return sharedGeo('newyear-lantern', () => {
+    const body = new THREE.SphereGeometry(0.17, 10, 8);
+    body.scale(1, 0.82, 1);
+    const top = new THREE.CylinderGeometry(0.075, 0.075, 0.05, 8);
+    top.translate(0, 0.155, 0);
+    const bottom = new THREE.CylinderGeometry(0.075, 0.075, 0.05, 8);
+    bottom.translate(0, -0.155, 0);
+    return mergeGeometries([body, top, bottom]);
+  });
+}
 function buildShimenawaGate(parent, x, z, ry) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
@@ -7993,14 +8041,10 @@ function buildShimenawaGate(parent, x, z, ry) {
   const tasselMat = sharedMat('#b8934f', { roughness: 0.95 });
   for (const t of [0.25, 0.5, 0.75]) {
     const p = curve.getPoint(t);
-    const stem = new THREE.Mesh(
-      sharedGeo('newyear-tassel-stem', () =>
-        new THREE.CylinderGeometry(0.028, 0.028, 0.14, 6)), tasselMat);
+    const stem = new THREE.Mesh(newYearTasselStemGeo(), tasselMat);
     stem.position.set(p.x, p.y - 0.10, p.z);
     g.add(stem);
-    const tassel = new THREE.Mesh(
-      sharedGeo('newyear-tassel', () =>
-        new THREE.ConeGeometry(0.095, 0.44, 7)), tasselMat);
+    const tassel = new THREE.Mesh(newYearTasselGeo(), tasselMat);
     tassel.position.set(p.x, p.y - 0.39, p.z);
     g.add(tassel);
   }
@@ -8024,6 +8068,22 @@ function buildShimenawaGate(parent, x, z, ry) {
     shide.add(upper);
     shide.add(lower);
     g.add(shide);
+  }
+  // 提灯: 縄の下に赤提灯を5つ下げ、入口を目立たせる。
+  const lanternMat = sharedMat('#d23c2e', { roughness: 0.5 });
+  const dropMat = sharedMat('#3a2e22', { roughness: 0.8 });
+  for (const t of [0.18, 0.34, 0.5, 0.66, 0.82]) {
+    const p = curve.getPoint(t);
+    const drop = new THREE.Mesh(
+      sharedGeo('newyear-lantern-drop', () =>
+        new THREE.CylinderGeometry(0.012, 0.012, 0.2, 5)), dropMat);
+    drop.position.set(p.x, p.y - 0.16, p.z);
+    g.add(drop);
+    const lantern = new THREE.Mesh(newYearLanternGeo(), lanternMat);
+    lantern.position.set(p.x, p.y - 0.42, p.z);
+    lantern.castShadow = true;
+    g.add(lantern);
+    if (seasonalStats) seasonalStats.lanterns++;
   }
   parent.add(g);
   if (seasonalStats) seasonalStats.shimenawa++;
@@ -8111,10 +8171,235 @@ function buildNewYearKite(parent, x, z, ry) {
   if (seasonalStats) seasonalStats.kites++;
   return g;
 }
+// 広場用の大きな門松: 家の門松と同じ部品ジオメトリを通常メッシュで
+// 組む (基数が少ないので InstancedMesh にはしない)。
+function buildKadomatsuUnit(parent, x, z, ry, scale) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = ry;
+  g.scale.setScalar(scale);
+  const base = new THREE.Mesh(newYearKadomatsuBaseGeo(),
+    sharedMat('#c8a165', { roughness: 0.9 }));
+  base.castShadow = true;
+  g.add(base);
+  g.add(new THREE.Mesh(newYearKadomatsuBandGeo(),
+    sharedMat('#a33327', { roughness: 0.7 })));
+  const bamboo = new THREE.Mesh(newYearBambooGeo(),
+    sharedMat('#7fae4c', { roughness: 0.55 }));
+  bamboo.castShadow = true;
+  g.add(bamboo);
+  const pineMat = sharedMat('#256b41', { roughness: 0.85 });
+  [-0.85, 0, 0.85].forEach((a) => {
+    const pine = new THREE.Mesh(newYearPineGeo(), pineMat);
+    pine.position.set(Math.sin(a) * 0.14, 0.52, Math.cos(a) * 0.14);
+    pine.rotation.order = 'YXZ';
+    pine.rotation.y = a;
+    pine.rotation.x = 0.5;
+    g.add(pine);
+  });
+  const branchA = Math.PI - 0.55;
+  const branch = new THREE.Mesh(newYearPlumBranchGeo(),
+    sharedMat('#5a4632', { roughness: 0.9 }));
+  branch.position.set(Math.sin(branchA) * 0.10, 0.78,
+    Math.cos(branchA) * 0.10);
+  branch.rotation.order = 'YXZ';
+  branch.rotation.y = branchA;
+  branch.rotation.x = 0.42;
+  g.add(branch);
+  const bDir = new THREE.Vector3(
+    Math.sin(branchA) * Math.sin(0.42), Math.cos(0.42),
+    Math.cos(branchA) * Math.sin(0.42));
+  const PLUM_TONES = ['#f4a9c0', '#ffffff', '#e5534b', '#f4a9c0'];
+  [0.35, 0.58, 0.8, 0.98].forEach((f, i) => {
+    const plum = new THREE.Mesh(newYearPlumGeo(),
+      sharedMat(PLUM_TONES[i % PLUM_TONES.length], { roughness: 0.5 }));
+    const len = 0.52 * f;
+    plum.position.set(
+      Math.sin(branchA) * 0.10 + bDir.x * len,
+      0.78 + bDir.y * len,
+      Math.cos(branchA) * 0.10 + bDir.z * len);
+    plum.scale.setScalar(0.055);
+    g.add(plum);
+  });
+  parent.add(g);
+  seasonalCollisionCircles.push({ x, z, r: 0.30 * scale });
+  if (seasonalStats) seasonalStats.plazaKadomatsu++;
+  return g;
+}
+let kohakuTextureCache = null;
+function kohakuStripeTexture() {
+  if (kohakuTextureCache) return kohakuTextureCache;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const stripes = 16;
+  for (let i = 0; i < stripes; i++) {
+    ctx.fillStyle = i % 2 ? '#f7f5ee' : '#d23c2e';
+    ctx.fillRect(Math.floor(i * canvas.width / stripes), 0,
+      Math.ceil(canvas.width / stripes) + 1, canvas.height);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.08)';
+  ctx.fillRect(0, 0, canvas.width, 10);
+  kohakuTextureCache = new THREE.CanvasTexture(canvas);
+  kohakuTextureCache.colorSpace = THREE.SRGBColorSpace;
+  return kohakuTextureCache;
+}
+// 紅白幕: 柱3本と横木に、紅白の縦縞の幕を張る。
+function buildKohakuCurtain(parent, x, z, ry, length) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = ry;
+  const postMat = sharedMat('#6e4a2e', { roughness: 0.9 });
+  for (const px of [-length / 2, 0, length / 2]) {
+    const post = new THREE.Mesh(
+      sharedGeo('newyear-kohaku-post', () =>
+        new THREE.CylinderGeometry(0.045, 0.055, 1.95, 7)), postMat);
+    post.position.set(px, 0.975, 0);
+    post.castShadow = true;
+    g.add(post);
+  }
+  const barGeo = new THREE.CylinderGeometry(0.03, 0.03, length, 6);
+  barGeo.rotateZ(Math.PI / 2);
+  const bar = new THREE.Mesh(barGeo, postMat);
+  bar.position.y = 1.9;
+  g.add(bar);
+  const panel = new THREE.Mesh(
+    new THREE.BoxGeometry(length, 0.95, 0.03),
+    new THREE.MeshStandardMaterial({
+      map: kohakuStripeTexture(), roughness: 0.85,
+      side: THREE.DoubleSide,
+    }));
+  panel.position.y = 1.38;
+  panel.castShadow = true;
+  g.add(panel);
+  parent.add(g);
+  // 幕をすり抜けないよう、柱と幕の下に当たり判定を並べる。
+  const c = Math.cos(ry), s = Math.sin(ry);
+  for (let d = -length / 2 + 0.7; d < length / 2; d += 1.4) {
+    seasonalCollisionCircles.push({
+      x: x + d * c, z: z - d * s, r: 0.8,
+    });
+  }
+  if (seasonalStats) seasonalStats.kohaku++;
+  return g;
+}
+// 空の凧: 広場の空に揚げたままの凧 (静止)。糸は地面の糸巻きまで引く。
+function buildSkyKite(parent, x, y, z, ry, anchor) {
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = ry;
+  g.rotation.x = -0.42;
+  g.add(box(1.5, 1.95, 0.03, '#f5f1e6', 0, 0, 0));
+  const sun = new THREE.Mesh(
+    sharedGeo('newyear-skykite-sun', () =>
+      new THREE.CircleGeometry(0.45, 20)),
+    sharedMat('#d23c2e', { roughness: 0.55 }));
+  sun.position.set(0, 0.32, 0.018);
+  g.add(sun);
+  g.add(box(1.5, 0.38, 0.036, '#20548c', 0, -0.68, 0));
+  for (const e of [-1, 1]) {
+    g.add(box(0.06, 1.95, 0.036, '#2b3a4a', e * 0.72, 0, 0));
+    g.add(box(1.5, 0.06, 0.036, '#2b3a4a', 0, e * 0.945, 0));
+  }
+  for (let i = 0; i < 6; i++) {
+    const seg = box(0.26, 0.15, 0.012, i % 2 ? '#d23c2e' : '#f5f1e6',
+      Math.sin(i * 0.7) * 0.16, -1.12 - i * 0.19, 0.08 + i * 0.05);
+    seg.rotation.set(0.25, i % 2 ? 0.5 : -0.5, 0.15);
+    g.add(seg);
+  }
+  parent.add(g);
+  const from = new THREE.Vector3(x, y - 1.1, z);
+  const to = new THREE.Vector3(anchor.x, 0.12, anchor.z);
+  const dir = to.clone().sub(from);
+  const len = dir.length();
+  const string = new THREE.Mesh(
+    sharedGeo('newyear-skykite-string', () =>
+      new THREE.CylinderGeometry(0.012, 0.012, 1, 5)),
+    sharedMat('#9a938a', { roughness: 0.8 }));
+  string.scale.y = len;
+  string.position.copy(from).add(to).multiplyScalar(0.5);
+  string.quaternion.setFromUnitVectors(
+    new THREE.Vector3(0, 1, 0), dir.normalize());
+  parent.add(string);
+  const spool = new THREE.Mesh(
+    sharedGeo('newyear-skykite-spool', () =>
+      new THREE.CylinderGeometry(0.09, 0.09, 0.3, 8)),
+    sharedMat('#6e4a2e', { roughness: 0.9 }));
+  spool.position.set(anchor.x, 0.15, anchor.z);
+  spool.rotation.z = 0.5;
+  parent.add(spool);
+  seasonalCollisionCircles.push({ x: anchor.x, z: anchor.z, r: 0.2 });
+  if (seasonalStats) seasonalStats.skyKites++;
+  return g;
+}
+let newYearSignTextureCache = null;
+function newYearSignTexture() {
+  if (newYearSignTextureCache) return newYearSignTextureCache;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 440;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fdf6e3';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#b02a20';
+  ctx.lineWidth = 18;
+  ctx.strokeRect(14, 14, canvas.width - 28, canvas.height - 28);
+  ctx.lineWidth = 5;
+  ctx.strokeRect(44, 44, canvas.width - 88, canvas.height - 88);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#b02a20';
+  ctx.font = 'bold 185px "Hiragino Sans", "Noto Sans CJK JP", sans-serif';
+  ctx.fillText('謹賀新年', canvas.width / 2, 185);
+  ctx.fillStyle = '#5a4632';
+  ctx.font = '58px "Hiragino Sans", "Noto Sans CJK JP", sans-serif';
+  ctx.fillText('あけましておめでとうございます', canvas.width / 2, 345);
+  newYearSignTextureCache = new THREE.CanvasTexture(canvas);
+  newYearSignTextureCache.colorSpace = THREE.SRGBColorSpace;
+  return newYearSignTextureCache;
+}
+// 謹賀新年の立て看板: 柱2本と板に文字面を貼る。
+function buildNewYearSign(parent, x, z, ry) {
+  const g = new THREE.Group();
+  g.position.set(x, 0, z);
+  g.rotation.y = ry;
+  const postMat = sharedMat('#6e4a2e', { roughness: 0.9 });
+  const c = Math.cos(ry), s = Math.sin(ry);
+  for (const px of [-1.55, 1.55]) {
+    const post = new THREE.Mesh(
+      sharedGeo('newyear-sign-post', () =>
+        new THREE.BoxGeometry(0.14, 2.3, 0.14)), postMat);
+    post.position.set(px, 1.15, 0);
+    post.castShadow = true;
+    g.add(post);
+    seasonalCollisionCircles.push({
+      x: x + px * c, z: z - px * s, r: 0.16,
+    });
+  }
+  const board = new THREE.Mesh(
+    new THREE.BoxGeometry(3.5, 1.55, 0.07),
+    sharedMat('#fdf6e3', { roughness: 0.8 }));
+  board.position.y = 1.62;
+  board.castShadow = true;
+  g.add(board);
+  const face = new THREE.Mesh(
+    new THREE.PlaneGeometry(3.38, 1.45),
+    new THREE.MeshStandardMaterial({
+      map: newYearSignTexture(), roughness: 0.8,
+    }));
+  face.position.set(0, 1.62, 0.045);
+  g.add(face);
+  parent.add(g);
+  if (seasonalStats) seasonalStats.signs++;
+  return g;
+}
 function buildNewYearBase(parent) {
   seasonalStats = {
     stage: 'newyear', kadomatsu: 0, shimenawa: 0, kagamiMochi: 0,
     kites: 0, builtCells: [], queuedCells: [],
+    houseShimenawa: 0, plazaKadomatsu: 0, kohaku: 0, skyKites: 0,
+    signs: 0, lanterns: 0,
   };
   const g = new THREE.Group();
   g.name = 'newyear-stage';
@@ -8125,11 +8410,35 @@ function buildNewYearBase(parent) {
     TOWN_PLAZA.x + TOWN_PLAZA.halfX - 1.4, TOWN_PLAZA.z, Math.PI / 2);
   buildShimenawaGate(g,
     TOWN_PLAZA.x - TOWN_PLAZA.halfX + 1.4, TOWN_PLAZA.z, Math.PI / 2);
+  // 入口の両脇に大きな門松を通路に向けて立てる。
+  buildKadomatsuUnit(g, 22.5, 3.6, 0, 2.3);
+  buildKadomatsuUnit(g, 22.5, -3.6, Math.PI, 2.3);
+  buildKadomatsuUnit(g, -22.5, 3.6, 0, 2.3);
+  buildKadomatsuUnit(g, -22.5, -3.6, Math.PI, 2.3);
+  // 東西の通路の両側 (円盤の外側) に紅白幕を張る。
+  buildKohakuCurtain(g, 17.25, 3.3, 0, 8.5);
+  buildKohakuCurtain(g, 17.25, -3.3, 0, 8.5);
+  buildKohakuCurtain(g, -17.25, 3.3, 0, 8.5);
+  buildKohakuCurtain(g, -17.25, -3.3, 0, 8.5);
+  // 謹賀新年の看板を東西の入口の脇に、外向きに立てる。
+  buildNewYearSign(g, 23.4, -5.6, Math.PI / 2);
+  buildNewYearSign(g, -23.4, 5.6, -Math.PI / 2);
   // 鏡餅と凧は十字路・噴水・ベンチ・木・街灯と重ならない四隅寄りに。
   buildKagamiMochi(g, 8.2, 11.8, Math.atan2(-8.2, -11.8));
   buildKagamiMochi(g, -8.2, -11.8, Math.atan2(8.2, 11.8));
   buildNewYearKite(g, -8.2, 11.8, Math.atan2(8.2, -11.8));
   buildNewYearKite(g, 8.2, -11.8, Math.atan2(-8.2, 11.8));
+  // 南北の通路の突き当たりに大きな鏡餅を飾る。
+  const bigMochiA = buildKagamiMochi(g, 0, 15.4, Math.PI);
+  bigMochiA.scale.setScalar(2.1);
+  seasonalCollisionCircles.push({ x: 0, z: 15.4, r: 1.15 });
+  const bigMochiB = buildKagamiMochi(g, 0, -15.4, 0);
+  bigMochiB.scale.setScalar(2.1);
+  seasonalCollisionCircles.push({ x: 0, z: -15.4, r: 1.15 });
+  // 空に凧を揚げる (静止した飾り。糸は地面の糸巻きまで引く)。
+  buildSkyKite(g, -9, 14.5, -5, 0.4, { x: -4.5, z: -2 });
+  buildSkyKite(g, 11, 16, 3, -0.5, { x: 15, z: 5.5 });
+  buildSkyKite(g, 0, 15, 9.5, 0.1, { x: 4, z: 12 });
   return g;
 }
 function* buildNewYearCellDecor(cell) {
@@ -8149,28 +8458,35 @@ function* buildNewYearCellDecor(cell) {
   seasonalGroup.add(g);
   const bamboo = [], bases = [], bands = [], pines = [];
   const branches = [], plums = [];
+  const houseRopes = [], houseTasselStems = [], houseTassels = [];
+  const houseShides = [], houseDaidais = [], houseLeaves = [];
   const BAMBOO_TONES = ['#7fae4c', '#74a245', '#88b657'];
   const PINE_TONES = ['#1e5c38', '#256b41', '#1a5231'];
   const PLUM_TONES = ['#f4a9c0', '#ffffff', '#e5534b', '#f4a9c0'];
+  // 門松は門の入口 (敷地前面の生垣の内側) に大きめに置く。玄関脇では
+  // 家の周りの植木に隠れて通りから見えなかったため、敷石の道の
+  // 入口両脇へ移した。生垣 (高さ約1m) より高くし、通り側から
+  // はっきり見えるようにする。敷石の道 (|x|<0.65) と門柱
+  // (±1.18) には重ねない。
+  const KADO = 1.45;
   for (const plot of cell.plots) {
-    // 玄関の両脇に一対。敷石の道 (|x|<0.65) とドアは塞がない。
     for (const sideSign of [-1, 1]) {
       const anchor = plotWorld(plot, sideSign * 1.62,
-        HOUSE_FRONT_Z - 0.62, 0);
+        -plot.lotFront + 0.45, 0);
       const c = Math.cos(plot.rotY), s = Math.sin(plot.rotY);
       const local = (ox, oz, y) => new THREE.Vector3(
         anchor.x + ox * c + oz * s, y, anchor.z - ox * s + oz * c);
       const tone = BAMBOO_TONES[
         (plot.num + (sideSign > 0 ? 1 : 0)) % BAMBOO_TONES.length];
-      bamboo.push({ pos: anchor, ry: plot.rotY, sx: 1, sy: 1, sz: 1, color: tone });
-      bases.push({ pos: anchor, ry: plot.rotY, sx: 1, sy: 1, sz: 1, color: '#c8a165' });
-      bands.push({ pos: anchor, ry: plot.rotY, sx: 1, sy: 1, sz: 1, color: '#a33327' });
+      bamboo.push({ pos: anchor, ry: plot.rotY, sx: KADO, sy: KADO, sz: KADO, color: tone });
+      bases.push({ pos: anchor, ry: plot.rotY, sx: KADO, sy: KADO, sz: KADO, color: '#c8a165' });
+      bands.push({ pos: anchor, ry: plot.rotY, sx: KADO, sy: KADO, sz: KADO, color: '#a33327' });
       // 松は竹の背面と両脇に3本、外向きに傾けて広げる。
       [-0.85, 0, 0.85].forEach((a, i) => {
         pines.push({
-          pos: local(Math.sin(a) * 0.14, Math.cos(a) * 0.14, 0.52),
+          pos: local(Math.sin(a) * 0.14 * KADO, Math.cos(a) * 0.14 * KADO, 0.52 * KADO),
           ry: plot.rotY + a, rx: 0.5, order: 'YXZ',
-          sx: 1, sy: 1, sz: 1,
+          sx: KADO, sy: KADO, sz: KADO,
           color: PINE_TONES[(plot.num + i) % PINE_TONES.length],
         });
       });
@@ -8179,28 +8495,73 @@ function* buildNewYearCellDecor(cell) {
       const bDir = new THREE.Vector3(
         Math.sin(branchA) * Math.sin(0.42), Math.cos(0.42),
         Math.cos(branchA) * Math.sin(0.42));
-      const bBase = { ox: Math.sin(branchA) * 0.10, oz: Math.cos(branchA) * 0.10 };
+      const bBase = { ox: Math.sin(branchA) * 0.10 * KADO, oz: Math.cos(branchA) * 0.10 * KADO };
       branches.push({
-        pos: local(bBase.ox, bBase.oz, 0.78),
+        pos: local(bBase.ox, bBase.oz, 0.78 * KADO),
         ry: plot.rotY + branchA, rx: 0.42, order: 'YXZ',
-        sx: 1, sy: 1, sz: 1,
+        sx: KADO, sy: KADO, sz: KADO,
       });
       [0.35, 0.58, 0.8, 0.98].forEach((f, i) => {
-        const len = 0.52 * f;
+        const len = 0.52 * KADO * f;
         plums.push({
           pos: local(
             bBase.ox + bDir.x * len + (seasonalRnd(plot.num * 7 + i) - 0.5) * 0.05,
             bBase.oz + bDir.z * len + (seasonalRnd(plot.num * 13 + i) - 0.5) * 0.05,
-            0.78 + bDir.y * len),
-          sx: 0.055, sy: 0.055, sz: 0.055,
+            0.78 * KADO + bDir.y * len),
+          sx: 0.055 * KADO, sy: 0.055 * KADO, sz: 0.055 * KADO,
           color: PLUM_TONES[(plot.num + i) % PLUM_TONES.length],
         });
       });
       seasonalCollisionCircles.push({
-        x: anchor.x, z: anchor.z, r: 0.30, cellKey: cell.key,
+        x: anchor.x, z: anchor.z, r: 0.30 * KADO, cellKey: cell.key,
       });
       if (seasonalStats) seasonalStats.kadomatsu++;
     }
+    // 家の注連縄: 玄関ドアの上、看板の下端に沿って縄を渡し、房・
+    // 紙垂・橙を下げる。看板 (ドアの真上) と重ならないよう、縄の
+    // 高さは看板の下端から決める (看板位置の計算は詳細表示と同じ)。
+    // 縄の垂れは浅くし、飾りがドアの上部に収まるようにする。
+    const frontZ = HOUSE_FRONT_Z - 0.30;
+    const houseData = state.rooms[plot.id];
+    const signY = clamp(houseShapeOf(houseData).floorHeights[0] - 0.62,
+      2.55, BUILDING_ANCHORS.sign.y);
+    const ropeY = signY - BUILDING_ANCHORS.sign.h / 2 + 0.06;
+    const SAG = 0.45;
+    houseRopes.push({
+      pos: plotWorld(plot, 0, frontZ, ropeY), ry: plot.rotY,
+      sx: 1, sy: SAG, sz: 1, color: '#c9a86a',
+    });
+    const curvePt = (t) => ({
+      x: 0.98 * (2 * t - 1), y: -0.6 * t * (1 - t) * SAG,
+    });
+    for (const t of [0.28, 0.5, 0.72]) {
+      const p = curvePt(t);
+      houseTasselStems.push({
+        pos: plotWorld(plot, p.x, frontZ, ropeY + p.y - 0.09),
+        ry: plot.rotY, sx: 0.85, sy: 0.85, sz: 0.85, color: '#b8934f',
+      });
+      houseTassels.push({
+        pos: plotWorld(plot, p.x, frontZ, ropeY + p.y - 0.34),
+        ry: plot.rotY, sx: 0.85, sy: 0.85, sz: 0.85, color: '#b8934f',
+      });
+    }
+    for (const t of [0.1, 0.38, 0.62, 0.9]) {
+      const p = curvePt(t);
+      houseShides.push({
+        pos: plotWorld(plot, p.x, frontZ, ropeY + p.y - 0.05),
+        ry: plot.rotY, sx: 1.15, sy: 1.15, sz: 1.15, color: '#f7f5ee',
+      });
+    }
+    houseDaidais.push({
+      pos: plotWorld(plot, 0, frontZ, ropeY + 0.06),
+      sx: 0.15, sy: 0.15, sz: 0.15, color: '#f08c1e',
+    });
+    houseLeaves.push({
+      pos: plotWorld(plot, 0.05, frontZ, ropeY + 0.13),
+      ry: plot.rotY, rz: -0.7, sx: 0.8, sy: 0.8, sz: 0.8,
+      color: '#2e7d32',
+    });
+    if (seasonalStats) seasonalStats.houseShimenawa++;
   }
   yield;
   addInstanced(g, newYearBambooGeo(),
@@ -8215,6 +8576,24 @@ function* buildNewYearCellDecor(cell) {
     sharedMat('#5a4632', { roughness: 0.9 }), branches, { castShadow: false });
   addInstanced(g, newYearPlumGeo(),
     sharedMat('#ffffff', { roughness: 0.5 }), plums, { castShadow: false });
+  addInstanced(g, newYearHouseShimenawaRopeGeo(),
+    sharedMat('#ffffff', { roughness: 0.95 }), houseRopes,
+    { castShadow: false });
+  addInstanced(g, newYearTasselStemGeo(),
+    sharedMat('#ffffff', { roughness: 0.95 }), houseTasselStems,
+    { castShadow: false });
+  addInstanced(g, newYearTasselGeo(),
+    sharedMat('#ffffff', { roughness: 0.95 }), houseTassels,
+    { castShadow: false });
+  addInstanced(g, newYearHouseShideGeo(),
+    sharedMat('#ffffff', { roughness: 0.6 }), houseShides,
+    { castShadow: false });
+  addInstanced(g, seasonalBulbGeo(),
+    sharedMat('#ffffff', { roughness: 0.5 }), houseDaidais,
+    { castShadow: false });
+  addInstanced(g, newYearDaidaiLeafGeo(),
+    sharedMat('#ffffff', { roughness: 0.7 }), houseLeaves,
+    { castShadow: false });
   if (seasonalStats && !seasonalStats.builtCells.includes(cell.key)) {
     seasonalStats.builtCells.push(cell.key);
   }

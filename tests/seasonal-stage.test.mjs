@@ -86,5 +86,22 @@ assert.match(app, /manifestId: 'seasonal:newyear'/);
 assert.match(app, /function newYearBambooGeo\(\)/);
 assert.match(app, /seasonalStats\.kadomatsu\+\+/);
 assert.equal(manifestEntry('seasonal:newyear').kind, 'seasonal');
+// 門松は門の入口 (敷地前面) に大きめに置き、通りから見えるようにする。
+assert.match(app, /-plot\.lotFront \+ 0\.45, 0\)/);
+assert.match(app, /const KADO = 1\.45;/);
+// 家の注連縄は看板の下端に沿わせ、ドアの上に付ける。
+assert.match(app, /function newYearHouseShimenawaRopeGeo\(\)/);
+assert.match(app, /seasonalStats\.houseShimenawa\+\+/);
+assert.match(app, /BUILDING_ANCHORS\.sign\.h \/ 2/);
+// 広場は大げさに: 大門松・紅白幕・謹賀新年看板・空の凧・提灯。
+assert.match(app, /function buildKadomatsuUnit\(parent, x, z, ry, scale\)/);
+assert.match(app, /function buildKohakuCurtain\(parent, x, z, ry, length\)/);
+assert.match(app, /function buildSkyKite\(parent, x, y, z, ry, anchor\)/);
+assert.match(app, /function buildNewYearSign\(parent, x, z, ry\)/);
+assert.match(app, /seasonalStats\.plazaKadomatsu\+\+/);
+assert.match(app, /seasonalStats\.kohaku\+\+/);
+assert.match(app, /seasonalStats\.skyKites\+\+/);
+assert.match(app, /seasonalStats\.signs\+\+/);
+assert.match(app, /seasonalStats\.lanterns\+\+/);
 
 console.log('seasonal-stage checks ok');
