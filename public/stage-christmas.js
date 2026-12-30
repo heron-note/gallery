@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import {
   seasonalRnd, seasonalBasicMat, seasonalSnowMat, seasonalSphereGeo,
   seasonalBulbGeo, seasonalWreathGeo,
-} from './stage-kit.js?v=20261230-newyear3';
+} from './stage-kit.js?v=20261230-newyear4';
 
 export const STAGE_ID = 'christmas';
 

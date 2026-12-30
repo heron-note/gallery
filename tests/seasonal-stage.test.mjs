@@ -15,9 +15,10 @@ assert.equal(seasonalStageAt(utc('2026-11-30T14:59:59Z')), 'normal');
 assert.equal(seasonalStageAt(utc('2026-11-30T15:00:00Z')), 'christmas');
 assert.equal(seasonalStageAt(utc('2026-12-20T00:00:00Z')), 'christmas');
 assert.equal(seasonalStageAt(utc('2026-12-25T14:59:59Z')), 'christmas');
-assert.equal(seasonalStageAt(utc('2026-12-25T15:00:00Z')), 'normal');
-// お正月は1月1日0時から1月7日いっぱいまで。12月26日〜31日は通常。
-assert.equal(seasonalStageAt(utc('2026-12-31T14:59:59Z')), 'normal');
+assert.equal(seasonalStageAt(utc('2026-12-25T15:00:00Z')), 'newyear');
+// お正月は12月26日0時から翌年1月7日いっぱいまで (年をまたぐ)。
+assert.equal(seasonalStageAt(utc('2026-12-28T00:00:00Z')), 'newyear');
+assert.equal(seasonalStageAt(utc('2026-12-31T14:59:59Z')), 'newyear');
 assert.equal(seasonalStageAt(utc('2026-12-31T15:00:00Z')), 'newyear');
 assert.equal(seasonalStageAt(utc('2027-01-03T00:00:00Z')), 'newyear');
 assert.equal(seasonalStageAt(utc('2027-01-07T14:59:59Z')), 'newyear');
@@ -27,7 +28,14 @@ assert.deepEqual(jstParts(utc('2026-12-25T15:00:00Z')), {
 });
 assert.equal(seasonalStageInfo(utc('2026-12-20T00:00:00Z')).christmas, true);
 assert.equal(seasonalStageInfo(utc('2027-01-03T00:00:00Z')).newyear, true);
-assert.equal(seasonalStageInfo(utc('2026-12-28T00:00:00Z')).newyear, false);
+assert.equal(seasonalStageInfo(utc('2026-12-28T00:00:00Z')).newyear, true);
+// 年をまたぐシーズンの情報: 1月は前年12月26日開始、翌年1月8日から通常。
+assert.equal(seasonalStageInfo(utc('2027-01-03T00:00:00Z')).newyearFrom,
+  '2026-12-26 00:00:00 JST');
+assert.equal(seasonalStageInfo(utc('2027-01-03T00:00:00Z')).newyearThrough,
+  '2027-01-07 23:59:59 JST');
+assert.equal(seasonalStageInfo(utc('2026-12-28T00:00:00Z')).normalFrom,
+  '2027-01-08 00:00:00 JST');
 assert.equal(seasonalStageAt(utc('2026-06-01T00:00:00Z'), 'christmas'),
   'christmas');
 assert.equal(seasonalStageAt(utc('2026-06-01T00:00:00Z'), 'newyear'),

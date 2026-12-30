@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261230-newyear3';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261230-newyear3';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261230-newyear3';
+} from './town-layout.js?v=20261230-newyear4';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261230-newyear4';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261230-newyear4';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,26 +12,26 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261230-newyear3';
+} from './town-life.js?v=20261230-newyear4';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261230-newyear3';
+} from './avatar-catalog.js?v=20261230-newyear4';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261230-newyear3';
+} from './asset-manifest.js?v=20261230-newyear4';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261230-newyear3';
+} from './seasonal-stage.js?v=20261230-newyear4';
 import {
   setStageKitCtx, seasonalLightMatRef,
-} from './stage-kit.js?v=20261230-newyear3';
-import { createStage as createChristmasStage } from './stage-christmas.js?v=20261230-newyear3';
-import { createStage as createNewYearStage } from './stage-newyear.js?v=20261230-newyear3';
+} from './stage-kit.js?v=20261230-newyear4';
+import { createStage as createChristmasStage } from './stage-christmas.js?v=20261230-newyear4';
+import { createStage as createNewYearStage } from './stage-newyear.js?v=20261230-newyear4';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261230-newyear3';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261230-newyear3';
+} from './chara-params.js?v=20261230-newyear4';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261230-newyear4';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -41,7 +41,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261230-newyear3';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261230-newyear3';
+const BOOT_VERSION = '20261230-newyear4';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||

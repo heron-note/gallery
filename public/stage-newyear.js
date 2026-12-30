@@ -7,8 +7,8 @@
 import * as THREE from 'three';
 import {
   seasonalRnd, seasonalSphereGeo, seasonalBulbGeo,
-} from './stage-kit.js?v=20261230-newyear3';
-import { drawOmikuji, omikujiShareText } from './omikuji.js?v=20261230-newyear3';
+} from './stage-kit.js?v=20261230-newyear4';
+import { drawOmikuji, omikujiShareText } from './omikuji.js?v=20261230-newyear4';
 
 export const STAGE_ID = 'newyear';
 
