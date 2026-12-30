@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import {
   TOWN_DISTRICTS, TOWN_EXPANSION_AREAS, TOWN_MARKET_LANE_X,
   buildTownPlots, townBounds,
-} from './town-layout.js?v=20261225-autoogp3';
-import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261225-autoogp3';
-import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261225-autoogp3';
+} from './town-layout.js?v=20261230-newyear4';
+import { SURFACE_DEFS, surfaceMaterial, setSurfaceQuality, surfaceCacheStats } from './surface-textures.js?v=20261230-newyear4';
+import { skyStateAt, weatherVisualState } from './sky-time.js?v=20261230-newyear4';
 import {
   planStreetFurniture, treeVariant, treeArchitecture, hedgeSprayLayout,
   PLANT_ASSET_CATALOG, furnitureFootprint,
@@ -12,21 +12,26 @@ import {
   doorTargetOpenness,
   doorStepOpenness, doorAngleOf, FURNITURE_MAX, seasonalLeafColor,
   WALKER_ROUTES, walkerPositionAt, buildTownStallSpots, HOUSE_FRONT_Z,
-} from './town-life.js?v=20261225-autoogp3';
+} from './town-life.js?v=20261230-newyear4';
 import {
   AVATAR_CATALOG, normalizeAvatarCatalog, EMOTES, emoteById,
   normalizeEmoteOrder,
-} from './avatar-catalog.js?v=20261225-autoogp3';
+} from './avatar-catalog.js?v=20261230-newyear4';
 import {
   AssetQueue, PRIORITY, priorityForDistance, ASSET_MANIFEST, manifestEntry,
-} from './asset-manifest.js?v=20261225-autoogp3';
+} from './asset-manifest.js?v=20261230-newyear4';
 import {
   seasonalStageAt, seasonalStageInfo,
-} from './seasonal-stage.js?v=20261225-autoogp3';
+} from './seasonal-stage.js?v=20261230-newyear4';
+import {
+  setStageKitCtx, seasonalLightMatRef,
+} from './stage-kit.js?v=20261230-newyear4';
+import { createStage as createChristmasStage } from './stage-christmas.js?v=20261230-newyear4';
+import { createStage as createNewYearStage } from './stage-newyear.js?v=20261230-newyear4';
 import {
   CHARA_PRESETS, normalizeCharaParams, charaPresetParams,
-} from './chara-params.js?v=20261225-autoogp3';
-import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp3';
+} from './chara-params.js?v=20261230-newyear4';
+import { buildCharaAvatar } from './chara-avatar.js?v=20261230-newyear4';
 
 /* ============================================================
    ブートストラップと順次ロード
@@ -36,7 +41,7 @@ import { buildCharaAvatar } from './chara-avatar.js?v=20261225-autoogp3';
    asset-manifest.js の一覧に登録し、AssetQueue が優先順位順に
    少しずつ読み込む。追加手順は README の「素材の追加と順次ロード」。
    ============================================================ */
-const BOOT_VERSION = '20261225-autoogp3';
+const BOOT_VERSION = '20261230-newyear4';
 const isCoarsePointer = typeof matchMedia !== 'undefined' &&
   matchMedia('(pointer: coarse)').matches;
 const IS_MOBILE = isCoarsePointer || Math.min(innerWidth, innerHeight) < 640 ||
@@ -164,9 +169,10 @@ function stageRoomId() {
 }
 let seasonalStage = seasonalStageAt(Date.now(), seasonalStageOverride);
 let seasonalStageCheckedAt = 0;
-let seasonalStats = null;
-let seasonalGroup = null;
-let seasonalLightMat = null;
+// 季節ステージの飾り・統計・グループはステージごとのモジュール
+// (stage-christmas.js / stage-newyear.js) が持つ。ここに残すのは
+// ステージ選択と、当たり判定の置き場 (モジュールが ctx 経由で
+// 追加し、移動判定が読む) だけ。
 let seasonalCollisionCircles = [];
 let loadContext = {
   reason: 'boot', insideKind: '', insideId: '', floor: 1,
@@ -6054,9 +6060,9 @@ function updateTownInteriors(force) {
     if (!insideNow && dist <= QUALITY.furnitureRadius) {
       queueTownFurniture(cell, dist);
     }
-    if (!insideNow && seasonalStage === 'christmas' &&
+    if (!insideNow && activeStage &&
         dist <= QUALITY.detailRadius) {
-      queueChristmasCellDecor(cell, dist);
+      activeStage.queueCellDecor(cell, dist);
     }
     if (dist > QUALITY.furnitureRadius + 16 && cell.furnitureBuilt) {
       evictTownFurniture(cell);
@@ -6295,8 +6301,7 @@ function buildTown(focus) {
   townDoors = [];
   townBenchSeats = [];
   pendingTownDetails = [];
-  seasonalGroup = null;
-  seasonalStats = null;
+  if (activeStage) { activeStage.dispose(); activeStage = null; }
   seasonalCollisionCircles = [];
   const white = sharedMat('#ffffff');
   const districtGroupOf = (districtId) => {
@@ -6908,15 +6913,21 @@ function buildTown(focus) {
     addInstanced(cell.furniturePlaceholder, unitBoxGeo(), white,
       benchLegsSimple, { castShadow: false });
   }
-  // クリスマスステージは通常ステージへ別レイヤーで重ねる。中央ツリーと
-  // 路面の雪は先に出し、家・街灯・屋台・公園の飾りは近い区画から積む。
-  if (seasonalStage === 'christmas') {
-    buildChristmasBase(g);
+  // 季節ステージはステージごとの独立モジュールを差し込む。通常
+  // ステージはこの土台そのもので、季節モジュールは別レイヤーとして
+  // 重なる。新しいステージはモジュールを1つ足して STAGE_FACTORIES
+  // へ登録するだけで増やせる。
+  const stageFactory = STAGE_FACTORIES[seasonalStage];
+  if (stageFactory) {
+    activeStage = stageFactory(stageCtx);
+    activeStage.buildBase(g);
     const seasonalCells = [...townCells].sort((a, b) =>
       townCellDistance(a, focusPos) - townCellDistance(b, focusPos));
     for (const cell of seasonalCells) {
       const dist = townCellDistance(cell, focusPos);
-      if (dist <= QUALITY.detailRadius) queueChristmasCellDecor(cell, dist);
+      if (dist <= QUALITY.detailRadius) {
+        activeStage.queueCellDecor(cell, dist);
+      }
     }
   }
   // 近いセルから順次ロード。遠いセルは近づくまで簡略表示のまま。
@@ -7220,680 +7231,61 @@ function buildTownStallMeshes(g, focusPos) {
   });
 }
 
+// ---- 季節ステージの差し込み ----
+// ステージは物理的に別モジュールとして保持し、作ったステージは
+// 消さず翌年も差し込んで使う (標準=この土台、クリスマス=
+// stage-christmas.js、お正月=stage-newyear.js)。共通側の仕事は
+// 「現在のステージを選んで差し込む」ことだけで、ステージ固有の
+// 構築・破棄・統計・対話UIは各モジュールが createStage の戻り値
+// (buildBase / queueCellDecor / getStats / getGroup / update /
+// dispose) の後ろに閉じる。app.js 本体との受け渡しは stageCtx
+// だけに絞る。
+const stageCtx = {
+  sharedGeo, sharedMat, mat, box, addInstanced, mergeGeometries,
+  disposeGroup, gableRoofGeo, surfMat,
+  queueAsset, townCellDistance,
+  houseShapeOf, buildingFloors, normalizeExterior, plotWorld, clamp,
+  QUALITY, TOWN_PLAZA, BUILDING_ANCHORS, HOUSE_FRONT_Z,
+  get state() { return state; },
+  get stageId() { return seasonalStage; },
+  get photoStage() { return PHOTO_STAGE; },
+  get townFountain() { return townFountain; },
+  addCollision(circle) { seasonalCollisionCircles.push(circle); },
+  dropCellCollisions(cell) {
+    seasonalCollisionCircles = seasonalCollisionCircles
+      .filter((c) => c.cellKey !== cell.key);
+  },
+  playerPos() { return player.pos; },
+  followActive() { return followMode.active; },
+  tourActive() { return tour.active; },
+  showToast(message) { toast(message); },
+  // チャット共有は sendChat と同じ経路 (自分のログ・吹き出し・
+  // 近くの人への配送)。ゲストでも同じ扱いで、ゲストのチャット
+  // 可否は既存仕様に従う。
+  shareChat(text) {
+    if (followMode.active) return false;
+    chatLog(String(state.avatar.name || '').trim() || guestName(),
+      text, 'me');
+    playerBubble.pos = player.pos;
+    showBubble(playerBubble, text, 4200);
+    queueMultiChat(text);
+    return true;
+  },
+};
+setStageKitCtx(stageCtx);
+const STAGE_FACTORIES = {
+  christmas: createChristmasStage,
+  newyear: createNewYearStage,
+};
+let activeStage = null;
 
-/* ---- クリスマスステージ (通常ステージとは別レイヤー) ----
-   中央公園の中央ツリーと路面の雪は土台として先に出し、家・街灯・
-   屋台・公園の飾りは近い区画から順次ロードする。家に入ったら
-   contextScoreFor が季節飾りを家の中のもの全部より後ろへ回すため、
-   室内・展示プレビュー・BGMの順序を壊さない。 */
-const CHRISTMAS_COLORS = ['#e23b3b', '#f2b705', '#2f9e6e', '#3a7bd5',
-  '#ff7bac', '#fff3c4'];
-function seasonalRnd(seed) {
-  let x = (Math.trunc(seed) * 1103515245 + 12345) >>> 0;
-  x ^= x >> 13; x = Math.imul(x, 1274126177) >>> 0; x ^= x >> 16;
-  return (x % 10000) / 10000;
-}
-function seasonalBasicMat() {
-  if (!seasonalLightMat) {
-    seasonalLightMat = new THREE.MeshBasicMaterial({
-      color: '#ffffff', transparent: true, opacity: 0.96,
-    });
-    seasonalLightMat.userData.shared = true;
-  }
-  return seasonalLightMat;
-}
-function seasonalSnowMat() {
-  return sharedMat('#f7fbff', {
-    roughness: 0.62, transparent: true, opacity: 0.94,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-  });
-}
-function seasonalSphereGeo() {
-  return sharedGeo('seasonal-sphere', () =>
-    new THREE.SphereGeometry(0.5, 10, 8));
-}
-function seasonalBulbGeo() {
-  return sharedGeo('seasonal-bulb', () =>
-    new THREE.SphereGeometry(0.5, 7, 5));
-}
-function seasonalWreathGeo() {
-  return sharedGeo('seasonal-wreath', () =>
-    new THREE.TorusGeometry(0.34, 0.095, 8, 20));
-}
-function addSeasonalBulbs(parent, items) {
-  if (!items.length) return;
-  addInstanced(parent, seasonalBulbGeo(), seasonalBasicMat(), items,
-    { castShadow: false, receiveShadow: false });
-  if (seasonalStats) seasonalStats.bulbs += items.length;
-}
-function addSeasonalOrnaments(parent, items) {
-  if (!items.length) return;
-  addInstanced(parent, seasonalSphereGeo(),
-    sharedMat('#ffffff', { roughness: 0.32, metalness: 0.18 }), items,
-    { castShadow: false });
-  if (seasonalStats) seasonalStats.ornaments += items.length;
-}
-function seasonalGarlandItems(from, to, sag, count, seed, size = 0.11) {
-  const items = [];
-  for (let i = 0; i <= count; i++) {
-    const t = i / count;
-    items.push({
-      pos: new THREE.Vector3(
-        from.x + (to.x - from.x) * t,
-        from.y + (to.y - from.y) * t - Math.sin(t * Math.PI) * sag,
-        from.z + (to.z - from.z) * t),
-      sx: size, sy: size, sz: size,
-      color: CHRISTMAS_COLORS[(i + Math.trunc(seed)) %
-        CHRISTMAS_COLORS.length],
-    });
-  }
-  return items;
-}
-function buildSnowman(x, z, ry, scale, scarfColor) {
-  const g = new THREE.Group();
-  g.position.set(x, 0.04, z);
-  g.rotation.y = ry;
-  g.scale.setScalar(scale);
-  const snow = sharedMat('#ffffff', { roughness: 0.58 });
-  const lower = new THREE.Mesh(seasonalSphereGeo(), snow);
-  lower.scale.set(1.05, 0.92, 1.05); lower.position.y = 0.48;
-  lower.castShadow = true; lower.receiveShadow = true; g.add(lower);
-  const upper = new THREE.Mesh(seasonalSphereGeo(), snow);
-  upper.scale.set(0.72, 0.68, 0.72); upper.position.y = 1.18;
-  upper.castShadow = true; g.add(upper);
-  const head = new THREE.Mesh(seasonalSphereGeo(), snow);
-  head.scale.set(0.5, 0.48, 0.5); head.position.y = 1.72;
-  head.castShadow = true; g.add(head);
-  const coal = sharedMat('#26303a', { roughness: 0.45 });
-  for (const ex of [-0.11, 0.11]) {
-    const eye = new THREE.Mesh(seasonalBulbGeo(), coal);
-    eye.scale.setScalar(0.055); eye.position.set(ex, 1.80, 0.235); g.add(eye);
-  }
-  for (const by of [1.28, 1.08, 0.88]) {
-    const button = new THREE.Mesh(seasonalBulbGeo(), coal);
-    button.scale.setScalar(0.065); button.position.set(0, by, 0.34); g.add(button);
-  }
-  const carrot = new THREE.Mesh(
-    sharedGeo('seasonal-carrot', () =>
-      new THREE.ConeGeometry(0.055, 0.34, 10)),
-    sharedMat('#ef7d1a', { roughness: 0.55 }));
-  carrot.rotation.x = Math.PI / 2;
-  carrot.position.set(0, 1.70, 0.38); g.add(carrot);
-  const scarf = new THREE.Mesh(
-    sharedGeo('seasonal-scarf', () =>
-      new THREE.TorusGeometry(0.27, 0.075, 8, 18)),
-    sharedMat(scarfColor, { roughness: 0.8 }));
-  scarf.rotation.x = Math.PI / 2; scarf.position.y = 1.47; g.add(scarf);
-  const scarfTail = box(0.16, 0.48, 0.045, scarfColor, 0.20, 1.18, 0.31);
-  scarfTail.rotation.z = -0.12; g.add(scarfTail);
-  const hatMat = sharedMat('#26303a', { roughness: 0.5 });
-  const brim = new THREE.Mesh(
-    sharedGeo('seasonal-hat-brim', () =>
-      new THREE.CylinderGeometry(0.34, 0.34, 0.045, 18)), hatMat);
-  brim.position.y = 1.98; g.add(brim);
-  const hat = new THREE.Mesh(
-    sharedGeo('seasonal-hat', () =>
-      new THREE.CylinderGeometry(0.23, 0.25, 0.34, 18)), hatMat);
-  hat.position.y = 2.16; hat.castShadow = true; g.add(hat);
-  const armMat = sharedMat('#6e4a2e', { roughness: 0.9 });
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Mesh(
-      sharedGeo('seasonal-arm', () =>
-        new THREE.CylinderGeometry(0.025, 0.035, 0.78, 7)), armMat);
-    arm.position.set(side * 0.48, 1.28, 0);
-    arm.rotation.z = side * 1.05;
-    g.add(arm);
-  }
-  if (seasonalStats) seasonalStats.snowmen += 1;
-  return g;
-}
-function buildChristmasTree(parent) {
-  const g = new THREE.Group();
-  g.position.set(TOWN_PLAZA.x, 0, TOWN_PLAZA.z);
-  const trunk = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.38, 2.1, 12),
-    surfMat('wood', '#6e4a2e', 1, 2));
-  trunk.position.y = 1.35; trunk.castShadow = true; g.add(trunk);
-  const tiers = [
-    { y: 2.75, r: 3.05, h: 2.55 },
-    { y: 4.15, r: 2.62, h: 2.35 },
-    { y: 5.45, r: 2.14, h: 2.15 },
-    { y: 6.65, r: 1.62, h: 1.95 },
-    { y: 7.75, r: 1.08, h: 1.75 },
-  ];
-  const greenMats = ['#17603a', '#1d7042', '#155734', '#207a49', '#17603a']
-    .map((c) => sharedMat(c, { roughness: 0.82 }));
-  const ornaments = [], bulbs = [], snowPatches = [];
-  const undersideMat = sharedMat('#06301e', {
-    roughness: 0.96, side: THREE.DoubleSide,
-  });
-  tiers.forEach((tier, ti) => {
-    const cone = new THREE.Mesh(
-      new THREE.ConeGeometry(tier.r, tier.h, 22, 1, true), greenMats[ti]);
-    cone.name = 'christmas-tree-tier';
-    cone.position.y = tier.y; cone.castShadow = true;
-    cone.receiveShadow = true; g.add(cone);
-    // 段の下側は平らな底面ではなく、中心へ上がる濃い緑の裏面にする。
-    // 下の段へ少し重なるため、下から見ても白い楕円や隙間にならない。
-    const undersideH = Math.min(0.42, tier.h * 0.22);
-    const underside = new THREE.Mesh(
-      new THREE.CylinderGeometry(tier.r * 0.30, tier.r * 0.995,
-        undersideH, 22, 1, true), undersideMat);
-    underside.name = 'christmas-tree-underside';
-    underside.position.y = tier.y - tier.h / 2 - 0.07 + undersideH / 2;
-    underside.receiveShadow = true; g.add(underside);
-    // 雪は一周する円錐にせず、葉の斜面上部へまだらに積もらせる。
-    // 一周させると下から見たときに段間の白い帯になるため。
-    const snowCount = 16 - ti * 2;
-    for (let i = 0; i < snowCount; i++) {
-      const t = seasonalRnd(ti * 2000 + i * 53 + 7);
-      const a = i * 2.399963 + ti * 0.9 + t * 0.45;
-      const frac = 0.50 + t * 0.34;
-      const yy = tier.y - tier.h / 2 + frac * tier.h;
-      const rr = tier.r * (1 - frac) + 0.06;
-      snowPatches.push({
-        pos: new THREE.Vector3(Math.sin(a) * rr, yy, Math.cos(a) * rr),
-        sx: 0.46 - ti * 0.04, sy: 0.09, sz: 0.27,
-        rx: Math.atan2(tier.r, tier.h) * 0.75, ry: a, order: 'YXZ',
-      });
-    }
-    const count = 34 - ti * 4;
-    for (let i = 0; i < count; i++) {
-      const t = seasonalRnd(ti * 1000 + i * 37 + 11);
-      const a = i * 2.399963 + ti * 0.7 + t * 0.35;
-      const yy = tier.y - tier.h / 2 + 0.28 + t * (tier.h - 0.55);
-      const rr = tier.r * (1 - (yy - (tier.y - tier.h / 2)) / tier.h) + 0.055;
-      ornaments.push({
-        pos: new THREE.Vector3(Math.sin(a) * rr, yy, Math.cos(a) * rr),
-        sx: 0.17, sy: 0.17, sz: 0.17,
-        color: CHRISTMAS_COLORS[(i + ti * 2) % CHRISTMAS_COLORS.length],
-      });
-    }
-  });
-  for (let i = 0; i < 150; i++) {
-    const t = i / 149;
-    const y = 1.95 + t * 6.65;
-    const tier = tiers[Math.min(tiers.length - 1,
-      Math.floor(t * tiers.length))];
-    const local = Math.max(0, Math.min(1,
-      (y - (tier.y - tier.h / 2)) / tier.h));
-    const r = tier.r * (1 - local) + 0.10;
-    const a = t * Math.PI * 2 * 5.2;
-    bulbs.push({
-      pos: new THREE.Vector3(Math.sin(a) * r, y, Math.cos(a) * r),
-      sx: 0.115, sy: 0.115, sz: 0.115,
-      color: CHRISTMAS_COLORS[i % CHRISTMAS_COLORS.length],
-    });
-  }
-  const snowMesh = addInstanced(g, seasonalSphereGeo(),
-    sharedMat('#ffffff', {
-      roughness: 0.62, transparent: true, opacity: 0.92,
-    }), snowPatches, { castShadow: false });
-  if (snowMesh) snowMesh.name = 'christmas-tree-snow';
-  addSeasonalOrnaments(g, ornaments);
-  addSeasonalBulbs(g, bulbs);
-  // 星は板を十字に組んで、どの向きからも星らしく見せる。
-  const starShape = new THREE.Shape();
-  for (let i = 0; i < 10; i++) {
-    const a = Math.PI / 2 + i * Math.PI / 5;
-    const r = i % 2 === 0 ? 0.62 : 0.27;
-    const x = Math.cos(a) * r, y = Math.sin(a) * r;
-    if (i === 0) starShape.moveTo(x, y); else starShape.lineTo(x, y);
-  }
-  starShape.closePath();
-  const starGeo = new THREE.ShapeGeometry(starShape);
-  const starMat = new THREE.MeshBasicMaterial({
-    color: '#ffd94d', side: THREE.DoubleSide,
-  });
-  for (const ry of [0, Math.PI / 2]) {
-    const star = new THREE.Mesh(starGeo, starMat);
-    star.position.y = 9.25; star.rotation.y = ry; g.add(star);
-  }
-  // 噴水の外側へプレゼントを置く。箱の対角まで当たり判定に入れ、
-  // 体が箱へ入る位置まで進めないようにする。
-  const presentColors = ['#c62828', '#1565c0', '#2e7d32', '#ef6c00',
-    '#6a1b9a', '#00838f'];
-  for (let i = 0; i < 10; i++) {
-    const a = i / 10 * Math.PI * 2 + 0.18;
-    const r = 4.35 + (i % 2) * 0.45;
-    const size = 0.52 + (i % 3) * 0.13;
-    const present = box(size, size * 0.72, size,
-      presentColors[i % presentColors.length],
-      Math.sin(a) * r, 0.08 + size * 0.36, Math.cos(a) * r);
-    present.rotation.y = a + 0.35; present.castShadow = true; g.add(present);
-    const ribbonA = box(size * 1.02, size * 0.76, 0.09, '#fff3c4',
-      present.position.x, present.position.y, present.position.z);
-    ribbonA.rotation.y = present.rotation.y; g.add(ribbonA);
-    const ribbonB = box(0.09, size * 0.76, size * 1.02, '#fff3c4',
-      present.position.x, present.position.y, present.position.z);
-    ribbonB.rotation.y = present.rotation.y; g.add(ribbonB);
-    seasonalCollisionCircles.push({
-      x: present.position.x, z: present.position.z, r: size * 0.72,
-    });
-  }
-  parent.add(g);
-  if (seasonalStats) {
-    seasonalStats.centralTree = true;
-    seasonalStats.centralTreeHeight = 9.9;
-    seasonalStats.presents += 10;
-  }
-  return g;
-}
-function buildChristmasSnowGround(parent) {
-  const snowMat = seasonalSnowMat();
-  let pieces = 0;
-  const addPlane = (w, d, x, z, y = 0.038) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), snowMat);
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(x, y, z);
-    m.receiveShadow = true;
-    m.renderOrder = 1;
-    parent.add(m);
-    pieces++;
-    return m;
-  };
-  // 道路・歩道・市場レーン・中央公園・拡張予定地へ雪を積もらせる。
-  // 家の中へは入れない。前庭だけは家の飾り側で薄く重ねる。
-  for (const street of TOWN_STREETS) {
-    const isCentral = street.z === 0;
-    const roadW = street.roadWidth || (isCentral ? 9.4 : 6.4);
-    const walkW = street.sidewalkWidth || 1.4;
-    const segments = isCentral
-      ? [[TOWN_BOUNDS.minX, -TOWN_PLAZA.halfX],
-         [TOWN_PLAZA.halfX, TOWN_BOUNDS.maxX]]
-      : [[TOWN_BOUNDS.minX, TOWN_BOUNDS.maxX]];
-    for (const [minX, maxX] of segments) {
-      const len = maxX - minX, cx = (minX + maxX) / 2;
-      addPlane(len, roadW + 0.18, cx, street.z, 0.040);
-      for (const side of [-1, 1]) {
-        addPlane(len, walkW + 0.22, cx,
-          street.z + side * (roadW / 2 + walkW / 2), 0.044);
-      }
-    }
-  }
-  for (const lx of [-TOWN_MARKET_LANE_X, TOWN_MARKET_LANE_X]) {
-    addPlane(5.3, TOWN_BOUNDS.maxZ - TOWN_BOUNDS.minZ, lx, 0, 0.042);
-  }
-  addPlane(TOWN_PLAZA.halfX * 2 + 0.4, TOWN_PLAZA.halfZ * 2 + 0.4,
-    TOWN_PLAZA.x, TOWN_PLAZA.z, 0.046);
-  for (const area of TOWN_EXPANSION_AREAS) {
-    addPlane(area.w, area.d, area.x, area.z, 0.040);
-  }
-  // 雪の盛り上がりと吹きだまり。平らな白面だけにしない。
-  const drifts = [];
-  const pushDrift = (x, z, sx, sz, seed) => {
-    drifts.push({
-      pos: new THREE.Vector3(x, 0.055, z),
-      ry: seasonalRnd(seed) * Math.PI,
-      sx, sy: 0.16 + seasonalRnd(seed + 1) * 0.13, sz,
-      color: seasonalRnd(seed + 2) > 0.35 ? '#ffffff' : '#e8f2ff',
-    });
-  };
-  for (const street of TOWN_STREETS) {
-    const roadW = street.roadWidth || 6.4;
-    for (let x = TOWN_BOUNDS.minX + 2; x < TOWN_BOUNDS.maxX; x += 3.4) {
-      if (street.z === 0 && Math.abs(x) < TOWN_PLAZA.halfX + 1) continue;
-      for (const side of [-1, 1]) {
-        pushDrift(x + seasonalRnd(x * 3 + street.z) * 1.4,
-          street.z + side * (roadW / 2 + 0.55),
-          1.5 + seasonalRnd(x + side) * 1.8, 0.75,
-          x * 10 + street.z + side);
-      }
-      if (Math.trunc(x) % 7 === 0) {
-        pushDrift(x, street.z + (seasonalRnd(x) - 0.5) * roadW * 0.55,
-          2.4, 1.1, x * 17 + street.z);
-      }
-    }
-  }
-  for (let i = 0; i < 90; i++) {
-    const x = (seasonalRnd(i * 31 + 7) * 2 - 1) * (TOWN_PLAZA.halfX - 1);
-    const z = (seasonalRnd(i * 43 + 13) * 2 - 1) * (TOWN_PLAZA.halfZ - 1);
-    if (Math.hypot(x, z) < 4.2) continue;
-    pushDrift(x, z, 1.2 + seasonalRnd(i) * 2.2,
-      0.8 + seasonalRnd(i + 5) * 1.3, i * 19);
-  }
-  addInstanced(parent, seasonalSphereGeo(),
-    sharedMat('#ffffff', { roughness: 0.66 }), drifts,
-    { castShadow: false });
-  if (seasonalStats) {
-    seasonalStats.snowGroundPieces += pieces;
-    seasonalStats.snowDrifts += drifts.length;
-  }
-}
-function buildChristmasBase(parent) {
-  seasonalStats = {
-    stage: 'christmas', centralTree: false, centralTreeHeight: 0,
-    snowGroundPieces: 0, snowDrifts: 0, snowmen: 0, wreaths: 0,
-    bulbs: 0, ornaments: 0, garlands: 0, presents: 0,
-    houseDecor: 0, lampDecor: 0, stallDecor: 0, parkTreeDecor: 0,
-    builtCells: [], queuedCells: [],
-  };
-  const g = new THREE.Group();
-  g.name = 'christmas-stage';
-  parent.add(g);
-  seasonalGroup = g;
-  buildChristmasSnowGround(g);
-  buildChristmasTree(g);
-  g.add(buildSnowman(5.8, 5.4, -0.55, 1.0, '#c62828'));
-  g.add(buildSnowman(-5.8, 5.4, 0.55, 0.92, '#1565c0'));
-  g.add(buildSnowman(7.2, -5.6, 2.65, 0.86, '#2e7d32'));
-  // 雪だるまは枝の腕の先 (中心から約0.84×倍率) まで判定に入れる。
-  seasonalCollisionCircles.push(
-    { x: 5.8, z: 5.4, r: 0.84 }, { x: -5.8, z: 5.4, r: 0.77 },
-    { x: 7.2, z: -5.6, r: 0.72 });
-  // 公園の入口と十字路へガーランドを渡す。
-  const bulbs = [];
-  const spans = [
-    [new THREE.Vector3(-5.2, 3.35, 10.5), new THREE.Vector3(5.2, 3.35, 10.5)],
-    [new THREE.Vector3(-5.2, 3.35, -10.5), new THREE.Vector3(5.2, 3.35, -10.5)],
-    [new THREE.Vector3(-14, 3.35, -5.2), new THREE.Vector3(-14, 3.35, 5.2)],
-    [new THREE.Vector3(14, 3.35, -5.2), new THREE.Vector3(14, 3.35, 5.2)],
-  ];
-  spans.forEach(([a, b], i) => {
-    const items = seasonalGarlandItems(a, b, 0.72, 24, i * 7, 0.13);
-    bulbs.push(...items);
-    const wireGeo = new THREE.BufferGeometry().setFromPoints(
-      items.map((item) => item.pos));
-    const wire = new THREE.Line(wireGeo, new THREE.LineBasicMaterial({
-      color: '#234d33', transparent: true, opacity: 0.85,
-    }));
-    wire.renderOrder = 2;
-    g.add(wire);
-    seasonalStats.garlands++;
-  });
-  addSeasonalBulbs(g, bulbs);
-  return g;
-}
-function* buildChristmasCellDecor(cell) {
-  if (!seasonalGroup || seasonalStage !== 'christmas') return;
-  // 途中で取り消された／失敗した再試行でも、作りかけの飾りと
-  // 当たり判定を二重に積まない。
-  if (cell.seasonalGroup) {
-    seasonalGroup.remove(cell.seasonalGroup);
-    disposeGroup(cell.seasonalGroup);
-    cell.seasonalGroup = null;
-  }
-  seasonalCollisionCircles = seasonalCollisionCircles
-    .filter((c) => c.cellKey !== cell.key);
-  const g = new THREE.Group();
-  g.name = 'christmas-cell:' + cell.key;
-  cell.seasonalGroup = g;
-  seasonalGroup.add(g);
-  if (cell.parkQuadrant) {
-    const qx = cell.parkQuadrant.x, qz = cell.parkQuadrant.z;
-    const spots = [
-      [qx * 12.5, qz * 11.5, Math.atan2(-qx, -qz), 0.92, '#c62828'],
-      [qx * 20.5, qz * 5.5, Math.atan2(-qx, 0), 0.78, '#1565c0'],
-    ];
-    for (const [x, z, ry, scale, color] of spots) {
-      g.add(buildSnowman(x, z, ry, scale, color));
-      seasonalCollisionCircles.push({ x, z, r: 0.84 * scale, cellKey: cell.key });
-    }
-  }
-  const bulbs = [], ornaments = [], wreaths = [], bows = [];
-  const snowRoofs = [], snowBoxes = [], frontSnow = [];
-  const snowmanBodies = [], snowmanHeads = [], carrots = [], scarves = [];
-  for (const plot of cell.plots) {
-    const data = state.rooms[plot.id];
-    const shape = houseShapeOf(data);
-    const floors = buildingFloors(data);
-    const wallH = shape.floorHeights.slice(0, floors)
-      .reduce((a, b) => a + b, 0);
-    const ext = normalizeExterior(data.exterior, plot.num);
-    const roofCenterZ = HOUSE_FRONT_Z + shape.depth / 2;
-    if (ext.roofStyle === 'flat') {
-      // 屋上テラスがある家では、雪の上面をデッキ上面
-      // (wallH+0.36*sy+0.14) より下に置く。固定値 wallH+0.42 の
-      // ままだと屋根高さが低い家では雪箱がデッキと足元を覆う。
-      // デッキの周囲に雪の縁として見える高さにする。
-      const flatSy = Math.max(0.55, shape.roofHeight / 1.7);
-      const hasTerrace = outdoorAreasOf(data, plot)
-        .some((area) => area.kind === 'terrace');
-      const snowTop = hasTerrace
-        ? wallH + 0.36 * flatSy + 0.11 : wallH + 0.42;
-      snowBoxes.push({
-        pos: plotWorld(plot, 0, roofCenterZ, snowTop - 0.08),
-        ry: plot.rotY, sx: shape.width + 0.45, sy: 0.16,
-        sz: shape.depth + 0.45, color: '#ffffff',
-      });
-    } else {
-      snowRoofs.push({
-        pos: plotWorld(plot, 0, roofCenterZ, wallH + 0.045),
-        ry: plot.rotY, sx: shape.width + 0.62,
-        sy: shape.roofHeight + 0.10, sz: shape.depth + 0.62,
-        color: '#ffffff',
-      });
-    }
-    // 前庭の雪は門から玄関への敷石の道 (|x|<0.65) を避け、上面も
-    // 敷石の上面 (y=0.065) より下に置く。全面に敷くと敷石が雪に
-    // 隠れて道が見えなくなる。
-    {
-      const snowSegW = (plot.lotWidth - 0.18) / 2 - 0.65;
-      for (const sideSign of [-1, 1]) {
-        frontSnow.push({
-          pos: plotWorld(plot, sideSign * (0.65 + snowSegW / 2),
-            (-plot.lotFront + HOUSE_FRONT_Z - 0.02) / 2, 0.032),
-          ry: plot.rotY, sx: snowSegW, sy: 0.025,
-          sz: Math.max(0.4, plot.lotFront + HOUSE_FRONT_Z - 0.02),
-          color: '#f7fbff',
-        });
-      }
-    }
-    // 玄関脇のリースとリボン。看板・ウィンドウ展示・入口は塞がない。
-    const wreathPos = plotWorld(plot, 1.52, HOUSE_FRONT_Z - 0.18, 1.82);
-    wreaths.push({
-      pos: wreathPos, ry: plot.rotY + Math.PI,
-      sx: 1, sy: 1, sz: 1, color: '#1d7042',
-    });
-    bows.push({
-      pos: plotWorld(plot, 1.52, HOUSE_FRONT_Z - 0.30, 1.42),
-      ry: plot.rotY, sx: 0.34, sy: 0.16, sz: 0.08, color: '#c62828',
-    });
-    seasonalStats.wreaths++;
-    seasonalStats.houseDecor++;
-    // 軒先と玄関回りのイルミネーション。
-    const eaveY = Math.min(shape.floorHeights[0] - 0.18, 3.05);
-    for (let i = 0; i <= 14; i++) {
-      const lx = -shape.width / 2 + 0.25 +
-        i / 14 * (shape.width - 0.5);
-      bulbs.push({
-        pos: plotWorld(plot, lx, HOUSE_FRONT_Z - 0.24,
-          eaveY - Math.sin(i / 14 * Math.PI * 4) * 0.07),
-        sx: 0.105, sy: 0.105, sz: 0.105,
-        color: CHRISTMAS_COLORS[(i + plot.num) %
-          CHRISTMAS_COLORS.length],
-      });
-    }
-    for (let i = 0; i < 7; i++) {
-      const y = 0.45 + i * 0.34;
-      for (const lx of [-1.08, 1.08]) {
-        bulbs.push({
-          pos: plotWorld(plot, lx, HOUSE_FRONT_Z - 0.22, y),
-          sx: 0.09, sy: 0.09, sz: 0.09,
-          color: CHRISTMAS_COLORS[(i + plot.num + (lx > 0 ? 2 : 0)) %
-            CHRISTMAS_COLORS.length],
-        });
-      }
-    }
-    if (plot.num % 5 === 0) {
-      const side = plot.num % 10 === 0 ? -1 : 1;
-      const base = plotWorld(plot, side * 5.5, HOUSE_FRONT_Z - 0.82, 0);
-      snowmanBodies.push({
-        pos: new THREE.Vector3(base.x, 0.42, base.z),
-        sx: 0.82, sy: 0.76, sz: 0.82, color: '#ffffff',
-      });
-      snowmanHeads.push({
-        pos: new THREE.Vector3(base.x, 1.08, base.z),
-        sx: 0.52, sy: 0.50, sz: 0.52, color: '#ffffff',
-      });
-      const face = plotWorld(plot, side * 5.5, HOUSE_FRONT_Z - 1.13, 1.08);
-      carrots.push({
-        pos: face, ry: plot.rotY + Math.PI, rx: Math.PI / 2,
-        order: 'YXZ', sx: 0.8, sy: 0.8, sz: 0.8, color: '#ef7d1a',
-      });
-      scarves.push({
-        pos: new THREE.Vector3(base.x, 0.86, base.z),
-        ry: plot.rotY, sx: 0.58, sy: 0.13, sz: 0.58,
-        color: CHRISTMAS_COLORS[plot.num % CHRISTMAS_COLORS.length],
-      });
-      seasonalStats.snowmen++;
-      seasonalCollisionCircles.push({ x: base.x, z: base.z, r: 0.55, cellKey: cell.key });
-    }
-  }
-  yield;
-  for (const lamp of cell.lamps) {
-    const inPark = Math.abs(lamp.x) <= TOWN_PLAZA.halfX &&
-      Math.abs(lamp.z) <= TOWN_PLAZA.halfZ;
-    const ry = inPark ? Math.atan2(-lamp.x, -lamp.z) : 0;
-    wreaths.push({
-      pos: new THREE.Vector3(lamp.x, 2.48, lamp.z),
-      ry, sx: 0.92, sy: 0.92, sz: 0.92, color: '#1d7042',
-    });
-    bows.push({
-      pos: new THREE.Vector3(
-        lamp.x + Math.sin(ry) * 0.10, 2.10,
-        lamp.z + Math.cos(ry) * 0.10),
-      ry, sx: 0.30, sy: 0.14, sz: 0.08, color: '#c62828',
-    });
-    seasonalStats.wreaths++;
-    seasonalStats.lampDecor++;
-    for (let i = 0; i < 14; i++) {
-      const t = i / 13, a = t * Math.PI * 4;
-      bulbs.push({
-        pos: new THREE.Vector3(
-          lamp.x + Math.sin(a) * 0.17, 0.55 + t * 2.35,
-          lamp.z + Math.cos(a) * 0.17),
-        sx: 0.09, sy: 0.09, sz: 0.09,
-        color: CHRISTMAS_COLORS[(i + Math.trunc(lamp.x + lamp.z)) %
-          CHRISTMAS_COLORS.length],
-      });
-    }
-  }
-  for (const stall of cell.stalls || []) {
-    const c = Math.cos(stall.rotY), s = Math.sin(stall.rotY);
-    const local = (lx, ly, lz) => new THREE.Vector3(
-      stall.x + lx * c + lz * s, ly, stall.z - lx * s + lz * c);
-    snowBoxes.push({
-      pos: local(0, 2.42, 0), ry: stall.rotY, rx: 0.16, order: 'YXZ',
-      sx: 2.86, sy: 0.13, sz: 1.86, color: '#ffffff',
-    });
-    wreaths.push({
-      pos: local(-0.92, 1.55, 0.62), ry: stall.rotY,
-      sx: 0.78, sy: 0.78, sz: 0.78, color: '#1d7042',
-    });
-    bows.push({
-      pos: local(-0.92, 1.22, 0.70), ry: stall.rotY,
-      sx: 0.26, sy: 0.12, sz: 0.07, color: '#c62828',
-    });
-    seasonalStats.wreaths++;
-    seasonalStats.stallDecor++;
-    bulbs.push(...seasonalGarlandItems(
-      local(-1.32, 2.28, 0.88), local(1.32, 2.28, 0.88),
-      0.28, 16, stall.x + stall.z, 0.105));
-    seasonalStats.garlands++;
-  }
-  for (const tree of cell.trees) {
-    const inPark = Math.abs(tree.x) <= TOWN_PLAZA.halfX &&
-      Math.abs(tree.z) <= TOWN_PLAZA.halfZ;
-    const v = treeVariant(tree.x, tree.z, tree.streetId);
-    const crownY = (v.species.trunkH + v.species.crownLift) * v.scale;
-    const crownR = v.species.crown[0] * v.scale * 0.82;
-    const count = inPark ? 26 : 12;
-    for (let i = 0; i < count; i++) {
-      const a = i * 2.399963 + seasonalRnd(i + tree.x) * 0.5;
-      const yy = crownY - v.species.crown[1] * v.scale * 0.42 +
-        seasonalRnd(i * 7 + tree.z) * v.species.crown[1] * v.scale * 0.9;
-      const rr = crownR * (0.72 + seasonalRnd(i * 11 + tree.x) * 0.34);
-      const item = {
-        pos: new THREE.Vector3(
-          tree.x + Math.sin(a) * rr, yy, tree.z + Math.cos(a) * rr),
-        sx: inPark ? 0.13 : 0.10, sy: inPark ? 0.13 : 0.10,
-        sz: inPark ? 0.13 : 0.10,
-        color: CHRISTMAS_COLORS[(i + Math.trunc(tree.x)) %
-          CHRISTMAS_COLORS.length],
-      };
-      if (i % 2 === 0) bulbs.push(item); else ornaments.push(item);
-    }
-    snowBoxes.push({
-      pos: new THREE.Vector3(tree.x,
-        crownY + v.species.crown[1] * v.scale * 0.48, tree.z),
-      sx: crownR * 1.15, sy: 0.18, sz: crownR * 1.15,
-      color: '#ffffff',
-    });
-    if (inPark) seasonalStats.parkTreeDecor++;
-  }
-  yield;
-  addInstanced(g, gableRoofGeo(),
-    sharedMat('#ffffff', { side: THREE.DoubleSide, roughness: 0.66 }),
-    snowRoofs, { castShadow: false });
-  addInstanced(g, unitBoxGeo(),
-    sharedMat('#ffffff', { roughness: 0.66 }), snowBoxes,
-    { castShadow: false });
-  addInstanced(g, unitBoxGeo(), seasonalSnowMat(), frontSnow,
-    { castShadow: false });
-  addInstanced(g, seasonalWreathGeo(),
-    sharedMat('#ffffff', { roughness: 0.85 }), wreaths,
-    { castShadow: false });
-  addInstanced(g, unitBoxGeo(),
-    sharedMat('#ffffff', { roughness: 0.65 }), bows,
-    { castShadow: false });
-  addInstanced(g, seasonalSphereGeo(),
-    sharedMat('#ffffff', { roughness: 0.62 }), snowmanBodies,
-    { castShadow: false });
-  addInstanced(g, seasonalSphereGeo(),
-    sharedMat('#ffffff', { roughness: 0.62 }), snowmanHeads,
-    { castShadow: false });
-  addInstanced(g, sharedGeo('seasonal-carrot', () =>
-    new THREE.ConeGeometry(0.055, 0.34, 10)),
-  sharedMat('#ffffff', { roughness: 0.55 }), carrots,
-  { castShadow: false });
-  addInstanced(g, unitBoxGeo(),
-    sharedMat('#ffffff', { roughness: 0.8 }), scarves,
-    { castShadow: false });
-  addSeasonalOrnaments(g, ornaments);
-  addSeasonalBulbs(g, bulbs);
-  if (seasonalStats && !seasonalStats.builtCells.includes(cell.key)) {
-    seasonalStats.builtCells.push(cell.key);
-  }
-  return true;
-}
-function queueChristmasCellDecor(cell, distance) {
-  // 撮影ステージでは季節飾りの区画詳細を読み込まない。
-  if (PHOTO_STAGE) return;
-  if (seasonalStage !== 'christmas' || cell.seasonalBuilt ||
-      cell.seasonalQueued) return;
-  cell.seasonalQueued = true;
-  if (seasonalStats && !seasonalStats.queuedCells.includes(cell.key)) {
-    seasonalStats.queuedCells.push(cell.key);
-  }
-  queueAsset({
-    id: 'town:seasonal:' + cell.key, manifestId: 'seasonal:christmas',
-    distance, loadRadius: QUALITY.detailRadius + 4, position: cell.center,
-    label: cell.streetName + 'のクリスマス飾り', cache: false,
-    meta: { kind: 'seasonal', cellKey: cell.key },
-    onCancel: () => { cell.seasonalQueued = false; },
-    load: function* () {
-      try {
-        yield* buildChristmasCellDecor(cell);
-        cell.seasonalBuilt = true;
-        return true;
-      } finally {
-        cell.seasonalQueued = false;
-      }
-    },
-  });
-}
 function seasonalStageSnapshot() {
   const info = seasonalStageInfo(nowServerMs(), seasonalStageOverride);
   return {
     ...info,
     activeStage: seasonalStage,
-    groupPresent: !!seasonalGroup,
-    stats: seasonalStats ? {
-      ...seasonalStats,
-      builtCells: [...seasonalStats.builtCells],
-      queuedCells: [...seasonalStats.queuedCells],
-    } : null,
+    groupPresent: activeStage ? !!activeStage.getGroup() : false,
+    stats: activeStage ? activeStage.getStats() : null,
   };
 }
 function maybeRefreshSeasonalStage(reason) {
@@ -10348,7 +9740,7 @@ function canMoveTown(to) {
         if (circleBlocked(fx, fz, 0.08)) return false;
       }
     }
-    if (seasonalStage === 'christmas') {
+    if (activeStage) {
       for (const c of seasonalCollisionCircles) {
         if (circleBlocked(c.x, c.z, c.r)) return false;
       }
@@ -14245,6 +13637,7 @@ function animate() {
   updateRemoteUsers(dt, t);
   updateTownDoors(dt);
   updateSeatButton();
+  if (activeStage && activeStage.update) activeStage.update();
 
   // 現在地の変化を検知。全屋台・全敷地の走査は、少し動いたときか
   // 階・エリアが変わったときだけ行う。
@@ -14282,8 +13675,9 @@ function animate() {
   }
   if (!avatarSettingsOpen) renderer.render(scene, camera);
 
-  if (seasonalLightMat && seasonalStage === 'christmas') {
-    seasonalLightMat.opacity = 0.84 + Math.sin(nowMs / 420) * 0.14;
+  const seasonalLight = seasonalLightMatRef();
+  if (seasonalLight && seasonalStage === 'christmas') {
+    seasonalLight.opacity = 0.84 + Math.sin(nowMs / 420) * 0.14;
   }
   if (nowMs - seasonalStageCheckedAt >= 20000) {
     seasonalStageCheckedAt = nowMs;
@@ -15871,7 +15265,8 @@ window.__galleryPerf = {
       interiorsQueued: [...townInteriorQueued],
       cellsBuilt: townCells.filter((c) => c.built).length,
       furnitureBuilt: townCells.filter((c) => c.furnitureBuilt).length,
-      seasonalBuilt: seasonalStats ? seasonalStats.builtCells.length : 0,
+      seasonalBuilt: activeStage && activeStage.getStats()
+        ? activeStage.getStats().builtCells.length : 0,
       pendingTownDetails: pendingTownDetails.length,
       quality: { detailRadius: QUALITY.detailRadius,
         furnitureRadius: QUALITY.furnitureRadius,

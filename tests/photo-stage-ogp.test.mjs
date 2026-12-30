@@ -61,8 +61,15 @@ const segment = (start, end) => {
     .includes('if (PHOTO_STAGE) return;'));
   assert.ok(segment('function queueTownFurniture(cell, distance) {', 'function evictTownFurniture')
     .includes('if (PHOTO_STAGE) return;'));
-  assert.ok(segment('function queueChristmasCellDecor(cell, distance) {', 'function seasonalStageSnapshot')
-    .includes('if (PHOTO_STAGE) return;'));
+  // 季節飾りの区画キューはステージごとのモジュールへ分離された。
+  const christmasStageSrc = readFileSync(
+    new URL('../public/stage-christmas.js', import.meta.url), 'utf8');
+  const newyearStageSrc = readFileSync(
+    new URL('../public/stage-newyear.js', import.meta.url), 'utf8');
+  assert.ok(christmasStageSrc.includes('function queueChristmasCellDecor(cell, distance) {'));
+  assert.ok(christmasStageSrc.includes('if (ctx.photoStage) return;'));
+  assert.ok(newyearStageSrc.includes('function queueNewYearCellDecor(cell, distance) {'));
+  assert.ok(newyearStageSrc.includes('if (ctx.photoStage) return;'));
   assert.ok(app.includes('if (!PHOTO_STAGE) buildTownStallMeshes(g, focusPos);'));
   assert.ok(app.includes('if (PHOTO_STAGE && plot.id !== stageRoomId()) continue;'));
   assert.ok(app.includes('for (const qx of PHOTO_STAGE ? [] : [-1, 1]) {'));
